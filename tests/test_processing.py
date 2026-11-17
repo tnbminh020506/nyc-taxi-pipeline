@@ -26,10 +26,11 @@ pyspark = pytest.importorskip("pyspark")
 from pyspark.sql import Row  # noqa: E402
 from pyspark.sql import functions as F  # noqa: E402
 
-from nyc_taxi_pipeline.pipelines import historical_baseline as HB  # noqa: E402
-from nyc_taxi_pipeline.pipelines import streaming_counts as SC  # noqa: E402
-from nyc_taxi_pipeline.processing import pickup as P  # noqa: E402
-from nyc_taxi_pipeline.processing.spark_session import build_spark  # noqa: E402
+from nyc_taxi_pipeline.pipeline.batch import historical_baseline as HB  # noqa: E402
+from nyc_taxi_pipeline.pipeline.stream import demand_alerts as DA  # noqa: E402
+from nyc_taxi_pipeline.pipeline.stream import router as R  # noqa: E402
+from nyc_taxi_pipeline.pipeline import normalization as P  # noqa: E402
+from nyc_taxi_pipeline.pipeline.spark_session import build_spark  # noqa: E402
 
 ZONE_A = 161
 ZONE_B = 230
@@ -372,10 +373,10 @@ def _run_stream(spark, input_dir, checkpoint):
     def sink(rows, batch_id):
         updates.append((batch_id, rows))
 
-    raw = SC.read_jsonl_events(spark, str(input_dir))
-    counts = SC.build_replay_counts(raw, REPLAY_ID)
-    query = SC.start_replay_counts(counts, sink, str(checkpoint), available_now=True)
-    summaries = SC.wait_and_log(query, poll_seconds=1)
+    raw = R.read_jsonl_events(spark, str(input_dir))
+    counts = DA.build_replay_counts(raw, REPLAY_ID)
+    query = DA.start_replay_counts(counts, sink, str(checkpoint), available_now=True)
+    summaries = R.wait_and_log(query, poll_seconds=1)
     return updates, summaries
 
 
@@ -402,7 +403,7 @@ def test_stream_fixture_counts_with_duplicate_and_bad_events(spark, tmp_path):
     ]
     assert first_window == [2, 3]
 
-    totals = SC.total_quality(summaries)
+    totals = R.total_quality(summaries)
     assert totals["rows_received"] == 9
     assert totals["rows_valid"] == 5  # gồm cả lần gửi trùng, bị khử ở bước sau
     assert totals["duplicates_dropped"] == 1
@@ -428,13 +429,13 @@ def test_stream_restart_reuses_checkpoint(spark, tmp_path):
     assert _latest(updates) == {
         (REPLAY_ID, ZONE_A, "2025-03-31T08:00:00-04:00", "2025-03-31T08:15:00-04:00"): 4,
     }
-    assert SC.total_quality(summaries)["duplicates_dropped"] == 1
+    assert R.total_quality(summaries)["duplicates_dropped"] == 1
 
 
 def test_progress_summary_ignores_no_data_batches():
     op = {"operatorName": "dedupe", "numRowsDroppedByWatermark": 5, "customMetrics": {"numDroppedDuplicateRows": 7}}
-    with_data = SC.summarize_progress({"batchId": 1, "numInputRows": 12, "stateOperators": [op]})
-    no_data = SC.summarize_progress({"batchId": 2, "numInputRows": 0, "stateOperators": [op]})
+    with_data = R.summarize_progress({"batchId": 1, "numInputRows": 12, "stateOperators": [op]})
+    no_data = R.summarize_progress({"batchId": 2, "numInputRows": 0, "stateOperators": [op]})
     assert (with_data["duplicates_dropped"], with_data["late_rows_dropped"]) == (7, 5)
     assert (no_data["duplicates_dropped"], no_data["late_rows_dropped"]) == (0, 0)
 
@@ -442,7 +443,7 @@ def test_progress_summary_ignores_no_data_batches():
 def test_batch_and_stream_share_window_rules(spark):
     """Cùng một chuyến cho cùng window_start/slot dù đi qua Parquet hay JSON Kafka."""
     batch_df = P.valid_pickups(_prepare(spark, [("2025-03-31T08:15:00.000", "161")]))
-    stream_df = SC.build_replay_counts(
+    stream_df = DA.build_replay_counts(
         spark.createDataFrame([Row(value=_event("e", "2025-03-31T08:15:00-04:00"))]), REPLAY_ID
     )
     b = batch_df.select(P.format_iso(F.col(P.WINDOW_START))).first()[0]

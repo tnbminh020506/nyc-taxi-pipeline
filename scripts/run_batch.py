@@ -7,7 +7,7 @@
 # - Tập mức lịch sử để Bảo nạp vào PostgreSQL, kèm log chất lượng và kỳ tham chiếu.
 #
 # Yêu cầu
-# - Gọi pipelines/historical_baseline.py. Chốt định dạng và vị trí đầu ra với Bảo trong cấu hình demo.
+# - Gọi pipeline/batch/historical_baseline.py. Chốt định dạng và vị trí đầu ra với Bảo trong cấu hình demo.
 """Tính mức lịch sử từ manifest và ghi kết quả cho bước 3.2.
 
 Ví dụ::
@@ -32,8 +32,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from nyc_taxi_pipeline.pipelines import historical_baseline as HB  # noqa: E402
-from nyc_taxi_pipeline.processing.spark_session import build_spark, parse_conf  # noqa: E402
+from nyc_taxi_pipeline.pipeline.batch import historical_baseline as HB  # noqa: E402
+from nyc_taxi_pipeline.pipeline.spark_session import build_spark, parse_conf  # noqa: E402
 
 
 def parse_args(argv=None) -> argparse.Namespace:

@@ -9,23 +9,25 @@ Báo cáo bàn giao theo thành viên và trạng thái tích hợp của cả n
 | Phần | Phụ trách | Trạng thái |
 | --- | --- | --- |
 | Bước 1.1–1.4 · Ingestion và replay | Chính | Đã có đặc tả |
-| Bước 2.1–2.3 · Spark Batch và Structured Streaming | Mạnh | Đã triển khai trên nhánh `demo/pipeline`. Đạt bộ mẫu và đã chạy toàn tuyến từ HDFS của Chính |
-| Bước 3.1–3.3 · PostgreSQL và SQL demo | Bảo | Đã có đặc tả |
-| Bước 4.1–4.2 · Chốt dữ liệu và ghép demo | Nhóm trưởng | Đã có kịch bản nghiệm thu |
+| Bước 2.1–2.3 · Spark Batch và cảnh báo trong stream | Mạnh | Đã đặc tả cảnh báo và chốt cửa sổ. Phần đếm và một baseline theo hợp đồng cũ đã chạy toàn tuyến từ HDFS (nhánh `demo/pipeline`); hai baseline, gradient, cảnh báo và ghép chưa làm |
+| Bước 3.1–3.3 · PostgreSQL và SQL đối soát | Bảo | Đã đặc tả vòng cập nhật baseline |
+| Bước 4.1–4.2 · Chốt dữ liệu và ghép demo | Nhóm trưởng | Đã đặc tả nghiệm thu cảnh báo và cập nhật baseline |
 
 Mỗi thành viên ghi phần đã làm kèm đường dẫn tệp, luồng và hợp đồng bàn giao, lệnh chạy và kết quả thực tế, phần còn vướng và việc cần phối hợp.
 
-Nhóm trưởng ghi dataset và bộ lọc API, số trang và số dòng, Zone Lookup, kỳ lịch sử, kỳ replay, `replay_id` và kết quả SQL của cửa sổ demo. Ghi riêng kết quả trên bộ mẫu và kết quả lấy dữ liệu từ API thật.
+Nhóm trưởng ghi dataset, bộ lọc API, số trang và số dòng, Zone Lookup, kỳ lịch sử, nguồn stream và `replay_id`. Ghi kết quả Spark Batch công bố vào `historical_baseline`, mức Spark Streaming truy vấn khi mở cửa sổ, mốc chốt cửa sổ và số đếm cuối, baseline và số cửa sổ tham chiếu trước/sau giao dịch, cùng mức Spark đọc ở cửa sổ tương ứng tiếp theo. Với ca vượt ngưỡng, ghi `alert_id`, khu vực, cửa sổ, số đếm, mức lịch sử, mốc phát sự kiện, mốc Kafka xác nhận, mốc consumer điều phối nhận cảnh báo, mốc bắt đầu và hoàn tất ghi số đếm vào SQL. Ghi nhịp trigger đã dùng và kết quả ca giữ upsert để kiểm chứng thứ tự. Dùng truy vấn SQL để đối soát số đếm. Ghi riêng kết quả trên bộ mẫu và kết quả lấy dữ liệu từ API.
 
 ## Mạnh · Bước 2.1–2.3 Data Processing
+
+> Mục này ghi phần đã chạy theo **hợp đồng cũ** (sự kiện pickup, một baseline theo thứ ISO, bảng `replay_pickup_counts`). Ngày 2026-11-17 code đã được chuyển vào cấu trúc mới (`shared/`, `pipeline/`) và vẫn đạt 13/13 test. Phần theo thiết kế mới (hai baseline, gradient, cảnh báo `taxi-alerts`, ghép chuyến) chưa triển khai; xem [docs/guide/pipeline/](guide/pipeline/).
 
 ### Tệp
 
 | Bước | Tệp |
 | --- | --- |
-| 2.1 | [processing/pickup.py](../src/nyc_taxi_pipeline/processing/pickup.py) · [processing/spark_session.py](../src/nyc_taxi_pipeline/processing/spark_session.py) |
-| 2.2 | [pipelines/historical_baseline.py](../src/nyc_taxi_pipeline/pipelines/historical_baseline.py) · [scripts/run_batch.py](../scripts/run_batch.py) |
-| 2.3 | [pipelines/streaming_counts.py](../src/nyc_taxi_pipeline/pipelines/streaming_counts.py) · [scripts/run_stream.py](../scripts/run_stream.py) |
+| 2.1 | [shared/windows.py](../src/nyc_taxi_pipeline/shared/windows.py) · [pipeline/normalization.py](../src/nyc_taxi_pipeline/pipeline/normalization.py) · [pipeline/stream/router.py](../src/nyc_taxi_pipeline/pipeline/stream/router.py) · [pipeline/spark_session.py](../src/nyc_taxi_pipeline/pipeline/spark_session.py) |
+| 2.2 | [pipeline/batch/historical_baseline.py](../src/nyc_taxi_pipeline/pipeline/batch/historical_baseline.py) · [scripts/run_batch.py](../scripts/run_batch.py) |
+| 2.3 | [pipeline/stream/demand_alerts.py](../src/nyc_taxi_pipeline/pipeline/stream/demand_alerts.py) · [scripts/run_stream.py](../scripts/run_stream.py) |
 | Môi trường và kiểm tra | [docker/spark/Dockerfile](../docker/spark/Dockerfile) · [tests/test_processing.py](../tests/test_processing.py) |
 
 ### Hợp đồng bàn giao

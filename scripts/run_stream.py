@@ -7,8 +7,8 @@
 # - Các lần cập nhật tổng số chuyến theo vùng/cửa sổ trong kho và log chất lượng stream.
 #
 # Yêu cầu
-# - Gọi pipelines/streaming_counts.py. Mạnh nối đầu ra mỗi lần cập nhật với cơ chế ghi do Bảo bàn giao ở bước 3.2.
-# - database/load/replay_counts.sql mô tả cột, khóa và quy tắc cập nhật tổng lũy kế.
+# - Gọi pipeline/stream/router.py và demand_alerts.py. Mạnh nối đầu ra mỗi lần cập nhật với cơ chế ghi do Bảo bàn giao ở bước 3.2.
+# - Bảng đích tạm thời là replay_pickup_counts cũ; thiết kế mới chuyển sang demand_windows (docs/guide/contracts.md).
 """Đếm chuyến phát lại từ Kafka và ghi tổng lũy kế cho bước 3.2.
 
 Ví dụ (khởi động trước khi Chính phát replay)::
@@ -37,8 +37,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from nyc_taxi_pipeline.pipelines import streaming_counts as SC  # noqa: E402
-from nyc_taxi_pipeline.processing.spark_session import build_spark, parse_conf  # noqa: E402
+from nyc_taxi_pipeline.pipeline.stream import demand_alerts as DA  # noqa: E402
+from nyc_taxi_pipeline.pipeline.stream import router as R  # noqa: E402
+from nyc_taxi_pipeline.pipeline.spark_session import build_spark, parse_conf  # noqa: E402
 
 REPLAY_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
@@ -55,7 +56,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--checkpoint-root", default="checkpoints/replay-counts")
     p.add_argument("--trigger", default="10 seconds", help="Nhịp micro-batch, ví dụ '5 seconds'")
     p.add_argument("--available-now", action="store_true", help="Xử lý hết dữ liệu hiện có rồi dừng")
-    p.add_argument("--watermark", default=SC.DEFAULT_WATERMARK, help="Độ trễ cho phép theo pickup_at. 'none' để tắt")
+    p.add_argument("--watermark", default=R.DEFAULT_WATERMARK, help="Độ trễ cho phép theo pickup_at. 'none' để tắt")
     p.add_argument("--sink", choices=("postgres", "console"), default="console")
     p.add_argument("--postgres-dsn-env", default="POSTGRES_DSN", help="Tên biến môi trường chứa chuỗi kết nối")
     p.add_argument("--postgres-table", default="replay_pickup_counts")
@@ -72,13 +73,13 @@ def parse_args(argv=None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def build_sink(args: argparse.Namespace) -> SC.Sink:
+def build_sink(args: argparse.Namespace) -> DA.Sink:
     if args.sink == "console":
-        return SC.console_sink
+        return DA.console_sink
     dsn = os.environ.get(args.postgres_dsn_env)
     if not dsn:
         raise SystemExit(f"Thiếu biến môi trường {args.postgres_dsn_env} chứa chuỗi kết nối PostgreSQL")
-    return SC.PostgresUpsertSink(dsn, table=args.postgres_table)
+    return DA.PostgresUpsertSink(dsn, table=args.postgres_table)
 
 
 def main(argv=None) -> int:
@@ -97,14 +98,14 @@ def main(argv=None) -> int:
 
     spark = build_spark(f"nyc-taxi-replay-counts-{args.replay_id}", master=args.master, conf=parse_conf(args.conf))
     if args.source == "kafka":
-        raw = SC.read_kafka_events(
+        raw = R.read_kafka_events(
             spark, args.kafka_bootstrap, args.topic, args.starting_offsets, args.max_offsets_per_trigger
         )
     else:
-        raw = SC.read_jsonl_events(spark, args.input_dir)
+        raw = R.read_jsonl_events(spark, args.input_dir)
 
-    counts = SC.build_replay_counts(raw, args.replay_id, watermark=watermark)
-    query = SC.start_replay_counts(
+    counts = DA.build_replay_counts(raw, args.replay_id, watermark=watermark)
+    query = DA.start_replay_counts(
         counts,
         sink,
         checkpoint_location=checkpoint,
@@ -120,12 +121,12 @@ def main(argv=None) -> int:
 
     summaries = []
     try:
-        summaries = SC.wait_and_log(query, on_progress=on_progress, timeout_seconds=args.timeout)
+        summaries = R.wait_and_log(query, on_progress=on_progress, timeout_seconds=args.timeout)
     except KeyboardInterrupt:
         log.info("Nhận Ctrl+C, đang dừng stream. Checkpoint được giữ để chạy tiếp.")
         query.stop()
     finally:
-        totals = SC.total_quality(summaries)
+        totals = R.total_quality(summaries)
         totals["replay_id"] = args.replay_id
         totals["checkpoint"] = checkpoint
         report = json.dumps(totals, ensure_ascii=False, indent=2)
