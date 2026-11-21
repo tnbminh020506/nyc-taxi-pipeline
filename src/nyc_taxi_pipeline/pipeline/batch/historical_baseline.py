@@ -1,4 +1,4 @@
-# 2.2 · Batch 1: hai baseline.
+# 2.2 · Batch 1: hai baseline lịch sử.
 # Guide: docs/guide/pipeline/02-historical-baselines.md
 #
 # Đã có: một baseline theo (vùng, thứ ISO, slot_15m) từ Parquet history trên HDFS, có lưới

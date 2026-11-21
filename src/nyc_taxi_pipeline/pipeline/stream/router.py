@@ -1,4 +1,4 @@
-# 2.1 · Chuẩn hóa, khử trùng và phân luồng — phần stream.
+# 2.1 · Chuẩn hóa và router ba loại sự kiện — phần stream.
 # Guide: docs/guide/pipeline/01-normalization-routing.md
 #
 # TODO (thiết kế 17/11): hiện đọc schema sự kiện pickup cũ và khử trùng theo

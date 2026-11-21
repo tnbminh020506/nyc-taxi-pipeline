@@ -1,4 +1,4 @@
-# 2.3 · Stream 1: đếm và cảnh báo.
+# 2.3 · Stream 1: cảnh báo baseline.
 # Guide: docs/guide/pipeline/04-demand-alerts.md
 #
 # Đã có: đếm lũy kế theo (replay_id, vùng, cửa sổ 15 phút) và upsert vào PostgreSQL.

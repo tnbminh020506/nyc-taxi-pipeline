@@ -8,6 +8,9 @@
 #
 # Yêu cầu
 # - Gọi pipeline/batch/historical_baseline.py. Chốt định dạng và vị trí đầu ra với Bảo trong cấu hình demo.
+#
+# TODO (thiết kế 18/11): điểm chạy đích là pipeline/batch/orchestrator.py, chạy ba batch
+# rồi tổng hợp cuối (docs/guide/pipeline/09-batch-summary.md). Hiện chỉ chạy Batch 1.
 """Tính mức lịch sử từ manifest và ghi kết quả cho bước 3.2.
 
 Ví dụ::

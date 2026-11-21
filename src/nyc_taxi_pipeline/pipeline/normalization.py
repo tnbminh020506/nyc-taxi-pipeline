@@ -1,4 +1,4 @@
-# 2.1 · Chuẩn hóa, khử trùng và phân luồng — phần kiểm tra và chuẩn hóa bản ghi.
+# 2.1 · Chuẩn hóa và router ba loại sự kiện — phần kiểm tra và chuẩn hóa bản ghi.
 # Guide: docs/guide/pipeline/01-normalization-routing.md
 #
 # TODO (thiết kế 17/11): hiện chuẩn hóa theo hợp đồng cũ (pickup_at, pickup_zone_id).

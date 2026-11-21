@@ -9,6 +9,8 @@
 # Yêu cầu
 # - Gọi pipeline/stream/router.py và demand_alerts.py. Mạnh nối đầu ra mỗi lần cập nhật với cơ chế ghi do Bảo bàn giao ở bước 3.2.
 # - Bảng đích tạm thời là replay_pickup_counts cũ; thiết kế mới chuyển sang demand_windows (docs/guide/contracts.md).
+#
+# TODO (thiết kế 18/11): router.py tách ba nhánh stream. Hiện chỉ chạy nhánh đếm của Stream 1.
 """Đếm chuyến phát lại từ Kafka và ghi tổng lũy kế cho bước 3.2.
 
 Ví dụ (khởi động trước khi Chính phát replay)::

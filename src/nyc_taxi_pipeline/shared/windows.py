@@ -1,4 +1,4 @@
-# 2.1 · Chuẩn hóa, khử trùng và phân luồng — phần quy tắc thời gian dùng chung.
+# 2.1 · Chuẩn hóa và router ba loại sự kiện — phần quy tắc thời gian dùng chung.
 # Guide: docs/guide/pipeline/01-normalization-routing.md
 # Mạnh chủ trì; đổi hợp đồng phải trao đổi cả ba người (docs/guide/README.md).
 #
