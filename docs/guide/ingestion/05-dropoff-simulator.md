@@ -1,6 +1,6 @@
 # Sơ đồ · Simulator trả khách sau pickup
 
-**Phụ trách:** Chính. **Trạng thái:** khung giao việc, chưa triển khai logic.
+**Phụ trách:** Chính. **Trạng thái:** đã có mã và test module; còn nghiệm thu tích hợp v2. Xem [đối chiếu ngày 29/11](../../bao-cao-ingestion-standalone.md#đối-chiếu-lại-guide-ngày-29112026).
 
 ## Công việc và phạm vi phụ trách
 

@@ -2,6 +2,28 @@
 
 Ngày kiểm tra **26/11/2026**. Nhánh bàn giao **`demo/ingestion`**. Bản kiểm tra dùng bộ **Yellow Taxi năm 2025**, cùng năm đã sử dụng trong các lần demo trước.
 
+## Đối chiếu lại guide ngày 29/11/2026
+
+**Phần Chính chưa hoàn thành đủ tiêu chí nghiệm thu trong guide.** Sáu module đã có mã và các ca kiểm thử riêng. Lượt CI HDFS/Kafka ngày 26/11 dùng đường chạy v1. Kiểm tra đủ 12 tháng trên nguồn TLC và test standalone là hai phần đã đạt trong phạm vi riêng của chúng.
+
+| Guide | Đã có bằng chứng | Còn thiếu để chốt |
+| --- | --- | --- |
+| 1.1 Nguồn và vùng | API giả lập kiểm tra số trang, dòng, lỗi/trùng ID; nguồn TLC thật có đủ kỳ năm 2025 | Bằng chứng bàn giao tập history/replay cùng lookup và polygon thật theo luồng v2 |
+| 1.2 HDFS và manifest | Mã upload/checksum/replication; test HTTP mô phỏng công bố manifest v2 sau cùng | Chạy v2 trên HDFS thật, URI manifest và dữ liệu đọc lại được từ tiến trình nhận |
+| 1.3 Replay và clock | Test ID/tọa độ ổn định, giữ request thiếu dữ liệu ghép, clock tự tiến | Chạy payload thực tế của Chính qua router mới của Mạnh và lưu kết quả |
+| 1.4 Kafka và pickup | Test Kafka double, lỗi ack và gửi lại cùng ID | Chạy publisher v2 với Kafka thật và outbox bền vững của Bảo, gồm restart |
+| 1.5 Simulator trả khách | Test chờ pickup ack, một cặp có hai lịch trả, giữ giờ due | Chạy lịch thật của Bảo qua restart và kiểm tra readback trạng thái |
+| 1.6 Archive và snapshot | Test raw bytes/offset, HDFS lỗi chặn ack, snapshot cần admission | Adapter archive/journal với kho, receipt khớp schema và snapshot được batch đọc độc lập |
+
+Lượt chạy lại `tests/standalone_ingestion.py --offline` ngày 29/11 đạt **14/14**. Đối chiếu cập nhật remote tại `origin/demo/pipeline@12fb88f` và `origin/feat/warehouse-v2@a091333` xác định thêm các điểm tích hợp sau.
+
+- Kho đã có `ScheduleRepository(dsn)`, còn loader cấu hình phía ingestion gọi `factory(config)`. Cần factory kết nối phù hợp để hai worker dùng được kho. Các trường factory trong cấu hình mẫu hiện để trống.
+- Ingestion yêu cầu `claim_journal`, `acknowledge_journal` và `record_event_archive`. Module archive của kho hiện cung cấp `record_archive_receipt`, `read_archive_receipts`, `mark_journal_archived`. Cần adapter/outbox journal để chạy lệnh archive journal.
+- Receipt events hiện có danh sách `scopes`, còn `record_archive_receipt` của kho đọc `scope_id` và `replay_id` ở cấp đầu. Đã tái hiện lời gọi với receipt một scope và mã kho hiện tại, kết quả `KeyError: 'scope_id'` trước khi mở kết nối DB. Cần thống nhất receipt theo scope, kể cả segment chứa nhiều scope.
+- Router mới của Mạnh giữ Kafka metadata, còn admission ledger vẫn được đánh dấu TODO. Chưa có bằng chứng đủ metadata và pipeline batch v2 đọc snapshot để đối soát.
+
+Các điểm trên là công việc còn thiếu. Báo cáo ngày 26/11 ghi nhận tiến độ triển khai và kết quả các phép thử, chưa đủ cơ sở xác nhận hoàn thành sáu mục trong guide.
+
 ## Kết quả kiểm tra nguồn cloud
 
 Đã đọc trực tiếp đủ **12/12 tệp tháng 01–12/2025** trên cloud TLC qua HTTPS. Kết quả quét timestamp xác nhận mỗi tệp đều có bản ghi thuộc đúng năm/tháng cần kiểm tra. Tổng cộng **48.722.602 dòng nguồn**, trong đó **48.722.388 dòng có pickup đúng tháng ghi trong tên tệp**. Có **214 dòng lệch tháng hoặc lỗi thời gian** được thống kê riêng.
