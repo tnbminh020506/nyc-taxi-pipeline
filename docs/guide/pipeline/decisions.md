@@ -27,10 +27,11 @@ Hợp đồng gốc: [contracts.md](../contracts.md). Cột **Kết quả** đi�
 | B2 | Chữ ký hàm repository của batch: `begin_batch_run`, `stage_baselines`, `stage_gradients`, `stage_daily_pickups`, `publish_batch_run`? | Spark truyền list dict, không truyền DataFrame. Bảo viết trước phần khai báo hàm để code theo | |
 | B3 | Công bố có nguyên tử không, gọi lại cùng `batch_version` thì sao? | `publish_batch_run` chạy trong một transaction. Gọi lại cùng version thì không có tác dụng | |
 | B4 | `read_baseline_pair` và `read_latest_trend` chọn phiên bản theo quy tắc nào, snapshot baseline lưu ở đâu? | Chọn bản đã công bố mới nhất có `applies_on` đúng ngày của cửa sổ. Snapshot lưu trong `stream_window_counts` | |
-| B5 | `upsert_stream_request_total`, `upsert_stream_lifecycle_totals`, `upsert_minute_total`: ý nghĩa `update_version`, ai chốt `is_final`? | Ghi tổng tuyệt đối; bỏ qua bản có version cũ hơn. Dùng `batch_id` của Spark làm version | |
+| B5 | `upsert_stream_request_total`, `upsert_stream_lifecycle_totals`, `upsert_minute_total`: ý nghĩa `update_version`, ai chốt `is_final`? | Ghi tổng tuyệt đối; bỏ qua bản có version cũ hơn. Version = `writer_generation × 10^9 + batch_id`. `writer_generation` lưu trong checkpoint, nên checkpoint mới luôn có version lớn hơn. Dùng `batch_id` trần sẽ hỏng khi đổi checkpoint | |
 | B6 | Khi nào bỏ bảng cũ `replay_pickup_counts`? | Bỏ sau khi có `stream_window_counts`. Sink hiện tại đang ghi tạm vào bảng cũ | |
 | B7 | Repository ghép chuyến (PostGIS): `find_candidates`, `reserve_pair`, `commit_dispatch`, `reject_pair`, `extend_request`, `start_solo`, `expire_requests`? | Kho kiểm tra lại dưới khóa, dùng `expected_version` và `idempotency_key`. Chốt trước task Stream 3 | |
 | B8 | `daily_pickup_averages` không có cột độ phủ. Dashboard không phân biệt được trung bình đủ dữ liệu với trung bình đang thiếu khung, và NULL vì không có pickup với NULL vì thiếu dữ liệu | Thêm `covered_window_count` (số khung đủ độ phủ tính đến `cutoff`) và `coverage_status` (`complete` / `partial` / `none`). Batch 3 bỏ hẳn khung thiếu độ phủ, kể cả khi đã thấy P > 0 | |
+| B9 | Stream 1 cần đọc lại trạng thái đã ghi của cửa sổ (`request_count`, snapshot hai baseline, `request_update_version`) để biết `prev_count` và giữ snapshot qua restart. Contracts chưa có hàm đọc này. `read_baseline_pair` cũng cần đọc theo lô, vì một micro-batch có thể mở hàng trăm cửa sổ | Thêm `read_request_windows(scope_id, keys)`. `read_baseline_pair(scope_id, keys)` nhận danh sách `(zone_id, window_start)`. Kho chính là state bền vững của Stream 1 | |
 
 ## Cả nhóm
 
@@ -45,6 +46,8 @@ Hợp đồng gốc: [contracts.md](../contracts.md). Cột **Kết quả** đi�
 | G7 | Batch 1 định kỳ cho scope replay có dùng cả cửa sổ history lẫn sự kiện archive của replay không? | Có, nếu hai nguồn không chồng thời gian (history kết thúc trước khi replay bắt đầu). Cửa sổ nào cả hai nguồn cùng phủ thì báo lỗi, không cộng hai lần | Nhóm trưởng | |
 | G8 | Một lần chạy Batch 1 tính baseline cho những ngày `applies_on` nào? | Mặc định là ngày của `cutoff`. Lần khởi tạo trước replay thì truyền ngày đầu của replay | Nhóm trưởng | |
 | G9 | `baseline_history_range` mặc định bao nhiêu? | `all_days` lấy 28 ngày trước, `same_weekday` lấy 4 tuần trước. Bỏ trống thì dùng toàn bộ lịch sử có độ phủ | Nhóm trưởng | |
+| G10 | Kịch bản demo trong [data/fixtures/README.md](../../../data/fixtures/README.md) vẫn theo hợp đồng cũ: một baseline, `baseline_trip_count`, `replay_pickup_counts`, baseline tự cập nhật sau khi chốt. Ai viết lại theo thiết kế mới? | Nhóm trưởng viết lại khung kịch bản. Mỗi người điền số liệu mong đợi cho phần của mình; Mạnh điền phần hai baseline và cảnh báo | Nhóm trưởng | |
+| G11 | Stream 1 của phiên replay so với baseline của scope nào? Batch 1 khởi tạo tính cho scope history, còn sự kiện replay mang scope replay | Thêm tham số `baseline_scope_id`. Lần demo đầu trỏ tới scope history; khi có Batch 1 định kỳ cho scope replay (G7) thì chuyển sang scope đó | Nhóm trưởng | |
 
 ## Đã áp dụng tạm, chờ xác nhận
 
@@ -60,3 +63,7 @@ Code trên nhánh `demo/pipeline` đang chạy theo các giả định này.
 | T6 | Batch 1: `history_days`/`history_weeks` mặc định `None`, tức dùng toàn bộ lịch sử có độ phủ. Chờ G9 | [historical_baseline.py](../../../src/nyc_taxi_pipeline/pipeline/batch/historical_baseline.py) | |
 | T7 | Batch 1: `history_start`/`history_end` là cửa sổ tham chiếu đầu và cuối thực sự được dùng; NULL khi không có mẫu | [historical_baseline.py](../../../src/nyc_taxi_pipeline/pipeline/batch/historical_baseline.py) | |
 | T8 | Batch 1: kết quả `insufficient_data` vẫn stage một lưới toàn NULL | [historical_baseline.py](../../../src/nyc_taxi_pipeline/pipeline/batch/historical_baseline.py) | |
+| T9 | Stream 1: snapshot baseline lưu thành cột phẳng `<loại>_baseline_value`, `<loại>_reference_windows`, `<loại>_batch_version` trong `stream_window_counts`. Chờ B1, B4 | [request_repository.py](../../../src/nyc_taxi_pipeline/pipeline/stream/request_repository.py) | |
+| T10 | Stream 1: khi lô có cảnh báo, mọi cửa sổ mới của lô được ghi trước với `request_count` = số trước đó (0) và snapshot, rồi mới phát Kafka. `update_version` lớn cỡ 1,8 × 10^18: cột phải là `bigint`. Nhờ vậy snapshot không đổi khi chạy lại | [demand_alerts.py](../../../src/nyc_taxi_pipeline/pipeline/stream/demand_alerts.py) | |
+| T11 | Stream 1: `evaluated_at` là giờ thực UTC, chưa dùng đồng hồ mô phỏng. Chờ C10 | [demand_alerts.py](../../../src/nyc_taxi_pipeline/pipeline/stream/demand_alerts.py) | |
+| T12 | Thông điệp `taxi-alerts` có `schema_version = 1`, Kafka key `<replay_id>/<zone_id>`, `alert_id` là `uuid5(replay_id\|zone_id\|epoch\|baseline_type)`. Phía nhận cảnh báo cần biết định dạng này | [demand_alerts.py](../../../src/nyc_taxi_pipeline/pipeline/stream/demand_alerts.py) | |

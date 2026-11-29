@@ -1,29 +1,33 @@
 # Bước 2.3 | Mạnh | Điểm chạy Spark Structured Streaming.
 #
 # Đầu vào
-# - Cấu hình Spark và Kafka, replay_id, checkpoint, nhịp trigger và đích PostgreSQL.
+# - Cấu hình Spark và Kafka, replay_id, checkpoint, nhịp trigger, baseline của Batch 1 và đích cảnh báo.
 #
 # Đầu ra
-# - Các lần cập nhật tổng số chuyến theo vùng/cửa sổ trong kho và log chất lượng stream.
+# - Cảnh báo baseline (Kafka taxi-alerts hoặc console), tổng request theo vùng/cửa sổ và log chất lượng.
 #
 # Yêu cầu
-# - Gọi pipeline/stream/router.py và demand_alerts.py. Mạnh nối đầu ra mỗi lần cập nhật với cơ chế ghi do Bảo bàn giao ở bước 3.2.
-# - Bảng đích tạm thời là replay_pickup_counts cũ; thiết kế mới chuyển sang demand_windows (docs/guide/contracts.md).
+# - Gọi pipeline/stream/router.py và demand_alerts.py. Kho thật chưa có nên ghi vào bộ nhớ.
 #
-# TODO (thiết kế 18/11): router.py đã tách ba nhánh (RoutedStreams). Hiện chỉ chạy nhánh requests của
-# Stream 1 (đếm request, console sink). Bảng đích Postgres vẫn là bảng cũ, chờ sửa sink.
-"""Đếm request phát lại từ Kafka và ghi tổng lũy kế cho bước 3.2.
+# TODO (thiết kế 18/11): router.py đã tách ba nhánh (RoutedStreams). Hiện chỉ chạy Stream 1 (đếm request,
+# cảnh báo baseline). Chờ repository của warehouse/ để ghi stream_window_counts.
+"""Chạy Stream 1: đếm request, cảnh báo vượt baseline, ghi tổng sau khi cảnh báo được ack.
 
 Ví dụ (khởi động trước khi Chính phát replay)::
 
-    export POSTGRES_DSN="postgresql://taxi:taxi@localhost:5432/taxi"
     python scripts/run_stream.py --replay-id demo-01 \
         --kafka-bootstrap localhost:9092 --topic taxi-events \
-        --checkpoint-root hdfs://namenode:9000/taxi/checkpoints/replay-counts \
-        --sink postgres
+        --baseline-path hdfs://namenode:9000/taxi/processed/baseline \
+        --baseline-scope-id history-2025-q1 \
+        --alerts kafka --alerts-topic taxi-alerts \
+        --checkpoint-root hdfs://namenode:9000/taxi/checkpoints/replay-counts
 
 * Checkpoint của phiên nằm tại ``<checkpoint-root>/<replay-id>``. Chạy lại cùng ``--replay-id``
   thì đọc tiếp từ checkpoint. Muốn demo lại từ đầu thì dùng ``--replay-id`` mới.
+* ``<checkpoint>/writer_generation`` được tạo khi checkpoint còn mới và dùng để tính
+  ``update_version``; xóa checkpoint thì lần chạy sau có thế hệ mới, version lớn hơn.
+* Trạng thái đã ghi nằm trong repository giả **trong bộ nhớ**: dừng tiến trình là mất, nên chạy lại
+  với checkpoint cũ sẽ không còn ``prev_count`` và snapshot trước đó.
 * ``--trigger`` là nhịp đọc Kafka, độc lập với cửa sổ nghiệp vụ 15 phút.
 * ``--source files --input-dir DIR`` đọc JSON Lines thay Kafka để thử cục bộ.
 * ``--available-now`` xử lý hết dữ liệu hiện có rồi dừng, phù hợp khi kiểm tra trên bộ mẫu.
@@ -40,15 +44,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from nyc_taxi_pipeline.pipeline.stream import alert_publisher as AP  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import demand_alerts as DA  # noqa: E402
+from nyc_taxi_pipeline.pipeline.stream import request_repository as RR  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import router as R  # noqa: E402
+from nyc_taxi_pipeline.pipeline.stream import writer_version as WV  # noqa: E402
 from nyc_taxi_pipeline.pipeline.spark_session import build_spark, parse_conf  # noqa: E402
 
 REPLAY_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 def parse_args(argv=None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Bước 2.3: đếm chuyến phát lại bằng Spark Structured Streaming")
+    p = argparse.ArgumentParser(description="Bước 2.3: Stream 1 cảnh báo baseline bằng Spark Structured Streaming")
     p.add_argument("--replay-id", required=True, help="Mã phiên replay đã chốt với Chính")
     p.add_argument("--source", choices=("kafka", "files"), default="kafka")
     p.add_argument("--kafka-bootstrap", default=os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"))
@@ -60,9 +67,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--trigger", default="10 seconds", help="Nhịp micro-batch, ví dụ '5 seconds'")
     p.add_argument("--available-now", action="store_true", help="Xử lý hết dữ liệu hiện có rồi dừng")
     p.add_argument("--watermark", default=R.DEFAULT_WATERMARK, help="Độ trễ cho phép theo event time của từng loại. 'none' để tắt (dedupe không giới hạn state)")
-    p.add_argument("--sink", choices=("postgres", "console"), default="console")
-    p.add_argument("--postgres-dsn-env", default="POSTGRES_DSN", help="Tên biến môi trường chứa chuỗi kết nối")
-    p.add_argument("--postgres-table", default="replay_pickup_counts")
+    p.add_argument("--baseline-path", help="Thư mục CSV/Parquet do run_batch.py ghi. Bỏ trống = không có baseline")
+    p.add_argument("--baseline-scope-id", help="Scope của baseline. Bỏ trống = scope_id của sự kiện")
+    p.add_argument("--alerts", choices=("kafka", "console"), default="console", help="Đích cảnh báo")
+    p.add_argument("--alerts-topic", default=AP.DEFAULT_ALERTS_TOPIC)
     p.add_argument("--timeout", type=float, help="Dừng sau N giây (mặc định chạy đến khi bị ngắt)")
     p.add_argument("--report", help="File cục bộ để ghi tổng số liệu chất lượng JSON khi dừng")
     p.add_argument("--master", help="Spark master, ví dụ local[*] hoặc spark://spark-master:7077")
@@ -81,15 +89,6 @@ def compact_quality(summary: dict) -> dict:
     return {k: v for k, v in summary.items() if not (k.startswith(("rejected_", "valid_")) and v == 0)}
 
 
-def build_sink(args: argparse.Namespace) -> DA.Sink:
-    if args.sink == "console":
-        return DA.console_sink
-    dsn = os.environ.get(args.postgres_dsn_env)
-    if not dsn:
-        raise SystemExit(f"Thiếu biến môi trường {args.postgres_dsn_env} chứa chuỗi kết nối PostgreSQL")
-    return DA.PostgresUpsertSink(dsn, table=args.postgres_table)
-
-
 def main(argv=None) -> int:
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -102,9 +101,23 @@ def main(argv=None) -> int:
         raise SystemExit("--source files cần --input-dir")
     watermark = None if args.watermark.lower() == "none" else args.watermark
     checkpoint = f"{args.checkpoint_root.rstrip('/')}/{args.replay_id}"
-    sink = build_sink(args)
 
     spark = build_spark(f"nyc-taxi-replay-counts-{args.replay_id}", master=args.master, conf=parse_conf(args.conf))
+    repository = RR.InMemoryStreamRepository()
+    if args.baseline_path:
+        rows = RR.load_baseline_rows(spark, args.baseline_path)
+        repository.load_baselines(rows)
+        log.info("Đã nạp %d dòng baseline, scope: %s", len(rows), repository.baseline_scopes())
+        if args.baseline_scope_id and args.baseline_scope_id not in repository.baseline_scopes():
+            log.warning("Không có baseline nào cho --baseline-scope-id=%s", args.baseline_scope_id)
+    else:
+        log.warning("Không có --baseline-path: chỉ đếm và ghi tổng, không phát cảnh báo")
+    publisher = (
+        AP.KafkaAlertPublisher(spark, args.kafka_bootstrap, args.alerts_topic)
+        if args.alerts == "kafka"
+        else AP.ConsoleAlertPublisher()
+    )
+
     if args.source == "kafka":
         raw = R.read_kafka_events(
             spark, args.kafka_bootstrap, args.topic, args.starting_offsets, args.max_offsets_per_trigger
@@ -113,15 +126,18 @@ def main(argv=None) -> int:
         raw = R.read_jsonl_events(spark, args.input_dir)
 
     counts = DA.build_replay_counts(raw, args.replay_id, watermark=watermark)
+    writer_generation = WV.load_writer_generation(spark, checkpoint)
+    log.info("writer_generation=%d (checkpoint %s)", writer_generation, checkpoint)
+    config = DA.AlertConfig(writer_generation=writer_generation, baseline_scope_id=args.baseline_scope_id)
     query = DA.start_replay_counts(
         counts,
-        sink,
+        DA.alert_sink(repository, publisher, config),
         checkpoint_location=checkpoint,
         trigger_interval=args.trigger,
         available_now=args.available_now,
         query_name=f"replay_counts_{args.replay_id}".replace("-", "_").replace(".", "_"),
     )
-    log.info("Đã khởi động stream replay_id=%s, checkpoint=%s, sink=%s", args.replay_id, checkpoint, args.sink)
+    log.info("Đã khởi động stream replay_id=%s, checkpoint=%s, alerts=%s", args.replay_id, checkpoint, args.alerts)
 
     def on_progress(summary):
         if summary.get("input_rows") or summary.get("duplicates_dropped") or summary.get("late_rows_dropped"):
@@ -141,6 +157,10 @@ def main(argv=None) -> int:
         print(report)
         if args.report:
             Path(args.report).write_text(report + "\n", encoding="utf-8")
+        written = repository.written_windows()
+        print(f"--- {len(written)} ô đã ghi (repository trong bộ nhớ)")
+        for row in written:
+            print(json.dumps(row, ensure_ascii=False, default=lambda value: value.isoformat()))
         spark.stop()
     return 0
 
