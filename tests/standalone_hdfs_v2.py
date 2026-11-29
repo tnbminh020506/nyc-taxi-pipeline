@@ -37,14 +37,14 @@ def _fixture(config, stage, rows):
     source = stage / "yellow_tripdata_2025-01.parquet"
     with duckdb.connect(config={"memory_limit": "512MB", "threads": 2}) as connection:
         connection.execute("""
-            COPY (
+            CREATE TABLE stress_source AS
                 SELECT TIMESTAMP '2025-01-01' + i * INTERVAL 1 SECOND AS tpep_pickup_datetime,
                        TIMESTAMP '2025-01-01' + (i + 600) * INTERVAL 1 SECOND AS tpep_dropoff_datetime,
                        161::INTEGER AS PULocationID, 230::INTEGER AS DOLocationID,
                        md5(i::VARCHAR) AS diagnostic_payload
                 FROM range(?) AS records(i)
-            ) TO ? (FORMAT PARQUET, COMPRESSION ZSTD)
-        """, [rows, str(source)])
+        """, [rows])
+        connection.execute("COPY stress_source TO ? (FORMAT PARQUET, COMPRESSION ZSTD)", [str(source)])
     lookup = stage / "lookup.csv"
     lookup.write_text("LocationID,Zone,Borough\n161,A,Manhattan\n230,B,Manhattan\n", encoding="utf-8")
     boundaries = stage / "zones.geojson"

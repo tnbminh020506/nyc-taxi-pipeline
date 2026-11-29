@@ -15,6 +15,17 @@ from test_ingestion_v2 import ingestion_config, source_server
 from nyc_taxi_pipeline.ingestion.handoff import inspect_manifest
 from nyc_taxi_pipeline.ingestion.hdfs_store import WebHDFS
 from nyc_taxi_pipeline.ingestion.manifest import publish_datasets
+from standalone_hdfs_v2 import _fixture
+
+
+def test_real_cluster_stress_fixture_generates_pickup_and_dropoff_columns(tmp_path):
+    config = {"_root": tmp_path, "zones": {"zone_lookup": {}, "zone_boundaries": {}}}
+    path, _ = _fixture(config, tmp_path, 10000)
+    with path.open("rb") as handle:
+        parquet = pq.ParquetFile(handle)
+        assert parquet.metadata.num_rows == 10000
+        assert {"tpep_pickup_datetime", "tpep_dropoff_datetime", "PULocationID", "DOLocationID",
+                "diagnostic_payload"}.issubset(parquet.schema_arrow.names)
 
 
 def test_remote_original_streams_to_hdfs_and_is_reused_between_roles(tmp_path, monkeypatch):
