@@ -1,0 +1,384 @@
+{
+  "status": "passed",
+  "guide_commit": "29e5954",
+  "started_at": "2026-11-29T16:28:42.662898+00:00",
+  "source_mode": "synthetic",
+  "replication_required": 2,
+  "fault_test_requested": true,
+  "split_plan": {
+    "basis": "valid_records",
+    "target_history_share": 0.6,
+    "estimated_history_rows": 600300,
+    "estimated_replay_rows": 399700,
+    "estimated_history_share": 0.6003,
+    "split_at": "2025-01-07T22:45:00-05:00",
+    "note": "Nearest whole 15-minute boundary; actual ingestion counts are checked separately."
+  },
+  "manifest_uri": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/manifests/86d7709078a435509de7ebaae37b64ceabdaa3cf7e6b7d3ff35288d43d0c1946.json",
+  "datasets": [
+    {
+      "dataset_role": "history",
+      "status": "ready",
+      "source_id": "synthetic-hdfs-v2",
+      "source_version": "fixture-v1",
+      "dataset_key": "6f18c3fbcbacfc3baf316ba4fcbce8b2eb909b3babf836d411d7b74472af9497",
+      "range_start": "2025-01-01T05:00:00+00:00",
+      "range_end": "2025-01-08T03:45:00+00:00",
+      "raw_path": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/trips/e4b5de96e5e18fa8c9ce241b5ed5e5681de0a71582ee50c0c0a3e47dfc901101/index.json",
+      "parquet_path": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/parquet/e4b5de96e5e18fa8c9ce241b5ed5e5681de0a71582ee50c0c0a3e47dfc901101/ee85c9b6eadd3acbca68fe98169ffc9591c63c735127a9bcd46d72a743bfa884.parquet",
+      "parquet_sha256": "ee85c9b6eadd3acbca68fe98169ffc9591c63c735127a9bcd46d72a743bfa884",
+      "row_count": 600300,
+      "invalid_row_count": 0,
+      "coverage": {
+        "status": "confirmed",
+        "range_start": "2025-01-01T05:00:00+00:00",
+        "range_end": "2025-01-08T03:45:00+00:00",
+        "zone_scope": "all_zones_in_source",
+        "basis": "original_monthly_parquet_scan",
+        "invalid_pickup_rows": 0,
+        "dst_policy": "reject_ambiguous_or_nonexistent_local_timestamps"
+      }
+    },
+    {
+      "dataset_role": "replay",
+      "status": "ready",
+      "source_id": "synthetic-hdfs-v2",
+      "source_version": "fixture-v1",
+      "dataset_key": "7f3eb75ca928db2b34345740dbe64966058e8c6455644af3bd62961ef0d19ce8",
+      "range_start": "2025-01-08T03:45:00+00:00",
+      "range_end": "2025-02-01T05:00:00+00:00",
+      "raw_path": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/trips/b0ded93c620d0fad3189e5f3919701ccfac8b0ed6efabdbb95af00c56be50ca4/index.json",
+      "parquet_path": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/parquet/b0ded93c620d0fad3189e5f3919701ccfac8b0ed6efabdbb95af00c56be50ca4/85852eeb376d62d992adaddb211268fc3ca6db9ec37f00af76b213c65d428e95.parquet",
+      "parquet_sha256": "85852eeb376d62d992adaddb211268fc3ca6db9ec37f00af76b213c65d428e95",
+      "row_count": 399700,
+      "invalid_row_count": 0,
+      "coverage": {
+        "status": "confirmed",
+        "range_start": "2025-01-08T03:45:00+00:00",
+        "range_end": "2025-02-01T05:00:00+00:00",
+        "zone_scope": "all_zones_in_source",
+        "basis": "original_monthly_parquet_scan",
+        "invalid_pickup_rows": 0,
+        "dst_policy": "reject_ambiguous_or_nonexistent_local_timestamps"
+      }
+    },
+    {
+      "dataset_role": "zone_boundaries",
+      "status": "ready",
+      "source_id": "fixture-zone_boundaries",
+      "source_version": "fixture-v1",
+      "dataset_key": "e8beb38f4230436e0bba7d38f70c930379ac1ec692fc3bba2b3917794fe4dc1a",
+      "range_start": null,
+      "range_end": null,
+      "raw_path": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/zone_boundaries/1824996cf7febe8e58a8da737bde79fdc9f4b6e4edb33101b05bd6706851faf8/boundaries.geojson",
+      "raw_sha256": "1824996cf7febe8e58a8da737bde79fdc9f4b6e4edb33101b05bd6706851faf8",
+      "original_source": {
+        "uri": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/zone_boundaries/1824996cf7febe8e58a8da737bde79fdc9f4b6e4edb33101b05bd6706851faf8/boundaries.geojson",
+        "sha256": "1824996cf7febe8e58a8da737bde79fdc9f4b6e4edb33101b05bd6706851faf8",
+        "bytes": 1180,
+        "replication": 2,
+        "source": "/tmp/taxi-v2-producer-w045n3h0/zones.geojson",
+        "format": "geojson",
+        "source_crs": null
+      },
+      "parquet_path": null,
+      "row_count": 2,
+      "coverage": {
+        "status": "confirmed",
+        "zone_ids": [
+          161,
+          230
+        ],
+        "basis": "validated_source_file"
+      },
+      "crs": "EPSG:4326"
+    },
+    {
+      "dataset_role": "zone_lookup",
+      "status": "ready",
+      "source_id": "fixture-zone_lookup",
+      "source_version": "fixture-v1",
+      "dataset_key": "d48bbf846ce3670e064f90af28d041647b2ae82390388a5b22b3c976d29794dd",
+      "range_start": null,
+      "range_end": null,
+      "raw_path": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/zone_lookup/c7797a1a616b118743a93ab5a5e83813367b9209e433d1643bcfaa6835d3184b/lookup.csv",
+      "raw_sha256": "c7797a1a616b118743a93ab5a5e83813367b9209e433d1643bcfaa6835d3184b",
+      "original_source": {
+        "uri": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/zone_lookup/c7797a1a616b118743a93ab5a5e83813367b9209e433d1643bcfaa6835d3184b/lookup.csv",
+        "sha256": "c7797a1a616b118743a93ab5a5e83813367b9209e433d1643bcfaa6835d3184b",
+        "bytes": 56,
+        "replication": 2,
+        "source": "/tmp/taxi-v2-producer-w045n3h0/lookup.csv",
+        "format": "csv",
+        "source_crs": null
+      },
+      "parquet_path": null,
+      "row_count": 2,
+      "coverage": {
+        "status": "confirmed",
+        "zone_ids": [
+          161,
+          230
+        ],
+        "basis": "validated_source_file"
+      }
+    }
+  ],
+  "replication_proof": [
+    {
+      "uri": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/manifests/86d7709078a435509de7ebaae37b64ceabdaa3cf7e6b7d3ff35288d43d0c1946.json",
+      "bytes": 4343,
+      "sha256": "911ab516ae930d012b4d92762dcb9a8ff007c24c655028b37f5d0bef51103274",
+      "block_count": 1,
+      "minimum_live_replicas": 2,
+      "data_nodes": [
+        "172.18.0.3:9866",
+        "172.18.0.4:9866"
+      ]
+    },
+    {
+      "uri": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/trips/e4b5de96e5e18fa8c9ce241b5ed5e5681de0a71582ee50c0c0a3e47dfc901101/index.json",
+      "bytes": 405,
+      "sha256": "2eb80d0d04fc8e55182f5a07b5e2bc02fb894f36bb5494a405427680215b2a18",
+      "block_count": 1,
+      "minimum_live_replicas": 2,
+      "data_nodes": [
+        "172.18.0.3:9866",
+        "172.18.0.4:9866"
+      ]
+    },
+    {
+      "uri": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/parquet/e4b5de96e5e18fa8c9ce241b5ed5e5681de0a71582ee50c0c0a3e47dfc901101/ee85c9b6eadd3acbca68fe98169ffc9591c63c735127a9bcd46d72a743bfa884.parquet",
+      "bytes": 10119389,
+      "sha256": "ee85c9b6eadd3acbca68fe98169ffc9591c63c735127a9bcd46d72a743bfa884",
+      "block_count": 10,
+      "minimum_live_replicas": 2,
+      "data_nodes": [
+        "172.18.0.3:9866",
+        "172.18.0.4:9866"
+      ]
+    },
+    {
+      "uri": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/trips/files/9c7dd451a021613d24daf269570eb90f3be6477f182c259ea2f50a76ae896e3a/yellow_tripdata_2025-01.parquet",
+      "bytes": 23885759,
+      "sha256": "9c7dd451a021613d24daf269570eb90f3be6477f182c259ea2f50a76ae896e3a",
+      "block_count": 23,
+      "minimum_live_replicas": 2,
+      "data_nodes": [
+        "172.18.0.3:9866",
+        "172.18.0.4:9866"
+      ]
+    },
+    {
+      "uri": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/trips/b0ded93c620d0fad3189e5f3919701ccfac8b0ed6efabdbb95af00c56be50ca4/index.json",
+      "bytes": 405,
+      "sha256": "2eb80d0d04fc8e55182f5a07b5e2bc02fb894f36bb5494a405427680215b2a18",
+      "block_count": 1,
+      "minimum_live_replicas": 2,
+      "data_nodes": [
+        "172.18.0.3:9866",
+        "172.18.0.4:9866"
+      ]
+    },
+    {
+      "uri": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/parquet/b0ded93c620d0fad3189e5f3919701ccfac8b0ed6efabdbb95af00c56be50ca4/85852eeb376d62d992adaddb211268fc3ca6db9ec37f00af76b213c65d428e95.parquet",
+      "bytes": 6716198,
+      "sha256": "85852eeb376d62d992adaddb211268fc3ca6db9ec37f00af76b213c65d428e95",
+      "block_count": 7,
+      "minimum_live_replicas": 2,
+      "data_nodes": [
+        "172.18.0.3:9866",
+        "172.18.0.4:9866"
+      ]
+    },
+    {
+      "uri": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/zone_boundaries/1824996cf7febe8e58a8da737bde79fdc9f4b6e4edb33101b05bd6706851faf8/boundaries.geojson",
+      "bytes": 1180,
+      "sha256": "1824996cf7febe8e58a8da737bde79fdc9f4b6e4edb33101b05bd6706851faf8",
+      "block_count": 1,
+      "minimum_live_replicas": 2,
+      "data_nodes": [
+        "172.18.0.3:9866",
+        "172.18.0.4:9866"
+      ]
+    },
+    {
+      "uri": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/zone_lookup/c7797a1a616b118743a93ab5a5e83813367b9209e433d1643bcfaa6835d3184b/lookup.csv",
+      "bytes": 56,
+      "sha256": "c7797a1a616b118743a93ab5a5e83813367b9209e433d1643bcfaa6835d3184b",
+      "block_count": 1,
+      "minimum_live_replicas": 2,
+      "data_nodes": [
+        "172.18.0.3:9866",
+        "172.18.0.4:9866"
+      ]
+    }
+  ],
+  "independent_consumer": {
+    "status": "passed",
+    "manifest_uri": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/manifests/86d7709078a435509de7ebaae37b64ceabdaa3cf7e6b7d3ff35288d43d0c1946.json",
+    "version": 2,
+    "datasets": [
+      {
+        "dataset_role": "history",
+        "dataset_key": "6f18c3fbcbacfc3baf316ba4fcbce8b2eb909b3babf836d411d7b74472af9497",
+        "raw_path": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/trips/e4b5de96e5e18fa8c9ce241b5ed5e5681de0a71582ee50c0c0a3e47dfc901101/index.json",
+        "row_count": 600300,
+        "parquet_path": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/parquet/e4b5de96e5e18fa8c9ce241b5ed5e5681de0a71582ee50c0c0a3e47dfc901101/ee85c9b6eadd3acbca68fe98169ffc9591c63c735127a9bcd46d72a743bfa884.parquet",
+        "parquet_sha256": "ee85c9b6eadd3acbca68fe98169ffc9591c63c735127a9bcd46d72a743bfa884",
+        "original_sources": [
+          {
+            "bytes": 23885759,
+            "replication": 2,
+            "sha256": "9c7dd451a021613d24daf269570eb90f3be6477f182c259ea2f50a76ae896e3a",
+            "source_rows": 1000000,
+            "uri": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/trips/files/9c7dd451a021613d24daf269570eb90f3be6477f182c259ea2f50a76ae896e3a/yellow_tripdata_2025-01.parquet"
+          }
+        ]
+      },
+      {
+        "dataset_role": "replay",
+        "dataset_key": "7f3eb75ca928db2b34345740dbe64966058e8c6455644af3bd62961ef0d19ce8",
+        "raw_path": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/trips/b0ded93c620d0fad3189e5f3919701ccfac8b0ed6efabdbb95af00c56be50ca4/index.json",
+        "row_count": 399700,
+        "parquet_path": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/parquet/b0ded93c620d0fad3189e5f3919701ccfac8b0ed6efabdbb95af00c56be50ca4/85852eeb376d62d992adaddb211268fc3ca6db9ec37f00af76b213c65d428e95.parquet",
+        "parquet_sha256": "85852eeb376d62d992adaddb211268fc3ca6db9ec37f00af76b213c65d428e95",
+        "original_sources": [
+          {
+            "bytes": 23885759,
+            "replication": 2,
+            "sha256": "9c7dd451a021613d24daf269570eb90f3be6477f182c259ea2f50a76ae896e3a",
+            "source_rows": 1000000,
+            "uri": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/trips/files/9c7dd451a021613d24daf269570eb90f3be6477f182c259ea2f50a76ae896e3a/yellow_tripdata_2025-01.parquet"
+          }
+        ]
+      },
+      {
+        "dataset_role": "zone_lookup",
+        "dataset_key": "d48bbf846ce3670e064f90af28d041647b2ae82390388a5b22b3c976d29794dd",
+        "raw_path": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/zone_lookup/c7797a1a616b118743a93ab5a5e83813367b9209e433d1643bcfaa6835d3184b/lookup.csv",
+        "row_count": 2,
+        "sha256": "c7797a1a616b118743a93ab5a5e83813367b9209e433d1643bcfaa6835d3184b"
+      },
+      {
+        "dataset_role": "zone_boundaries",
+        "dataset_key": "e8beb38f4230436e0bba7d38f70c930379ac1ec692fc3bba2b3917794fe4dc1a",
+        "raw_path": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/raw/zone_boundaries/1824996cf7febe8e58a8da737bde79fdc9f4b6e4edb33101b05bd6706851faf8/boundaries.geojson",
+        "row_count": 2,
+        "sha256": "1824996cf7febe8e58a8da737bde79fdc9f4b6e4edb33101b05bd6706851faf8"
+      }
+    ]
+  },
+  "idempotent_publication": true,
+  "kafka_archive_v2": {
+    "messages_received": 8,
+    "unique_event_ids": 7,
+    "event_types": [
+      "dropoff_completed",
+      "pickup_completed",
+      "ride_requested"
+    ],
+    "payload_readback_matches": true,
+    "archive_receipts": [
+      {
+        "archive_id": "23dc639dd43662011bd64cfeceb31bb77637fca9c6594a1161adea513f0a094f",
+        "kind": "events",
+        "status": "committed",
+        "hdfs_path": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/archive/events/23dc639dd43662011bd64cfeceb31bb77637fca9c6594a1161adea513f0a094f.jsonl",
+        "sha256": "22c3349282381d9daf25ff0c916dddd44be2721ad5e9900fd25fbc4168e4314f",
+        "row_count": 8,
+        "topic": "hdfs-v2-34374883b9b34abdbee0882ab240a513",
+        "partition": 0,
+        "offset_start": 0,
+        "offset_end": 8,
+        "scopes": [
+          [
+            "47592a4a021949f797d5d375d6c72930",
+            "47592a4a021949f797d5d375d6c72930"
+          ]
+        ],
+        "event_index": [
+          {
+            "offset": 0,
+            "scope_id": "47592a4a021949f797d5d375d6c72930",
+            "replay_id": "47592a4a021949f797d5d375d6c72930",
+            "event_id": "17614934392fd0cb29daf6dfe3aa91826dc68d7f7059d5dc7832be720b0191b9",
+            "event_at": "2025-01-08T03:45:00+00:00"
+          },
+          {
+            "offset": 1,
+            "scope_id": "47592a4a021949f797d5d375d6c72930",
+            "replay_id": "47592a4a021949f797d5d375d6c72930",
+            "event_id": "91c975160da0796d794d012190d72151017006adcaddc4eb4b32f184ca32a626",
+            "event_at": "2025-01-08T03:45:01+00:00"
+          },
+          {
+            "offset": 2,
+            "scope_id": "47592a4a021949f797d5d375d6c72930",
+            "replay_id": "47592a4a021949f797d5d375d6c72930",
+            "event_id": "6ffbb688e28c1a9fa9dbe6ee01b47f2c0eceeded7eb71d4a090ebeaa43e4dd9b",
+            "event_at": "2025-01-08T03:45:02+00:00"
+          },
+          {
+            "offset": 3,
+            "scope_id": "47592a4a021949f797d5d375d6c72930",
+            "replay_id": "47592a4a021949f797d5d375d6c72930",
+            "event_id": "b14268062b44d587fc475c73fe317342997d990eb46afe754a5b2331ce8a5916",
+            "event_at": "2025-01-08T03:45:03+00:00"
+          },
+          {
+            "offset": 4,
+            "scope_id": "47592a4a021949f797d5d375d6c72930",
+            "replay_id": "47592a4a021949f797d5d375d6c72930",
+            "event_id": "47592a4a021949f797d5d375d6c72930-shared-trip-pickup",
+            "event_at": "2025-01-08T03:45:33+00:00"
+          },
+          {
+            "offset": 5,
+            "scope_id": "47592a4a021949f797d5d375d6c72930",
+            "replay_id": "47592a4a021949f797d5d375d6c72930",
+            "event_id": "47592a4a021949f797d5d375d6c72930-shared-trip-dropoff-1",
+            "event_at": "2025-01-08T03:55:33+00:00"
+          },
+          {
+            "offset": 6,
+            "scope_id": "47592a4a021949f797d5d375d6c72930",
+            "replay_id": "47592a4a021949f797d5d375d6c72930",
+            "event_id": "47592a4a021949f797d5d375d6c72930-shared-trip-dropoff-2",
+            "event_at": "2025-01-08T04:05:33+00:00"
+          },
+          {
+            "offset": 7,
+            "scope_id": "47592a4a021949f797d5d375d6c72930",
+            "replay_id": "47592a4a021949f797d5d375d6c72930",
+            "event_id": "17614934392fd0cb29daf6dfe3aa91826dc68d7f7059d5dc7832be720b0191b9",
+            "event_at": "2025-01-08T03:45:00+00:00"
+          }
+        ],
+        "event_ids": [
+          "17614934392fd0cb29daf6dfe3aa91826dc68d7f7059d5dc7832be720b0191b9",
+          "47592a4a021949f797d5d375d6c72930-shared-trip-dropoff-1",
+          "47592a4a021949f797d5d375d6c72930-shared-trip-dropoff-2",
+          "47592a4a021949f797d5d375d6c72930-shared-trip-pickup",
+          "6ffbb688e28c1a9fa9dbe6ee01b47f2c0eceeded7eb71d4a090ebeaa43e4dd9b",
+          "91c975160da0796d794d012190d72151017006adcaddc4eb4b32f184ca32a626",
+          "b14268062b44d587fc475c73fe317342997d990eb46afe754a5b2331ce8a5916"
+        ],
+        "receipt_uri": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/archive/events/23dc639dd43662011bd64cfeceb31bb77637fca9c6594a1161adea513f0a094f.receipt.json"
+      }
+    ],
+    "snapshot_uri": "hdfs://namenode:8020/nyc-taxi-v2-acceptance/47592a4a021949f797d5d375d6c72930/archive/snapshots/c4d533ac69cfa47f3bf6390fefc9c880e584446f1d43f05b1a06728deebd6680.json",
+    "snapshot_coverage": {
+      "status": "pending",
+      "reason": "processing_admission_not_supplied"
+    }
+  },
+  "fault_tests": {
+    "read_with_one_datanode": true,
+    "underreplicated_publish_rejected": true,
+    "replicas_restored": true,
+    "read_after_full_cluster_restart": true
+  },
+  "fsck_healthy": true,
+  "finished_at": "2026-11-29T16:30:19.151044+00:00"
+}

@@ -1,6 +1,6 @@
 # 1.2 · HDFS, Parquet và manifest
 
-**Phụ trách:** Chính. **Trạng thái:** đã có mã và test module; còn nghiệm thu tích hợp v2. Xem [đối chiếu ngày 29/11](../../bao-cao-ingestion-standalone.md#đối-chiếu-lại-guide-ngày-29112026).
+**Phụ trách:** Chính. **Trạng thái:** đã triển khai và nghiệm thu HDFS v2 thật theo guide 29e5954. Xem [bằng chứng ngày 29/11](../../hdfs-v2-validation.md).
 
 ## Công việc và phạm vi phụ trách
 

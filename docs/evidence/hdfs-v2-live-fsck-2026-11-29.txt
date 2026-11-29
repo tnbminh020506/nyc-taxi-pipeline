@@ -1,0 +1,164 @@
+FSCK started by root (auth:SIMPLE) from /172.18.0.4 for path /nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8 at Sun Nov 29 16:30:22 UTC 2026
+
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8 <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/archive <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/archive/events <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/archive/events/f9c0a3870814d1f0a1e33f608128f6905cbfb4ec0b943c63237d8bb86b33fcce.jsonl 12703 bytes, replicated: replication=2, 1 block(s):  OK
+0. BP-1980355239-172.18.0.2-1795969705816:blk_1073741956_1132 len=12703 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/archive/events/f9c0a3870814d1f0a1e33f608128f6905cbfb4ec0b943c63237d8bb86b33fcce.receipt.json 2783 bytes, replicated: replication=2, 1 block(s):  OK
+0. BP-1980355239-172.18.0.2-1795969705816:blk_1073741957_1133 len=2783 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/archive/snapshots <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/archive/snapshots/ee589f6778251edeac16b43166b42417a82956cc29c785f93745a4f8d050b9a6.json 1246 bytes, replicated: replication=2, 1 block(s):  OK
+0. BP-1980355239-172.18.0.2-1795969705816:blk_1073741958_1134 len=1246 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/blocked <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/blocked/raw <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/blocked/raw/zone_lookup <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/blocked/raw/zone_lookup/1a99e105092230f8620f301edcca7f80d3080642ff404d28ed957d3fa222c8ed <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/manifests <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/manifests/b32d1dd70221e08b99e513c05530ea95f9893bac38b9f21580f2d2ce96014387.json 6263 bytes, replicated: replication=2, 1 block(s):  OK
+0. BP-1980355239-172.18.0.2-1795969705816:blk_1073741898_1074 len=6263 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/parquet <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/parquet/aad6784010f29be8f518f91e465f41f786a35b372f1484a2e6924d99a70799d5 <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/parquet/aad6784010f29be8f518f91e465f41f786a35b372f1484a2e6924d99a70799d5/627ec16ad40d9efe0cd4b1ea6e17fcbb9e15fb5c1c3e4dfaa19cf81bd7df808f.parquet 139426 bytes, replicated: replication=2, 1 block(s):  OK
+0. BP-1980355239-172.18.0.2-1795969705816:blk_1073741883_1059 len=139426 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/parquet/fad18b95cae1377e73b0b6e7013dc7a36ba708eb9b0200a23bac308d535cea9f <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/parquet/fad18b95cae1377e73b0b6e7013dc7a36ba708eb9b0200a23bac308d535cea9f/137d2953ee0d20bd059c1c43cdc3ee29b308c3d58db6a4086dab9ecffb174e53.parquet 99723 bytes, replicated: replication=2, 1 block(s):  OK
+0. BP-1980355239-172.18.0.2-1795969705816:blk_1073741885_1061 len=99723 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/raw <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/raw/trips <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/raw/trips/aad6784010f29be8f518f91e465f41f786a35b372f1484a2e6924d99a70799d5 <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/raw/trips/aad6784010f29be8f518f91e465f41f786a35b372f1484a2e6924d99a70799d5/index.json 597 bytes, replicated: replication=2, 1 block(s):  OK
+0. BP-1980355239-172.18.0.2-1795969705816:blk_1073741882_1058 len=597 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/raw/trips/fad18b95cae1377e73b0b6e7013dc7a36ba708eb9b0200a23bac308d535cea9f <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/raw/trips/fad18b95cae1377e73b0b6e7013dc7a36ba708eb9b0200a23bac308d535cea9f/index.json 597 bytes, replicated: replication=2, 1 block(s):  OK
+0. BP-1980355239-172.18.0.2-1795969705816:blk_1073741884_1060 len=597 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/raw/trips/files <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/raw/trips/files/9af277e4c0d3f9deb30644da822981e1e7df6af58313170fd3aa8a474485488a-yellow_tripdata_2025-01.parquet 59158238 bytes, replicated: replication=2, 57 block(s):  OK
+0. BP-1980355239-172.18.0.2-1795969705816:blk_1073741825_1001 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+1. BP-1980355239-172.18.0.2-1795969705816:blk_1073741826_1002 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+2. BP-1980355239-172.18.0.2-1795969705816:blk_1073741827_1003 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+3. BP-1980355239-172.18.0.2-1795969705816:blk_1073741828_1004 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+4. BP-1980355239-172.18.0.2-1795969705816:blk_1073741829_1005 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+5. BP-1980355239-172.18.0.2-1795969705816:blk_1073741830_1006 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+6. BP-1980355239-172.18.0.2-1795969705816:blk_1073741831_1007 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+7. BP-1980355239-172.18.0.2-1795969705816:blk_1073741832_1008 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+8. BP-1980355239-172.18.0.2-1795969705816:blk_1073741833_1009 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+9. BP-1980355239-172.18.0.2-1795969705816:blk_1073741834_1010 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+10. BP-1980355239-172.18.0.2-1795969705816:blk_1073741835_1011 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+11. BP-1980355239-172.18.0.2-1795969705816:blk_1073741836_1012 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+12. BP-1980355239-172.18.0.2-1795969705816:blk_1073741837_1013 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+13. BP-1980355239-172.18.0.2-1795969705816:blk_1073741838_1014 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+14. BP-1980355239-172.18.0.2-1795969705816:blk_1073741839_1015 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+15. BP-1980355239-172.18.0.2-1795969705816:blk_1073741840_1016 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+16. BP-1980355239-172.18.0.2-1795969705816:blk_1073741841_1017 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+17. BP-1980355239-172.18.0.2-1795969705816:blk_1073741842_1018 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+18. BP-1980355239-172.18.0.2-1795969705816:blk_1073741843_1019 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+19. BP-1980355239-172.18.0.2-1795969705816:blk_1073741844_1020 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+20. BP-1980355239-172.18.0.2-1795969705816:blk_1073741845_1021 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+21. BP-1980355239-172.18.0.2-1795969705816:blk_1073741846_1022 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+22. BP-1980355239-172.18.0.2-1795969705816:blk_1073741847_1023 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+23. BP-1980355239-172.18.0.2-1795969705816:blk_1073741848_1024 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+24. BP-1980355239-172.18.0.2-1795969705816:blk_1073741849_1025 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+25. BP-1980355239-172.18.0.2-1795969705816:blk_1073741850_1026 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+26. BP-1980355239-172.18.0.2-1795969705816:blk_1073741851_1027 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+27. BP-1980355239-172.18.0.2-1795969705816:blk_1073741852_1028 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+28. BP-1980355239-172.18.0.2-1795969705816:blk_1073741853_1029 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+29. BP-1980355239-172.18.0.2-1795969705816:blk_1073741854_1030 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+30. BP-1980355239-172.18.0.2-1795969705816:blk_1073741855_1031 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+31. BP-1980355239-172.18.0.2-1795969705816:blk_1073741856_1032 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+32. BP-1980355239-172.18.0.2-1795969705816:blk_1073741857_1033 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+33. BP-1980355239-172.18.0.2-1795969705816:blk_1073741858_1034 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+34. BP-1980355239-172.18.0.2-1795969705816:blk_1073741859_1035 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+35. BP-1980355239-172.18.0.2-1795969705816:blk_1073741860_1036 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+36. BP-1980355239-172.18.0.2-1795969705816:blk_1073741861_1037 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+37. BP-1980355239-172.18.0.2-1795969705816:blk_1073741862_1038 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+38. BP-1980355239-172.18.0.2-1795969705816:blk_1073741863_1039 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+39. BP-1980355239-172.18.0.2-1795969705816:blk_1073741864_1040 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+40. BP-1980355239-172.18.0.2-1795969705816:blk_1073741865_1041 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+41. BP-1980355239-172.18.0.2-1795969705816:blk_1073741866_1042 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+42. BP-1980355239-172.18.0.2-1795969705816:blk_1073741867_1043 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+43. BP-1980355239-172.18.0.2-1795969705816:blk_1073741868_1044 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+44. BP-1980355239-172.18.0.2-1795969705816:blk_1073741869_1045 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+45. BP-1980355239-172.18.0.2-1795969705816:blk_1073741870_1046 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+46. BP-1980355239-172.18.0.2-1795969705816:blk_1073741871_1047 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+47. BP-1980355239-172.18.0.2-1795969705816:blk_1073741872_1048 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+48. BP-1980355239-172.18.0.2-1795969705816:blk_1073741873_1049 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+49. BP-1980355239-172.18.0.2-1795969705816:blk_1073741874_1050 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+50. BP-1980355239-172.18.0.2-1795969705816:blk_1073741875_1051 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+51. BP-1980355239-172.18.0.2-1795969705816:blk_1073741876_1052 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+52. BP-1980355239-172.18.0.2-1795969705816:blk_1073741877_1053 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+53. BP-1980355239-172.18.0.2-1795969705816:blk_1073741878_1054 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+54. BP-1980355239-172.18.0.2-1795969705816:blk_1073741879_1055 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+55. BP-1980355239-172.18.0.2-1795969705816:blk_1073741880_1056 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+56. BP-1980355239-172.18.0.2-1795969705816:blk_1073741881_1057 len=437982 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/raw/zone_boundaries <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/raw/zone_boundaries/69fac1af4ce77f6625cf8a9634b779fc2efa39899f9ee1c324dd8485ba5eb387 <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/raw/zone_boundaries/69fac1af4ce77f6625cf8a9634b779fc2efa39899f9ee1c324dd8485ba5eb387/boundaries.geojson 9670457 bytes, replicated: replication=2, 10 block(s):  OK
+0. BP-1980355239-172.18.0.2-1795969705816:blk_1073741888_1064 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+1. BP-1980355239-172.18.0.2-1795969705816:blk_1073741889_1065 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+2. BP-1980355239-172.18.0.2-1795969705816:blk_1073741890_1066 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+3. BP-1980355239-172.18.0.2-1795969705816:blk_1073741891_1067 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+4. BP-1980355239-172.18.0.2-1795969705816:blk_1073741892_1068 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+5. BP-1980355239-172.18.0.2-1795969705816:blk_1073741893_1069 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+6. BP-1980355239-172.18.0.2-1795969705816:blk_1073741894_1070 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+7. BP-1980355239-172.18.0.2-1795969705816:blk_1073741895_1071 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+8. BP-1980355239-172.18.0.2-1795969705816:blk_1073741896_1072 len=1048576 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+9. BP-1980355239-172.18.0.2-1795969705816:blk_1073741897_1073 len=233273 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/raw/zone_boundaries/f6d711917bb4340f8f644d5366c51665489eb2d426dd1a4a55677721ae5adf17 <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/raw/zone_boundaries/f6d711917bb4340f8f644d5366c51665489eb2d426dd1a4a55677721ae5adf17/boundaries.zip 1022574 bytes, replicated: replication=2, 1 block(s):  OK
+0. BP-1980355239-172.18.0.2-1795969705816:blk_1073741887_1063 len=1022574 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/raw/zone_lookup <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/raw/zone_lookup/1a99e105092230f8620f301edcca7f80d3080642ff404d28ed957d3fa222c8ed <dir>
+/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8/raw/zone_lookup/1a99e105092230f8620f301edcca7f80d3080642ff404d28ed957d3fa222c8ed/lookup.csv 12331 bytes, replicated: replication=2, 1 block(s):  OK
+0. BP-1980355239-172.18.0.2-1795969705816:blk_1073741886_1062 len=12331 Live_repl=2  [DatanodeInfoWithStorage[172.18.0.3:9866,DS-c014151b-5f91-4604-9d2b-aec84e639a29,DISK], DatanodeInfoWithStorage[172.18.0.2:9866,DS-85d4ddf9-d89f-4892-b0d8-77a7aef5e107,DISK]]
+
+
+Status: HEALTHY
+ Number of data-nodes:	2
+ Number of racks:		1
+ Total dirs:			22
+ Total symlinks:		0
+
+Replicated Blocks:
+ Total size:	70126938 B
+ Total files:	12
+ Total blocks (validated):	77 (avg. block size 910739 B)
+ Minimally replicated blocks:	77 (100.0 %)
+ Over-replicated blocks:	0 (0.0 %)
+ Under-replicated blocks:	0 (0.0 %)
+ Mis-replicated blocks:		0 (0.0 %)
+ Default replication factor:	2
+ Average block replication:	2.0
+ Missing blocks:		0
+ Corrupt blocks:		0
+ Missing replicas:		0 (0.0 %)
+ Blocks queued for replication:	0
+
+Erasure Coded Block Groups:
+ Total size:	0 B
+ Total files:	0
+ Total block groups (validated):	0
+ Minimally erasure-coded block groups:	0
+ Over-erasure-coded block groups:	0
+ Under-erasure-coded block groups:	0
+ Unsatisfactory placement block groups:	0
+ Average block group size:	0.0
+ Missing block groups:		0
+ Corrupt block groups:		0
+ Missing internal blocks:	0
+ Blocks queued for replication:	0
+FSCK ended at Sun Nov 29 16:30:22 UTC 2026 in 14 milliseconds
+
+
+The filesystem under path '/nyc-taxi-v2-acceptance/a164e28613ea4f5b881c8fd0cadb5fc8' is HEALTHY

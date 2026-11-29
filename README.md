@@ -6,6 +6,8 @@ Bắt đầu từ [bản đồ giao việc](docs/guide/README.md), [sơ đồ t�
 
 Minh có thể chạy độc lập `python tests/standalone_ingestion.py` để kiểm tra trực tiếp đủ tháng của nguồn cloud năm 2025. Xem [báo cáo kiểm tra và hướng dẫn standalone](docs/bao-cao-ingestion-standalone.md).
 
+Phần lưu HDFS v2 có [hướng dẫn dựng cụm và chạy](docs/hdfs-v2.md), cùng [bằng chứng nghiệm thu dữ liệu thật, replication 2 và restart](docs/hdfs-v2-validation.md).
+
 ## Phân công và khu vực code
 
 | Nhánh | Phụ trách | Guide | Code |

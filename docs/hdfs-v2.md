@@ -2,6 +2,8 @@
 
 Triển khai theo `docs/guide/ingestion/02-hdfs-manifest.md` và hợp đồng chung tại **`demo/mvp@29e5954`**. Mã, test và báo cáo được bàn giao trên **`demo/ingestion`**.
 
+[Nghiệm thu ngày 29/11](hdfs-v2-validation.md) đã đạt cả lượt một triệu dòng tổng hợp và lượt TLC tháng 01/2025 trên HDFS/Kafka thật, gồm fault-test và restart cụm.
+
 ## Luồng lưu
 
 Với nguồn TLC HTTPS, chương trình stream bản Parquet gốc vào tệp upload tạm trên HDFS. Sau khi kiểm tra số bytes, SHA-256 đọc lại và hai replica, chương trình rename thành đối tượng bất biến. DuckDB lấy bản gốc đã xác minh từ HDFS vào thư mục xử lý tạm để tạo Parquet chuẩn hóa. Các file tạm được dọn khi kết thúc. Bản raw đầy đủ cột và Parquet dẫn xuất nằm trên HDFS.

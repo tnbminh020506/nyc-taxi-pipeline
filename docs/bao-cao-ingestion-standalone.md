@@ -2,9 +2,17 @@
 
 Ngày kiểm tra **26/11/2026**. Nhánh bàn giao **`demo/ingestion`**. Bản kiểm tra dùng bộ **Yellow Taxi năm 2025**, cùng năm đã sử dụng trong các lần demo trước.
 
+## Cập nhật nghiệm thu HDFS v2 ngày 29/11/2026
+
+**Mục 1.2 đã được nghiệm thu trên HDFS v2 thật theo guide tại 29e5954.** Lượt mới lưu bản gốc TLC tháng 01/2025, 8.461 history, 5.651 replay, lookup 265 vùng và polygon 263 vùng. Đã kiểm tra replica thực tế trên hai DataNode, consumer ở tiến trình riêng, từ chối ready khi thiếu replica, đọc khi một DataNode dừng và đọc sau restart toàn cụm.
+
+Lượt một triệu dòng tổng hợp cũng đạt với 600.300 history và 399.700 replay. CI của commit `cf77a5e` đạt 74 test trên Windows/Ubuntu, cùng các job HDFS/Kafka. Xem [báo cáo và bằng chứng HDFS v2](hdfs-v2-validation.md), [hướng dẫn chạy lại](hdfs-v2.md) và [CI 46284106095](https://github.com/tnbminh020506/nyc-taxi-pipeline/actions/runs/46284106095).
+
+Các URI mới trong bằng chứng thuộc cụm CI, đã được dừng sau job. Cụm chạy lâu dài cho nhóm cần được khởi động trên host nhóm sử dụng. Phần tích hợp outbox/journal/admission và đối soát final vẫn còn trong các mục khác của guide.
+
 ## Đối chiếu lại guide ngày 29/11/2026
 
-**Phần Chính chưa hoàn thành đủ tiêu chí nghiệm thu trong guide.** Sáu module đã có mã và các ca kiểm thử riêng. Lượt CI HDFS/Kafka ngày 26/11 dùng đường chạy v1. Kiểm tra đủ 12 tháng trên nguồn TLC và test standalone là hai phần đã đạt trong phạm vi riêng của chúng.
+**Tại thời điểm commit 20f721a, phần Chính chưa hoàn thành đủ tiêu chí nghiệm thu trong guide.** Sáu module đã có mã và các ca kiểm thử riêng. Lượt CI HDFS/Kafka ngày 26/11 dùng đường chạy v1. Kiểm tra đủ 12 tháng trên nguồn TLC và test standalone là hai phần đã đạt trong phạm vi riêng của chúng. Mục 1.2 trong bảng dưới đã được bổ sung bằng chứng ở phần cập nhật phía trên.
 
 | Guide | Đã có bằng chứng | Còn thiếu để chốt |
 | --- | --- | --- |
