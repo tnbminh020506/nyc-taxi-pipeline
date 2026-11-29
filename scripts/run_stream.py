@@ -10,8 +10,9 @@
 # - Gọi pipeline/stream/router.py và demand_alerts.py. Mạnh nối đầu ra mỗi lần cập nhật với cơ chế ghi do Bảo bàn giao ở bước 3.2.
 # - Bảng đích tạm thời là replay_pickup_counts cũ; thiết kế mới chuyển sang demand_windows (docs/guide/contracts.md).
 #
-# TODO (thiết kế 18/11): router.py tách ba nhánh stream. Hiện chỉ chạy nhánh đếm của Stream 1.
-"""Đếm chuyến phát lại từ Kafka và ghi tổng lũy kế cho bước 3.2.
+# TODO (thiết kế 18/11): router.py đã tách ba nhánh (RoutedStreams). Hiện chỉ chạy nhánh requests của
+# Stream 1 (đếm request, console sink). Bảng đích Postgres vẫn là bảng cũ, chờ sửa sink.
+"""Đếm request phát lại từ Kafka và ghi tổng lũy kế cho bước 3.2.
 
 Ví dụ (khởi động trước khi Chính phát replay)::
 
@@ -58,7 +59,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--checkpoint-root", default="checkpoints/replay-counts")
     p.add_argument("--trigger", default="10 seconds", help="Nhịp micro-batch, ví dụ '5 seconds'")
     p.add_argument("--available-now", action="store_true", help="Xử lý hết dữ liệu hiện có rồi dừng")
-    p.add_argument("--watermark", default=R.DEFAULT_WATERMARK, help="Độ trễ cho phép theo pickup_at. 'none' để tắt")
+    p.add_argument("--watermark", default=R.DEFAULT_WATERMARK, help="Độ trễ cho phép theo event time của từng loại. 'none' để tắt (dedupe không giới hạn state)")
     p.add_argument("--sink", choices=("postgres", "console"), default="console")
     p.add_argument("--postgres-dsn-env", default="POSTGRES_DSN", help="Tên biến môi trường chứa chuỗi kết nối")
     p.add_argument("--postgres-table", default="replay_pickup_counts")
@@ -73,6 +74,11 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="Cấu hình Spark bổ sung, ví dụ spark.hadoop.dfs.replication=2 cho cụm HDFS hai DataNode",
     )
     return p.parse_args(argv)
+
+
+def compact_quality(summary: dict) -> dict:
+    """Bản rút gọn để in: bỏ các khóa ``rejected_*``, ``valid_*`` bằng 0. Khóa tổng luôn giữ."""
+    return {k: v for k, v in summary.items() if not (k.startswith(("rejected_", "valid_")) and v == 0)}
 
 
 def build_sink(args: argparse.Namespace) -> DA.Sink:
@@ -119,7 +125,7 @@ def main(argv=None) -> int:
 
     def on_progress(summary):
         if summary.get("input_rows") or summary.get("duplicates_dropped") or summary.get("late_rows_dropped"):
-            log.info("chất lượng micro-batch: %s", json.dumps(summary, ensure_ascii=False))
+            log.info("chất lượng micro-batch: %s", json.dumps(compact_quality(summary), ensure_ascii=False))
 
     summaries = []
     try:
@@ -128,7 +134,7 @@ def main(argv=None) -> int:
         log.info("Nhận Ctrl+C, đang dừng stream. Checkpoint được giữ để chạy tiếp.")
         query.stop()
     finally:
-        totals = R.total_quality(summaries)
+        totals = compact_quality(R.total_quality(summaries))
         totals["replay_id"] = args.replay_id
         totals["checkpoint"] = checkpoint
         report = json.dumps(totals, ensure_ascii=False, indent=2)

@@ -1,0 +1,53 @@
+# Điểm cần chốt — Data Processing (Mạnh)
+
+Hợp đồng gốc: [contracts.md](../contracts.md). Cột **Kết quả** điền sau khi nhóm chốt.
+
+## Với Chính
+
+| # | Câu hỏi | Đề xuất | Kết quả |
+| --- | --- | --- | --- |
+| C1 | Schema sự kiện v2: tên trường của `ride_requested`, `pickup_completed`, `dropoff_completed` và `schema_version = 2` có đúng như producer sẽ gửi không? | Lấy [shared/events.py](../../../src/nyc_taxi_pipeline/shared/events.py) làm bản chuẩn. Chính gửi một tệp JSON mẫu thật để chạy thử router | |
+| C2 | Ai đặt `scope_id`, đặt theo quy ước nào? | Bắt buộc trên mọi sự kiện. Đặt tên dạng `history-<kỳ>` cho history và `replay-<replay_id>` cho replay | |
+| C3 | Thời gian trong sự kiện có luôn kèm offset không, và `event_at` có luôn bằng thời điểm nghiệp vụ không? | Luôn gửi `…+00:00` hoặc `Z`. `event_at` bằng `requested_at`, `picked_up_at` hoặc `completed_at` tùy loại | |
+| C4 | Xử lý giờ địa phương không offset vào ngày đổi giờ (DST) thế nào? | Đổi sang UTC ngay lúc ingest. Giờ không tồn tại (02:30 ngày 09/03) thì đánh dấu `validation_error`. Giờ mơ hồ (01:30 ngày 02/11) thì lấy lần đầu (EDT) và ghi cờ | |
+| C5 | `event_id` và `request_id` sinh thế nào để ổn định khi gửi lại? | Hash từ `source_record_id`. Gửi lại giữ nguyên `event_id`; pickup và dropoff có `event_id` khác request | |
+| C6 | Parquet history có đủ cột `source_record_id`, `pickup_at`, `dropoff_at`, `pickup_zone_id`, `dropoff_zone_id`, `source_file`, tọa độ, `validation_error` không? | Đặt tên cột đúng như contracts.md | |
+| C7 | Manifest ghi độ phủ thế nào để phân biệt khung 0 request với khung thiếu dữ liệu? | Ghi rõ các khoảng thời gian đã tải đủ, như `confirmed_windows` trước đây | |
+| C8 | Tốc độ replay bao nhiêu, đặt `watermark_delay_seconds` bằng bao nhiêu? | Chốt tốc độ replay trước, rồi đặt watermark tương ứng, ví dụ 1 giờ theo event time | |
+| C9 | Archive snapshot cho batch định kỳ: đường dẫn, định dạng, cách đánh dấu đã commit? | Snapshot cố định trên HDFS, kèm receipt và khoảng offset Kafka | |
+| C10 | Giao diện đồng hồ mô phỏng (`shared/clock.py`), pickup outbox và simulator dropoff? | Chính chốt giao diện clock sớm vì Stream 3 cần hạn chờ 3 phút. Dropoff chỉ phát sau khi pickup có ack | |
+
+## Với Bảo
+
+| # | Câu hỏi | Đề xuất | Kết quả |
+| --- | --- | --- | --- |
+| B1 | DDL của 7 bảng `historical_baseline`, `demand_gradients`, `daily_pickup_averages`, `batch_runs`, `batch_window_counts`, `stream_window_counts`, `stream_minute_counts`? | Theo contracts.md. `scope_id` NOT NULL; `weekday_key` = 0 cho `all_days`, 1–7 cho `same_weekday` | |
+| B2 | Chữ ký hàm repository của batch: `begin_batch_run`, `stage_baselines`, `stage_gradients`, `stage_daily_pickups`, `publish_batch_run`? | Spark truyền list dict, không truyền DataFrame. Bảo viết trước phần khai báo hàm để code theo | |
+| B3 | Công bố có nguyên tử không, gọi lại cùng `batch_version` thì sao? | `publish_batch_run` chạy trong một transaction. Gọi lại cùng version thì không có tác dụng | |
+| B4 | `read_baseline_pair` và `read_latest_trend` chọn phiên bản theo quy tắc nào, snapshot baseline lưu ở đâu? | Chọn bản đã công bố mới nhất có `applies_on` đúng ngày của cửa sổ. Snapshot lưu trong `stream_window_counts` | |
+| B5 | `upsert_stream_request_total`, `upsert_stream_lifecycle_totals`, `upsert_minute_total`: ý nghĩa `update_version`, ai chốt `is_final`? | Ghi tổng tuyệt đối; bỏ qua bản có version cũ hơn. Dùng `batch_id` của Spark làm version | |
+| B6 | Khi nào bỏ bảng cũ `replay_pickup_counts`? | Bỏ sau khi có `stream_window_counts`. Sink hiện tại đang ghi tạm vào bảng cũ | |
+| B7 | Repository ghép chuyến (PostGIS): `find_candidates`, `reserve_pair`, `commit_dispatch`, `reject_pair`, `extend_request`, `start_solo`, `expire_requests`? | Kho kiểm tra lại dưới khóa, dùng `expected_version` và `idempotency_key`. Chốt trước task Stream 3 | |
+| B8 | `daily_pickup_averages` không có cột độ phủ. Dashboard không phân biệt được trung bình đủ dữ liệu với trung bình đang thiếu khung, và NULL vì không có pickup với NULL vì thiếu dữ liệu | Thêm `covered_window_count` (số khung đủ độ phủ tính đến `cutoff`) và `coverage_status` (`complete` / `partial` / `none`). Batch 3 bỏ hẳn khung thiếu độ phủ, kể cả khi đã thấy P > 0 | |
+
+## Cả nhóm
+
+| # | Câu hỏi | Đề xuất | Chốt với | Kết quả |
+| --- | --- | --- | --- | --- |
+| G1 | Mỗi lần chạy Batch 2 tính một chuỗi gradient mới nhất cho mỗi vùng, hay mọi chuỗi trong ngày? | Một chuỗi mới nhất, kết thúc ở khung chốt cuối trước `cutoff` | Nhóm trưởng | |
+| G2 | `insufficient_data` của Batch 2 lưu ở đâu? Bảng `demand_gradients` chỉ có khóa theo cặp gradient | Thêm một dòng trạng thái cho từng vùng, hoặc ghi trong `batch_runs`. Stream 1 phải đọc được lý do | Bảo | |
+| G3 | Batch 2 tính cho những vùng nào? Vùng không có request cả ngày có dòng không? | Mọi vùng trong bảng tra vùng × các khung đủ độ phủ, như lưới của Batch 1. Vùng toàn 0 thì gradient = 0 | Nhóm trưởng, Bảo | |
+| G4 | Độ phủ của archive lấy từ đâu? | Từ receipt và offset của archive. Khung nào cả archive lẫn watermark đều đã qua thì coi là đủ | Chính | |
+| G5 | Batch 3: khi nào `is_day_final = true`? Lần chạy lúc 00:00 có tạo dòng final cho ngày hôm trước không? | `true` khi `cutoff` đã qua 00:00 ngày hôm sau và mọi khung của ngày đủ độ phủ. Lần chạy 00:00 tính lại ngày hôm trước để tạo dòng final; còn khung thiếu thì giữ `false` đến khi đủ | Nhóm trưởng, Bảo | |
+| G6 | Mã lý do của `insufficient_data` (Batch 2) gồm những gì? | Ít nhất hai mã: `not_enough_windows` (đầu ngày chưa đủ K khung) và `coverage_gap` (có khung thiếu độ phủ trong K khung). Đi cùng G2 | Nhóm trưởng, Bảo | |
+
+## Đã áp dụng tạm, chờ xác nhận
+
+Code trên nhánh `demo/pipeline` đang chạy theo các giả định này.
+
+| # | Giả định | Ở đâu | Kết quả |
+| --- | --- | --- | --- |
+| T1 | `scope_id` bắt buộc; thiếu thì loại với `missing_scope_id` | [normalization.py](../../../src/nyc_taxi_pipeline/pipeline/normalization.py) | |
+| T2 | Sự kiện của `replay_id` khác không tính là lỗi, không vào nhánh `rejected` | [router.py](../../../src/nyc_taxi_pipeline/pipeline/stream/router.py) | |
+| T3 | `schema_version` nhận cả `2` lẫn `"2"`; tọa độ và thời lượng dạng chuỗi số vẫn đọc được | [normalization.py](../../../src/nyc_taxi_pipeline/pipeline/normalization.py) | |
+| T4 | Giờ địa phương không offset trong Parquet: giờ không tồn tại bị Spark đẩy sang 03:30 EDT, giờ mơ hồ lấy lần đầu (EDT). Chỉ là hành vi hiện tại, chờ C4 | [test_router_v2.py](../../../tests/test_router_v2.py) | |

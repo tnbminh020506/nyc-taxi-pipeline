@@ -1,6 +1,7 @@
 # 2.2 · Batch 1: hai baseline lịch sử.
 # Guide: docs/guide/pipeline/02-historical-baselines.md
 #
+# Đầu vào đã chuyển sang bảng nhu cầu lịch sử (requested_at) của normalization.prepare_history_requests.
 # Đã có: một baseline theo (vùng, thứ ISO, slot_15m) từ Parquet history trên HDFS, có lưới
 # cửa sổ đủ độ phủ để tính cả khung 0 chuyến.
 # TODO (thiết kế 17/11):
@@ -30,8 +31,8 @@
 Các bước
 --------
 1. Đọc manifest, chọn mục ``dataset_role = history`` và ``status = ready``.
-2. Đọc Parquet của từng mục, chuẩn hóa bằng ``normalization.prepare_pickups``, giữ dòng hợp lệ
-   có ``pickup_at`` thuộc ``[range_start, range_end)`` của chính mục đó.
+2. Đọc Parquet của từng mục, chuẩn hóa bằng ``normalization.prepare_history_requests`` (``pickup_at`` → ``requested_at``), giữ dòng hợp lệ
+   có ``requested_at`` thuộc ``[range_start, range_end)`` của chính mục đó.
 3. Đếm chuyến theo (vùng, cửa sổ 15 phút cụ thể).
 4. Dựng lưới (vùng × mọi cửa sổ đã xác nhận độ phủ) rồi left join số đếm. Ô trống điền 0,
    nhờ vậy cửa sổ có độ phủ nhưng không có chuyến vẫn nằm trong mẫu số.
@@ -292,14 +293,14 @@ def compute_baseline(
     # 1–2. Đọc, chuẩn hóa và lọc theo khoảng của từng mục.
     frames = []
     for e in history:
-        prepared = P.prepare_pickups(spark.read.parquet(e.parquet_path), pickup_col, zone_col)
+        prepared = P.prepare_history_requests(spark.read.parquet(e.parquet_path), pickup_col, zone_col)
         in_range = (
-            (F.col(P.PICKUP_AT) >= _ts_literal(e.time_range.start_epoch))
-            & (F.col(P.PICKUP_AT) < _ts_literal(e.time_range.end_epoch))
+            (F.col(P.REQUESTED_AT) >= _ts_literal(e.time_range.start_epoch))
+            & (F.col(P.REQUESTED_AT) < _ts_literal(e.time_range.end_epoch))
         )
         frames.append(
             prepared.select(
-                P.PICKUP_AT,
+                P.REQUESTED_AT,
                 P.PICKUP_ZONE_ID,
                 P.REJECT_REASON,
                 F.coalesce(in_range, F.lit(False)).alias("in_range"),
@@ -314,7 +315,7 @@ def compute_baseline(
     quality["rows_read"] = quality.pop("rows_total")
     quality["rows_out_of_range"] = rows.filter(P.is_valid() & ~F.col("in_range")).count()
 
-    valid = P.valid_pickups(rows.filter(F.col("in_range")).drop("in_range"))
+    valid = P.valid_requests(rows.filter(F.col("in_range")).drop("in_range"))
     counts = valid.groupBy(P.PICKUP_ZONE_ID, P.WINDOW_START).agg(F.count(F.lit(1)).alias("trip_count"))
 
     # 4. Lưới vùng × cửa sổ đã xác nhận.

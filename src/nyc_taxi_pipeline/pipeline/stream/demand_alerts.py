@@ -1,22 +1,25 @@
 # 2.3 · Stream 1: cảnh báo baseline.
 # Guide: docs/guide/pipeline/04-demand-alerts.md
 #
-# Đã có: đếm lũy kế theo (replay_id, vùng, cửa sổ 15 phút) và upsert vào PostgreSQL.
+# Đã có: đếm request theo (replay_id, scope_id, vùng đón, cửa sổ 15 phút) theo requested_at từ
+# nhánh requests của router; console sink.
 # TODO (thiết kế 17/11):
-# - Đếm request theo requested_at, ghi demand_windows (scope_id, coverage, is_final, update_version).
+# - Ghi stream_window_counts (scope_id, coverage, is_final, update_version) qua repository mới.
 # - Giữ snapshot hai baseline (all_days, same_weekday) khi mở cửa sổ; xét "đếm trước ≤ baseline < đếm sau".
 # - Phát taxi-alerts với alert_id ổn định, chờ Kafka ack rồi mới upsert tổng; kèm chuỗi gradient.
 # - Chốt cửa sổ sau watermark và đủ độ phủ.
-"""Spark Structured Streaming: số chuyến lũy kế theo phiên, vùng và cửa sổ 15 phút.
+"""Spark Structured Streaming: số request lũy kế theo phiên, vùng đón và cửa sổ 15 phút.
 
 ::
 
-    router.deduplicated_events ─► groupBy(replay_id, pickup_zone_id, window 15 phút).count()
-        ─► outputMode("update") + foreachBatch ─► sink (upsert PostgreSQL / console)
+    router.route_events(...).requests ─► groupBy(replay_id, scope_id, pickup_zone_id, window 15 phút).count()
+        ─► outputMode("update") + foreachBatch ─► sink (console; PostgreSQL tạm)
 
-* Cửa sổ tính theo **event time** ``pickup_at``, không theo lúc Spark nhận sự kiện.
+* Cửa sổ tính theo **event time** ``requested_at``, không theo lúc Spark nhận sự kiện.
+* Chỉ đếm nhánh ``requests`` (``ride_requested`` có ``demand_valid``, đã khử trùng). Pickup và
+  dropoff không vào đây nên không làm tăng ``request_count``.
 * ``outputMode("update")``: mỗi micro-batch chỉ xuất các ô vừa thay đổi, kèm **tổng mới**.
-  Sink ghi đè theo khóa ``(replay_id, pickup_zone_id, window_start)``, nên ghi lại một lô
+  Sink ghi đè theo khóa ``(replay_id, scope_id, zone_id, window_start)``, nên ghi lại một lô
   (khi Spark chạy lại lô sau sự cố) vẫn cho cùng kết quả.
 """
 from __future__ import annotations
@@ -33,7 +36,9 @@ from nyc_taxi_pipeline.pipeline.stream import router as R
 
 log = logging.getLogger(__name__)
 
-OUTPUT_COLUMNS = ("replay_id", P.PICKUP_ZONE_ID, P.WINDOW_START, P.WINDOW_END, "trip_count")
+ZONE_ID = "zone_id"
+REQUEST_COUNT = "request_count"
+OUTPUT_COLUMNS = ("replay_id", "scope_id", ZONE_ID, P.WINDOW_START, P.WINDOW_END, REQUEST_COUNT)
 
 Sink = Callable[[List[Dict[str, Any]], int], None]
 
@@ -48,16 +53,25 @@ def build_replay_counts(
     value_col: str = "value",
 ) -> DataFrame:
     """Tạo DataFrame stream (hoặc batch) có các cột :data:`OUTPUT_COLUMNS`."""
-    deduped = R.deduplicated_events(raw, replay_id, watermark=watermark, value_col=value_col)
-    counts = deduped.groupBy("replay_id", P.PICKUP_ZONE_ID, P.window_struct(F.col(P.PICKUP_AT)).alias("window")).agg(
-        F.count(F.lit(1)).alias("trip_count")
-    )
+    requests = R.route_events(raw, replay_id, watermark=watermark, value_col=value_col).requests
+    return count_requests(requests)
+
+
+def count_requests(requests: DataFrame) -> DataFrame:
+    """Đếm nhánh ``requests`` theo ``requested_at``: một dòng cho mỗi (phiên, scope, vùng đón, cửa sổ)."""
+    counts = requests.groupBy(
+        "replay_id",
+        "scope_id",
+        F.col(P.PICKUP_ZONE_ID).alias(ZONE_ID),
+        P.window_struct(F.col(P.REQUESTED_AT)).alias("window"),
+    ).agg(F.count(F.lit(1)).alias(REQUEST_COUNT))
     return counts.select(
         "replay_id",
-        P.PICKUP_ZONE_ID,
+        "scope_id",
+        ZONE_ID,
         F.col("window.start").alias(P.WINDOW_START),
         F.col("window.end").alias(P.WINDOW_END),
-        "trip_count",
+        REQUEST_COUNT,
     )
 
 
@@ -69,12 +83,13 @@ def to_output_rows(batch_df: DataFrame) -> List[Dict[str, Any]]:
     rows = (
         batch_df.select(
             "replay_id",
-            P.PICKUP_ZONE_ID,
+            "scope_id",
+            ZONE_ID,
             P.format_iso(F.col(P.WINDOW_START)).alias(P.WINDOW_START),
             P.format_iso(F.col(P.WINDOW_END)).alias(P.WINDOW_END),
-            F.col("trip_count").cast("long").alias("trip_count"),
+            F.col(REQUEST_COUNT).cast("long").alias(REQUEST_COUNT),
         )
-        .orderBy(P.WINDOW_START, P.PICKUP_ZONE_ID)
+        .orderBy(P.WINDOW_START, ZONE_ID)
         .collect()
     )
     return [r.asDict() for r in rows]
@@ -89,13 +104,16 @@ def console_sink(rows: List[Dict[str, Any]], batch_id: int) -> None:
     print(f"--- micro-batch {batch_id}: {len(rows)} ô cập nhật")
     for r in rows:
         print(
-            f"  {r['replay_id']} zone={r[P.PICKUP_ZONE_ID]} "
-            f"[{r[P.WINDOW_START]}, {r[P.WINDOW_END]}) trip_count={r['trip_count']}"
+            f"  {r['replay_id']} scope={r['scope_id']} zone={r[ZONE_ID]} "
+            f"[{r[P.WINDOW_START]}, {r[P.WINDOW_END]}) request_count={r[REQUEST_COUNT]}"
         )
 
 
 class PostgresUpsertSink:
     """Ghi tổng lũy kế theo khóa ``(replay_id, pickup_zone_id, window_start)``.
+
+    TODO (task sau): chưa sửa sink. Hiện ánh xạ tạm ``zone_id`` → ``pickup_zone_id`` và
+    ``request_count`` → ``trip_count`` để vẫn ghi vào bảng cũ; ``scope_id`` bị bỏ.
 
     Mỗi micro-batch chạy trong một giao dịch. Dòng mới được thêm, dòng đã có được gán
     ``trip_count`` bằng tổng mới. ``foreachBatch`` chạy tuần tự nên mỗi ``replay_id`` chỉ có
@@ -124,7 +142,7 @@ class PostgresUpsertSink:
         from psycopg2.extras import execute_values
 
         values = [
-            (r["replay_id"], r[P.PICKUP_ZONE_ID], r[P.WINDOW_START], r[P.WINDOW_END], r["trip_count"]) for r in rows
+            (r["replay_id"], r[ZONE_ID], r[P.WINDOW_START], r[P.WINDOW_END], r[REQUEST_COUNT]) for r in rows
         ]
         conn = psycopg2.connect(self.dsn)
         try:

@@ -1,4 +1,5 @@
-# Bước 2.1–2.3 và 4.1 | Mạnh | Kiểm tra phần Data Processing trên bộ mẫu.
+# Bước 2.1–2.3 và 4.1 | Mạnh | Kiểm tra phần Data Processing trên bộ mẫu (hợp đồng schema_version = 2).
+# Router ba loại sự kiện có bộ test riêng: tests/test_router_v2.py.
 #
 # Đầu vào
 # - Bộ mẫu theo data/fixtures/README.md, dựng ngay trong thư mục tạm của pytest:
@@ -6,7 +7,7 @@
 #
 # Đầu ra
 # - Batch: A, iso_weekday 1, slot_15m 32, baseline 2, reference_windows 2.
-# - Stream: A có 3 chuyến trong 08:00–08:15 và 1 chuyến trong 08:15–08:30 dù có gửi trùng.
+# - Stream: A có 3 request trong 08:00–08:15 và 1 request trong 08:15–08:30 dù có gửi trùng.
 #
 # Cách chạy
 #   docker run --rm -v "$PWD":/workspace nyc-taxi-spark:dev python3 -m pytest -p no:cacheprovider tests/test_processing.py
@@ -55,7 +56,7 @@ def spark():
 # 2.1 Quy tắc chung
 # ---------------------------------------------------------------------------
 def _prepare(spark, rows, schema="tpep_pickup_datetime string, pulocationid string"):
-    return P.prepare_pickups(spark.createDataFrame(rows, schema))
+    return P.prepare_history_requests(spark.createDataFrame(rows, schema))
 
 
 def test_window_slot_and_weekday_in_new_york_time(spark):
@@ -66,7 +67,7 @@ def test_window_slot_and_weekday_in_new_york_time(spark):
         ("2025-03-17T12:01:00Z", "161"),  # UTC 12:01 = 08:01 EDT
         ("2025-03-23T23:59:00", "161"),  # Chủ nhật, khung cuối ngày
     ]
-    out = P.valid_pickups(_prepare(spark, rows)).select(
+    out = P.valid_requests(_prepare(spark, rows)).select(
         P.format_iso(F.col(P.WINDOW_START)).alias("ws"),
         P.format_iso(F.col(P.WINDOW_END)).alias("we"),
         P.ISO_WEEKDAY,
@@ -92,21 +93,21 @@ def test_reject_reasons(spark):
         ("2025-03-17T08:01:00", "-5"),
         ("2025-03-17T08:01:00", "99999999999"),
         ("2025-03-17T08:01:00", " 7 "),
-        (None, "abc"),  # lỗi thời điểm được báo trước
+        (None, "abc"),  # lỗi thời điểm được báo trước lỗi mã vùng
     ]
     prepared = _prepare(spark, rows)
     reasons = [r[P.REJECT_REASON] for r in prepared.collect()]
     assert reasons == [
-        P.REJECT_MISSING_PICKUP_AT,
-        P.REJECT_MISSING_PICKUP_AT,
-        P.REJECT_UNPARSEABLE_PICKUP_AT,
+        P.REJECT_MISSING_REQUESTED_AT,
+        P.REJECT_MISSING_REQUESTED_AT,
+        P.REJECT_UNPARSEABLE_REQUESTED_AT,
         P.REJECT_MISSING_ZONE_ID,
         P.REJECT_INVALID_ZONE_ID,
         P.REJECT_INVALID_ZONE_ID,
         P.REJECT_INVALID_ZONE_ID,
         P.REJECT_INVALID_ZONE_ID,
         None,
-        P.REJECT_MISSING_PICKUP_AT,
+        P.REJECT_MISSING_REQUESTED_AT,
     ]
     assert prepared.filter(P.is_valid()).first()[P.PICKUP_ZONE_ID] == 7
     quality = P.collect_quality(prepared)
@@ -119,7 +120,7 @@ def test_numeric_and_timestamp_source_types(spark):
         [("2025-03-17 08:01:00", 161.0), ("2025-03-17 08:02:00", 161.5), ("2025-03-17 08:03:00", float("nan"))],
         "s string, pulocationid double",
     ).select(F.to_timestamp("s").alias("pickup_at"), "pulocationid")
-    reasons = [r[P.REJECT_REASON] for r in P.prepare_pickups(df).collect()]
+    reasons = [r[P.REJECT_REASON] for r in P.prepare_history_requests(df).collect()]
     assert reasons == [None, P.REJECT_INVALID_ZONE_ID, P.REJECT_MISSING_ZONE_ID]
 
 
@@ -212,7 +213,7 @@ def test_batch_fixture_baseline(spark, tmp_path):
     q = result.quality
     assert q["rows_read"] == 9
     assert q["rows_valid"] == 7
-    assert q["rejected_missing_pickup_at"] == 1
+    assert q["rejected_missing_requested_at"] == 1
     assert q["rejected_invalid_pickup_zone_id"] == 1
     assert q["rows_out_of_range"] == 2
     assert q["rows_counted"] == 5
@@ -332,18 +333,24 @@ def test_manifest_contract_errors(spark, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 2.3 Spark Structured Streaming
+# 2.3 Spark Structured Streaming (sự kiện schema_version = 2)
 # ---------------------------------------------------------------------------
-def _event(event_id, pickup_at, zone=ZONE_A, replay_id=REPLAY_ID):
-    return json.dumps(
-        {
-            "replay_id": replay_id,
-            "event_id": event_id,
-            "pickup_at": pickup_at,
-            "pickup_zone_id": zone,
-            "source_file": "hdfs://namenode/taxi/parquet/replay/part-00000.parquet",
-        }
-    )
+def _event(event_id, requested_at, zone=ZONE_A, replay_id=REPLAY_ID, request_id=None, **over):
+    body = {
+        "schema_version": 2,
+        "event_id": event_id,
+        "replay_id": replay_id,
+        "scope_id": "fixture-scope",
+        "event_type": "ride_requested",
+        "event_at": requested_at,
+        "source_kind": "nyc_replay",
+        "source_file": "hdfs://namenode/taxi/parquet/replay/part-00000.parquet",
+        "request_id": request_id or f"req-{event_id}",
+        "requested_at": requested_at,
+        "pickup_zone_id": zone,
+    }
+    body.update(over)
+    return json.dumps(body)
 
 
 def _write_batch(directory, name, lines):
@@ -359,7 +366,11 @@ FIXTURE_BATCHES = [
         _event("replay#2", "2025-03-31T08:14:00-04:00"),
         _event("replay#1", "2025-03-31T08:05:00-04:00"),  # gửi trùng
         "{not json",
-        json.dumps({"replay_id": REPLAY_ID, "pickup_at": "2025-03-31T08:03:00-04:00", "pickup_zone_id": 161}),
+        json.dumps(  # thiếu event_id
+            {"schema_version": 2, "replay_id": REPLAY_ID, "scope_id": "fixture-scope", "event_type": "ride_requested",
+             "request_id": "req-noid", "requested_at": "2025-03-31T08:03:00-04:00",
+             "event_at": "2025-03-31T08:03:00-04:00", "pickup_zone_id": 161}
+        ),
         _event("replay#9", "2025-03-31T08:06:00-04:00", zone=0),
         _event("other#0", "2025-03-31T08:02:00-04:00", replay_id="another-session"),
     ],
@@ -384,7 +395,7 @@ def _latest(updates):
     state = {}
     for _, rows in updates:
         for r in rows:
-            state[(r["replay_id"], r[P.PICKUP_ZONE_ID], r[P.WINDOW_START], r[P.WINDOW_END])] = r["trip_count"]
+            state[(r["replay_id"], r["zone_id"], r[P.WINDOW_START], r[P.WINDOW_END])] = r["request_count"]
     return state
 
 
@@ -397,9 +408,9 @@ def test_stream_fixture_counts_with_duplicate_and_bad_events(spark, tmp_path):
         (REPLAY_ID, ZONE_A, "2025-03-31T08:00:00-04:00", "2025-03-31T08:15:00-04:00"): 3,
         (REPLAY_ID, ZONE_A, "2025-03-31T08:15:00-04:00", "2025-03-31T08:30:00-04:00"): 1,
     }
-    # Lô đầu thấy 2 chuyến, lô sau gửi tổng mới là 3 (không phải +1).
+    # Lô đầu thấy 2 request, lô sau gửi tổng mới là 3 (không phải +1).
     first_window = [
-        r["trip_count"] for _, rows in updates for r in rows if r[P.WINDOW_START] == "2025-03-31T08:00:00-04:00"
+        r["request_count"] for _, rows in updates for r in rows if r[P.WINDOW_START] == "2025-03-31T08:00:00-04:00"
     ]
     assert first_window == [2, 3]
 
@@ -441,8 +452,8 @@ def test_progress_summary_ignores_no_data_batches():
 
 
 def test_batch_and_stream_share_window_rules(spark):
-    """Cùng một chuyến cho cùng window_start/slot dù đi qua Parquet hay JSON Kafka."""
-    batch_df = P.valid_pickups(_prepare(spark, [("2025-03-31T08:15:00.000", "161")]))
+    """Cùng một request cho cùng window_start/slot dù đi qua Parquet hay JSON Kafka."""
+    batch_df = P.valid_requests(_prepare(spark, [("2025-03-31T08:15:00.000", "161")]))
     stream_df = DA.build_replay_counts(
         spark.createDataFrame([Row(value=_event("e", "2025-03-31T08:15:00-04:00"))]), REPLAY_ID
     )
