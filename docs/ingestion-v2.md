@@ -2,6 +2,8 @@
 
 Bản bàn giao nằm trên nhánh `demo/ingestion`. Minh xem [báo cáo standalone và năm/tháng dữ liệu](bao-cao-ingestion-standalone.md) để chạy kiểm tra trực tiếp nguồn cloud.
 
+Phần lưu HDFS có [hướng dẫn v2 và test trên cụm thật](hdfs-v2.md). Cấu hình `configs/hdfs-v2.example.yaml` stream bản gốc TLC HTTPS vào HDFS trước khi tạo Parquet dẫn xuất.
+
 ## Chạy từ dữ liệu nguồn
 
 Tạo môi trường Python 3.10 trở lên. Mẫu dưới đây chạy bằng PowerShell từ thư mục repo. Compose dựng Kafka, một NameNode và hai DataNode cho demo trên một máy.

@@ -27,6 +27,27 @@ def publish_json(store, uri, payload):
         path.write_bytes(json_bytes(payload) + b"\n")
         return store.put(path, uri)
 
+
+class _HashedReader:
+    def __init__(self, response, length):
+        self.raw = response.raw
+        self.length = length
+        self.digest = hashlib.sha256()
+        self.bytes_read = 0
+
+    def __len__(self):
+        return self.length
+
+    def tell(self):
+        return self.bytes_read
+
+    def read(self, size=-1):
+        data = self.raw.read(size)
+        self.digest.update(data)
+        self.bytes_read += len(data)
+        return data
+
+
 class WebHDFS:
     def __init__(self, config):
         self.config = config
@@ -130,47 +151,83 @@ class WebHDFS:
                 raise
             exists = None
         if exists is None:
-            parent = posixpath.dirname(self.path(uri))
-            with self.request("PUT", parent, "MKDIRS") as response:
-                if not response.json()["boolean"]:
-                    raise ValueError("HDFS mkdir failed")
             temporary = self.path(uri) + ".upload-" + uuid.uuid4().hex
-            renamed = False
             try:
-                with self.request("PUT", temporary, "CREATE", overwrite="false", replication=self.replication,
-                                  blocksize=self.settings.get("block_size", 64 * 1024 * 1024)) as redirect:
-                    url = self.data_url(redirect)
                 with local.open("rb") as handle:
-                    with self.session.put(url, data=handle, headers={"Content-Type": "application/octet-stream"},
-                                          timeout=(10, self.settings.get("timeout_seconds", 60)),
-                                          allow_redirects=False) as response:
-                        response.raise_for_status()
-                        if response.status_code != 201:
-                            raise ValueError("DataNode did not finish CREATE")
-                if self.status(temporary)["length"] != local.stat().st_size or self.sha256(temporary) != checksum:
-                    raise ValueError("HDFS upload length/SHA-256 mismatch")
-                self.wait_replicas(temporary)
-                with self.request("PUT", temporary, "RENAME", destination=self.path(uri)) as response:
-                    renamed = response.json()["boolean"]
-                if not renamed:
-                    # Another worker may have committed the same content-addressed path.
-                    self._verify_existing(local, uri, checksum, self.status(uri))
+                    self._upload(handle, temporary, local.stat().st_size)
+                self._commit_upload(temporary, uri, local.stat().st_size, checksum)
             finally:
-                if not renamed:
-                    try:
-                        with self.request("DELETE", temporary, "DELETE", recursive="false"):
-                            pass
-                    except requests.RequestException:
-                        pass
+                self._discard_upload(temporary)
         else:
-            self._verify_existing(local, uri, checksum, exists)
+            self._verify_existing(local.stat().st_size, uri, checksum, exists)
         return {"uri": self.uri(uri), "sha256": checksum, "bytes": local.stat().st_size,
                 "replication": self.replication}
 
-    def _verify_existing(self, local, uri, checksum, status):
-        if status["length"] != local.stat().st_size or self.sha256(uri) != checksum:
+    def _verify_existing(self, length, uri, checksum, status):
+        if status["length"] != length or self.sha256(uri) != checksum:
             raise ValueError("Existing immutable HDFS file differs; refusing overwrite")
         self.wait_replicas(uri)
+
+    def _upload(self, handle, temporary, length):
+        parent = posixpath.dirname(self.path(temporary))
+        with self.request("PUT", parent, "MKDIRS") as response:
+            if not response.json()["boolean"]:
+                raise ValueError("HDFS mkdir failed")
+        with self.request("PUT", temporary, "CREATE", overwrite="false", replication=self.replication,
+                          blocksize=self.settings.get("block_size", 64 * 1024 * 1024)) as redirect:
+            url = self.data_url(redirect)
+        with self.session.put(url, data=handle, headers={"Content-Type": "application/octet-stream",
+                                                       "Content-Length": str(length)},
+                              timeout=(10, self.settings.get("timeout_seconds", 60)),
+                              allow_redirects=False) as response:
+            response.raise_for_status()
+            if response.status_code != 201:
+                raise ValueError("DataNode did not finish CREATE")
+
+    def _commit_upload(self, temporary, uri, length, checksum):
+        if self.status(temporary)["length"] != length or self.sha256(temporary) != checksum:
+            raise ValueError("HDFS upload length/SHA-256 mismatch")
+        self.wait_replicas(temporary)
+        with self.request("PUT", temporary, "RENAME", destination=self.path(uri)) as response:
+            renamed = response.json()["boolean"]
+        if not renamed:
+            # Concurrent workers can publish the same content-addressed object.
+            self._verify_existing(length, uri, checksum, self.status(uri))
+
+    def _discard_upload(self, temporary):
+        try:
+            with self.request("DELETE", temporary, "DELETE", recursive="false"):
+                pass
+        except requests.RequestException:
+            pass
+
+    def import_http(self, source, directory, filename):
+        """Stream an original HTTP object into HDFS before any local processing."""
+        if (urlsplit(source).scheme != "https" or not filename or filename in (".", "..")
+                or "/" in filename or "\\" in filename):
+            raise ValueError("HTTP import needs an HTTPS URL and a plain filename")
+        temporary = self.path(directory) + "/.source-upload-" + uuid.uuid4().hex
+        try:
+            with requests.Session() as source_session:
+                with source_session.get(source, stream=True, headers={"Accept-Encoding": "identity"},
+                                        timeout=(10, self.settings.get("timeout_seconds", 60))) as response:
+                    response.raise_for_status()
+                    length = int(response.headers.get("Content-Length", "0"))
+                    if length <= 0 or response.headers.get("Content-Encoding", "identity") != "identity":
+                        raise ValueError("Original source must provide an uncompressed Content-Length")
+                    reader = _HashedReader(response, length)
+                    self._upload(reader, temporary, length)
+                    if reader.bytes_read != length:
+                        raise ValueError("Original source body is incomplete")
+                    checksum = reader.digest.hexdigest()
+                    source_metadata = {key: response.headers[key] for key in ("ETag", "Last-Modified")
+                                       if key in response.headers}
+            uri = self.path(directory) + f"/{checksum}-{filename}"
+            self._commit_upload(temporary, uri, length, checksum)
+            return {"uri": self.uri(uri), "sha256": checksum, "bytes": length,
+                    "replication": self.replication, "source_url": source, **source_metadata}
+        finally:
+            self._discard_upload(temporary)
 
     def download(self, uri, target, checksum):
         self.path(uri)  # Validate authority/path even when a verified cache exists.

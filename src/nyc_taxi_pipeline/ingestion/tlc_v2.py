@@ -1,6 +1,8 @@
 """Normalize original monthly TLC Parquet with bounded DuckDB memory."""
 
 from datetime import timedelta
+from pathlib import PurePosixPath
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import duckdb
@@ -21,16 +23,29 @@ def monthly_files(config, window):
     files = {}
     while cursor < end or not files:
         key = cursor.strftime("%Y-%m")
-        path = config["source"].get("files", {}).get(key)
-        if not path:
-            raise ValueError(f"Configure the original TLC Parquet path for {key} in source.files")
-        path = resolve_path(config, path)
-        schema = pq.read_schema(path)
-        if not {"tpep_pickup_datetime", "tpep_dropoff_datetime", "PULocationID", "DOLocationID"}.issubset(schema.names):
-            raise ValueError(f"{path.name} lacks required TLC pickup/dropoff fields")
+        source = config["source"]
+        if "files" in source:
+            path = source["files"].get(key)
+            if not path:
+                raise ValueError(f"Configure the original TLC Parquet path for {key} in source.files")
+            path = resolve_path(config, path)
+            validate_original(path)
+        else:
+            template = source.get("url_template",
+                                  "https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_{month}.parquet")
+            path = template.format(month=key)
+            parsed = urlsplit(path)
+            if parsed.scheme != "https" or not parsed.netloc or not PurePosixPath(parsed.path).name:
+                raise ValueError("TLC remote sources must be HTTPS Parquet URLs")
         files[key] = path
         cursor = cursor.replace(year=cursor.year + (cursor.month == 12), month=cursor.month % 12 + 1)
     return files
+
+
+def validate_original(path):
+    schema = pq.read_schema(path)
+    if not {"tpep_pickup_datetime", "tpep_dropoff_datetime", "PULocationID", "DOLocationID"}.issubset(schema.names):
+        raise ValueError(f"{path.name} lacks required TLC pickup/dropoff fields")
 
 
 def write_parquet(files, file_uris, output, window):

@@ -3,6 +3,7 @@
 import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
@@ -34,7 +35,32 @@ def _invalid_row_count(path):
     return invalid
 
 
-def _publish_trips(config, role, window, stage, store, root):
+def _publish_tlc_sources(config, window, stage, store, root, source_cache):
+    originals = tlc.monthly_files(config, window)
+    files, uris, artifacts = {}, {}, []
+    for month, source in originals.items():
+        key = str(source)
+        if key not in source_cache:
+            if isinstance(source, str):
+                filename = Path(urlsplit(source).path).name
+                artifact = store.import_http(source, f"{root}/raw/trips/files", filename)
+                path = stage.parent / "originals" / artifact["sha256"] / filename
+                store.download(artifact["uri"], path, artifact["sha256"])
+            else:
+                path = source
+                digest = file_sha256(path)
+                artifact = store.put(path, f"{root}/raw/trips/files/{digest}/{path.name}")
+            tlc.validate_original(path)
+            with path.open("rb") as handle:
+                source_rows = pq.ParquetFile(handle).metadata.num_rows
+            source_cache[key] = (path, {**artifact, "source_rows": source_rows})
+        path, artifact = source_cache[key]
+        files[month], uris[path] = path, artifact["uri"]
+        artifacts.append(artifact)
+    return files, uris, artifacts
+
+
+def _publish_trips(config, role, window, stage, store, root, source_cache):
     kind = config.get("source", {}).get("kind", "api")
     if kind == "api":
         source = _source_info(config["api"], config["api"]["dataset_id"])
@@ -42,7 +68,7 @@ def _publish_trips(config, role, window, stage, store, root):
         paths = sorted(stage.glob("*.json"))
     elif kind == "tlc_parquet":
         source = _source_info(config["source"])
-        monthly = tlc.monthly_files(config, window)
+        monthly, uris, raw_files = _publish_tlc_sources(config, window, stage, store, root, source_cache)
         paths = list(dict.fromkeys(monthly.values()))
         metadata = {"method": "original_monthly_parquet_scan", "months": list(monthly)}
     else:
@@ -51,12 +77,13 @@ def _publish_trips(config, role, window, stage, store, root):
     ranges = [stamp.isoformat() for stamp in window]
     dataset_id = stable_id(role, source, ranges, digests, metadata, 2)
     raw_root = f"{root}/raw/trips/{dataset_id}"
-    raw_files, uris = [], {}
-    # Restore provenance to the original JSON page or Parquet file, not the derived file.
-    for path, (_, digest) in zip(paths, digests):
-        artifact = store.put(path, f"{root}/raw/trips/files/{digest}/{path.name}")
-        raw_files.append(artifact)
-        uris[path] = artifact["uri"]
+    if kind == "api":
+        raw_files, uris = [], {}
+        # Source provenance identifies the original page, not the derived file.
+        for path, (_, digest) in zip(paths, digests):
+            artifact = store.put(path, f"{root}/raw/trips/files/{digest}/{path.name}")
+            raw_files.append(artifact)
+            uris[path] = artifact["uri"]
     raw_index = publish_json(store, f"{raw_root}/index.json", {**metadata, "files": raw_files})
     output = stage / "trips.parquet"
     if kind == "api":
@@ -71,7 +98,8 @@ def _publish_trips(config, role, window, stage, store, root):
     invalid = _invalid_row_count(output)
     artifact = store.put(output, f"{root}/parquet/{dataset_id}/{file_sha256(output)}.parquet")
     entry = {
-        **source, "range_start": ranges[0], "range_end": ranges[1], "raw_path": raw_index["uri"],
+        **source, "dataset_key": stable_id(role, source["source_id"], *ranges),
+        "range_start": ranges[0], "range_end": ranges[1], "raw_path": raw_index["uri"],
         "parquet_path": artifact["uri"], "parquet_sha256": artifact["sha256"], "row_count": count,
         "invalid_row_count": invalid, "coverage": {
             "status": "confirmed", "range_start": ranges[0], "range_end": ranges[1],
@@ -85,12 +113,18 @@ def _publish_trips(config, role, window, stage, store, root):
 
 def _publish_zones(config, role, stage, store, root):
     source = _source_info(config["zones"][role])
-    path, identifiers = stage_zone_source(config, role, stage)
+    path, identifiers, source_metadata = stage_zone_source(config, role, stage)
+    original = source_metadata.pop("original_path")
+    original_digest = file_sha256(original)
+    original_artifact = store.put(original, f"{root}/raw/{role}/{original_digest}/{original.name}")
     digest = file_sha256(path)
-    artifact = store.put(path, f"{root}/raw/{role}/{digest}/{path.name}")
+    artifact = original_artifact if path == original else store.put(
+        path, f"{root}/raw/{role}/{digest}/{path.name}")
     return {
-        **source, "range_start": None, "range_end": None,
+        **source, "dataset_key": stable_id(role, source["source_id"], source["source_version"]),
+        "range_start": None, "range_end": None,
         "raw_path": artifact["uri"], "raw_sha256": artifact["sha256"],
+        "original_source": {**original_artifact, "source": config["zones"][role]["source"], **source_metadata},
         "parquet_path": None, "row_count": len(identifiers), "coverage": {
             "status": "confirmed", "zone_ids": identifiers, "basis": "validated_source_file",
         },
@@ -110,14 +144,14 @@ def publish_datasets(config, roles=ROLES, *, store=None, status_path=None):
     if status_path:
         write_json(status_path, {"status": "publishing", "roles": list(roles)})
     active = "initialization"
-    datasets = []
+    datasets, source_cache = [], {}
     try:
         with TemporaryDirectory(prefix="taxi-ingestion-") as directory:
             for active in roles:
                 stage = Path(directory) / active
                 stage.mkdir()
                 if active in windows:
-                    entry = _publish_trips(config, active, windows[active], stage, store, root)
+                    entry = _publish_trips(config, active, windows[active], stage, store, root, source_cache)
                 else:
                     entry = _publish_zones(config, active, stage, store, root)
                 datasets.append({"dataset_role": active, "status": "ready", **entry})

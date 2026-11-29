@@ -26,7 +26,7 @@ def main():
     if args.offline:
         return subprocess.call([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                                 str(ROOT / "tests/test_ingestion_v2.py"), str(ROOT / "tests/test_ingestion_workers.py"),
-                                str(ROOT / "tests/test_source_coverage.py")],
+                                str(ROOT / "tests/test_source_coverage.py"), str(ROOT / "tests/test_hdfs_v2_publication.py")],
                                cwd=ROOT)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("urllib3").setLevel(logging.WARNING)
