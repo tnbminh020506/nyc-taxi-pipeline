@@ -1,0 +1,448 @@
+"""Unit & Integration tests cho Data Warehouse v2 (Bước 3.1–3.3 | Bảo).
+
+- Nhóm 1 (luôn chạy không cần DB): kiểm tra hợp đồng DDL, đủ 16 file SQL, parse CSV/GeoJSON/CRS,
+  kiểm tra Protocol khớp với Chính (PickupRepository/DropoffRepository) và kiểm tra validate tham số.
+- Nhóm 2 (tự động chạy khi có biến môi trường POSTGRES_DSN kết nối được PostgreSQL/PostGIS):
+  chạy end-to-end thật trên DB: init_schema, 3 Batch + publish barrier, dual-writer S1/S2,
+  minute counts chống version cũ, PostGIS ST_DWithin 500m, commit_dispatch + outbox gate + complete_request,
+  retention HDFS guard và đối soát 5/4/5/4/1.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = REPO_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from nyc_taxi_pipeline.warehouse import (  # noqa: E402
+    ScheduleRepository,
+    acknowledge_dropoff,
+    acknowledge_pickup,
+    begin_batch_run,
+    claim_dropoff,
+    claim_pickup,
+    cleanup_operational_data,
+    commit_dispatch,
+    complete_request,
+    connect_postgres,
+    expire_requests,
+    extend_request,
+    finalize_stream_window,
+    find_candidates,
+    init_schema,
+    load_zone_lookup,
+    parse_iso_timestamp,
+    parse_zone_boundaries_geojson,
+    parse_zone_lookup_rows,
+    publish_batch_run,
+    read_baseline_pair,
+    read_latest_trend,
+    read_rolling_60m_pickups,
+    read_sql,
+    record_archive_receipt,
+    register_ride_request,
+    reject_pair,
+    reserve_pair,
+    stage_baselines,
+    stage_daily_pickups,
+    stage_gradients,
+    start_solo,
+    upsert_minute_total,
+    upsert_stream_lifecycle_totals,
+    upsert_stream_request_total,
+)
+
+EXPECTED_SQL_FILES = [
+    "schema.sql",
+    "load/zone_lookup.sql",
+    "load/baseline.sql",
+    "load/gradients.sql",
+    "load/daily_pickups.sql",
+    "load/batch_windows.sql",
+    "load/demand_windows.sql",
+    "load/minute_counts.sql",
+    "operations/matching.sql",
+    "operations/lifecycle.sql",
+    "operations/retention.sql",
+    "queries/compare_pickup_demand.sql",
+    "queries/demand_trends.sql",
+    "queries/traffic_dashboard.sql",
+    "queries/ride_lifecycle.sql",
+    "queries/reconcile_views.sql",
+]
+
+EXPECTED_TABLES = [
+    "taxi_zones",
+    "batch_runs",
+    "batch_window_counts",
+    "stream_window_counts",
+    "stream_minute_counts",
+    "historical_baseline",
+    "demand_gradients",
+    "daily_pickup_averages",
+    "ride_requests",
+    "match_proposals",
+    "rejected_pairs",
+    "trips",
+    "trip_requests",
+    "pickup_outbox",
+    "scheduled_events",
+    "dedup_ledger",
+    "transition_journal",
+    "archive_receipts",
+]
+
+
+def _can_connect_postgres() -> bool:
+    dsn = os.environ.get("POSTGRES_DSN", "").strip()
+    if not dsn:
+        return False
+    try:
+        conn = connect_postgres(dsn)
+        conn.close()
+        return True
+    except Exception:
+        return False
+
+
+class TestWarehouseContractsOffline(unittest.TestCase):
+    """Kiểm thử hợp đồng offline (không phụ thuộc kết nối DB)."""
+
+    def test_all_16_sql_files_exist_and_non_todo(self) -> None:
+        for rel in EXPECTED_SQL_FILES:
+            content = read_sql(rel)
+            self.assertNotIn("-- TODO:", content, f"File SQL chưa được triển khai: {rel}")
+            self.assertGreater(len(content.strip()), 100, f"File SQL quá ngắn: {rel}")
+
+    def test_schema_defines_postgis_and_all_18_tables(self) -> None:
+        ddl = read_sql("schema.sql")
+        self.assertIn("CREATE EXTENSION IF NOT EXISTS postgis", ddl)
+        for tbl in EXPECTED_TABLES:
+            self.assertIn(f"CREATE TABLE IF NOT EXISTS {tbl}", ddl, f"Thiếu bảng {tbl} trong schema.sql")
+
+    def test_parse_iso_timestamp_requires_timezone(self) -> None:
+        dt = parse_iso_timestamp("2025-01-20T08:00:00Z")
+        self.assertIsNotNone(dt.tzinfo)
+        with self.assertRaises(ValueError):
+            parse_iso_timestamp("2025-01-20T08:00:00")
+
+    def test_zone_lookup_and_geojson_validation(self) -> None:
+        valid, errs = parse_zone_lookup_rows(
+            [
+                {"LocationID": "161", "Zone": "Midtown Center", "Borough": "Manhattan", "service_zone": "Yellow Zone"},
+                {"LocationID": "0", "Zone": "Invalid", "Borough": "Manhattan"},
+                {"LocationID": "264", "Zone": "N/A", "Borough": "Unknown"},
+            ]
+        )
+        self.assertEqual(list(valid.keys()), [161])
+        self.assertEqual(len(errs), 2)
+
+        geoms, crs, berrs = parse_zone_boundaries_geojson(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {"LocationID": 161},
+                        "geometry": {
+                            "type": "Polygon",
+                            "coordinates": [[[-73.98, 40.75], [-73.97, 40.75], [-73.97, 40.76], [-73.98, 40.75]]],
+                        },
+                    }
+                ],
+            }
+        )
+        self.assertIn(161, geoms)
+        self.assertEqual(crs, "EPSG:4326")
+        self.assertEqual(len(berrs), 0)
+
+        with self.assertRaises(ValueError):
+            parse_zone_boundaries_geojson(
+                {"type": "FeatureCollection", "crs": {"properties": {"name": "EPSG:3857"}}, "features": []}
+            )
+
+    def test_schedule_repository_matches_ingestion_protocols(self) -> None:
+        repo = ScheduleRepository()
+        for method in ("claim_pickup", "acknowledge_pickup", "claim_dropoff", "acknowledge_dropoff", "quarantine_dropoff"):
+            self.assertTrue(callable(getattr(repo, method, None)), f"Thiếu method {method}")
+
+    def test_reconcile_query_has_full_outer_join_and_5_counts(self) -> None:
+        sql = read_sql("queries/reconcile_views.sql")
+        self.assertIn("FULL OUTER JOIN", sql)
+        for col in (
+            "delta_request_count",
+            "delta_pickup_trip_count",
+            "delta_dropoff_request_count",
+            "delta_completed_trip_count",
+            "delta_shared_trip_count",
+            "reconciliation_status",
+        ):
+            self.assertIn(col, sql)
+
+
+@unittest.skipUnless(_can_connect_postgres(), "Đặt POSTGRES_DSN trỏ tới PostgreSQL/PostGIS để chạy integration test")
+class TestWarehousePostgresIntegration(unittest.TestCase):
+    """Kiểm thử end-to-end thật trên PostgreSQL/PostGIS."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.dsn = os.environ["POSTGRES_DSN"]
+        init_schema(cls.dsn)
+
+    def test_full_warehouse_v2_flow(self) -> None:
+        scope = "test-scope-v2"
+        replay = "test-replay-v2"
+        ver = "v2-test-001"
+        ws = "2025-01-20T08:00:00-05:00"
+        we = "2025-01-20T08:15:00-05:00"
+
+        # 1. Zone lookup
+        res_z = load_zone_lookup(
+            self.dsn,
+            source=[
+                {"LocationID": "161", "Zone": "Midtown Center", "Borough": "Manhattan"},
+                {"LocationID": "230", "Zone": "Times Sq/Theatre District", "Borough": "Manhattan"},
+            ],
+            source_version="test-v1",
+        )
+        self.assertEqual(res_z["loaded_rows"], 2)
+
+        # 2. Batch 1/2/3 + atomic publish + reconcile 5/4/5/4/1
+        begin_batch_run(
+            self.dsn,
+            scope_id=scope,
+            batch_version=ver,
+            input_snapshot_id="snap-001",
+            cutoff=we,
+            admission_policy_version="policy-v1",
+            replay_id=replay,
+        )
+        stage_baselines(
+            self.dsn,
+            scope_id=scope,
+            batch_version=ver,
+            rows=[
+                {
+                    "baseline_type": "all_days",
+                    "zone_id": 161,
+                    "slot_15m": 32,
+                    "weekday_key": 0,
+                    "applies_on": "2025-01-20",
+                    "request_sum": 100,
+                    "reference_windows": 5,
+                    "baseline_value": "20.0",
+                    "history_start": "2025-01-01T00:00:00-05:00",
+                    "history_end": "2025-01-19T23:59:59-05:00",
+                    "cutoff": we,
+                },
+                {
+                    "baseline_type": "same_weekday",
+                    "zone_id": 161,
+                    "slot_15m": 32,
+                    "weekday_key": 1,
+                    "applies_on": "2025-01-20",
+                    "request_sum": 50,
+                    "reference_windows": 2,
+                    "baseline_value": "25.0",
+                    "history_start": "2025-01-01T00:00:00-05:00",
+                    "history_end": "2025-01-19T23:59:59-05:00",
+                    "cutoff": we,
+                },
+            ],
+        )
+        stage_gradients(self.dsn, scope_id=scope, batch_version=ver, rows=[], status="insufficient_data")
+        stage_daily_pickups(
+            self.dsn,
+            scope_id=scope,
+            batch_version=ver,
+            rows=[
+                {
+                    "zone_id": 161,
+                    "business_date": "2025-01-20",
+                    "cutoff": we,
+                    "pickup_trip_sum": 12,
+                    "active_window_count": 3,
+                    "average_pickup_trips": "4.0",
+                    "is_day_final": False,
+                }
+            ],
+        )
+        pub = publish_batch_run(
+            self.dsn,
+            scope_id=scope,
+            batch_version=ver,
+            window_counts=[
+                {
+                    "replay_id": replay,
+                    "zone_id": 161,
+                    "window_start": ws,
+                    "window_end": we,
+                    "request_count": 5,
+                    "pickup_trip_count": 4,
+                    "dropoff_request_count": 5,
+                    "completed_trip_count": 4,
+                    "shared_trip_count": 1,
+                    "coverage_status": "confirmed",
+                    "is_final": True,
+                }
+            ],
+        )
+        self.assertEqual(pub["publication_status"], "published")
+
+        pair = read_baseline_pair(self.dsn, scope_id=scope, zone_id=161, window_start=ws, batch_version=ver)
+        self.assertEqual(float(pair["all_days"]["baseline_value"]), 20.0)
+        self.assertEqual(float(pair["same_weekday"]["baseline_value"]), 25.0)
+
+        # 3. Stream S1 + S2 dual-writer + minute counts anti-stale
+        upsert_stream_request_total(
+            self.dsn,
+            scope_id=scope,
+            replay_id=replay,
+            zone_id=161,
+            window_start=ws,
+            window_end=we,
+            request_count=5,
+            update_version=2,
+            baseline_snapshot=pair,
+            coverage_status="confirmed",
+        )
+        stale = upsert_stream_request_total(
+            self.dsn,
+            scope_id=scope,
+            replay_id=replay,
+            zone_id=161,
+            window_start=ws,
+            window_end=we,
+            request_count=1,
+            update_version=1,
+        )
+        self.assertFalse(stale["applied"])
+        upsert_stream_lifecycle_totals(
+            self.dsn,
+            scope_id=scope,
+            replay_id=replay,
+            zone_id=161,
+            window_start=ws,
+            window_end=we,
+            pickup_trip_count=4,
+            dropoff_request_count=5,
+            completed_trip_count=4,
+            shared_trip_count=1,
+            update_version=1,
+            coverage_status="confirmed",
+        )
+        finalize_stream_window(self.dsn, scope_id=scope, zone_id=161, window_start=ws, writer="request")
+        fin = finalize_stream_window(self.dsn, scope_id=scope, zone_id=161, window_start=ws, writer="lifecycle")
+        self.assertTrue(fin["is_final"])
+
+        # 4. Minute totals 2 -> 3 -> 6 -> 8 + stale retry ignored
+        for v, total in ((1, 2), (2, 3), (3, 6), (4, 8)):
+            upsert_minute_total(
+                self.dsn,
+                replay_id=replay,
+                zone_id=161,
+                minute_start="2025-01-20T08:00:00-05:00",
+                minute_end="2025-01-20T08:01:00-05:00",
+                totals={"pickup_trip_count": total, "request_count": total},
+                update_version=v,
+            )
+        stale_min = upsert_minute_total(
+            self.dsn,
+            replay_id=replay,
+            zone_id=161,
+            minute_start="2025-01-20T08:00:00-05:00",
+            minute_end="2025-01-20T08:01:00-05:00",
+            totals={"pickup_trip_count": 2},
+            update_version=1,
+        )
+        self.assertFalse(stale_min["applied"])
+        rolling = read_rolling_60m_pickups(self.dsn, replay_id=replay, as_of="2025-01-20T08:15:00-05:00")
+        self.assertEqual(rolling[0]["pickup_trip_count_60m"], 8)
+
+        # 5. PostGIS 500m matching + outbox pickup gate + complete_request + retention HDFS guard
+        t0 = "2025-01-20T08:00:00-05:00"
+        t1 = "2025-01-20T08:01:00-05:00"
+        t_due = "2025-01-20T08:11:00-05:00"
+        register_ride_request(
+            self.dsn,
+            replay_id=replay,
+            request_id="req-A",
+            requested_at=t0,
+            pickup_zone_id=161,
+            dropoff_zone_id=230,
+            pickup_lat=40.7580,
+            pickup_lon=-73.9855,
+            dropoff_lat=40.7614,
+            dropoff_lon=-73.9776,
+            source_duration_seconds=600,
+        )
+        register_ride_request(
+            self.dsn,
+            replay_id=replay,
+            request_id="req-B",
+            requested_at=t0,
+            pickup_zone_id=230,  # Khác zone nhưng cách ~110m -> vẫn phải ghép được!
+            dropoff_zone_id=161,
+            pickup_lat=40.7588,
+            pickup_lon=-73.9850,
+            dropoff_lat=40.7620,
+            dropoff_lon=-73.9770,
+            source_duration_seconds=600,
+        )
+        cands = find_candidates(self.dsn, replay_id=replay, request_id="req-A", now=t1)
+        self.assertTrue(any(c["candidate_request_id"] == "req-B" for c in cands))
+
+        prop = reserve_pair(self.dsn, replay_id=replay, request_a_id="req-A", request_b_id="req-B", now=t1)
+        self.assertTrue(prop["ok"])
+        disp = commit_dispatch(
+            self.dsn,
+            replay_id=replay,
+            proposal_id=prop["proposal_id"],
+            consent_a_ref="consent-A",
+            consent_b_ref="consent-B",
+            now=t1,
+            idempotency_key="idem-shared-1",
+        )
+        self.assertTrue(disp["ok"])
+
+        # Trước khi pickup ack, claim_dropoff PHẢI trả None
+        self.assertIsNone(claim_dropoff(self.dsn, now=t_due))
+        pl = claim_pickup(self.dsn, now=t1)
+        self.assertIsNotNone(pl)
+        acknowledge_pickup(self.dsn, pl.event["outbox_id"], pl.lease_token, {"topic": "taxi-events", "partition": 0, "offset": 1})
+
+        # Sau khi pickup ack, mới claim được 2 dropoff
+        dl1 = claim_dropoff(self.dsn, now=t_due)
+        dl2 = claim_dropoff(self.dsn, now=t_due)
+        self.assertIsNotNone(dl1)
+        self.assertIsNotNone(dl2)
+        acknowledge_dropoff(self.dsn, dl1.event["scheduled_event_id"], dl1.lease_token, {"topic": "taxi-events", "partition": 0, "offset": 2})
+        acknowledge_dropoff(self.dsn, dl2.event["scheduled_event_id"], dl2.lease_token, {"topic": "taxi-events", "partition": 0, "offset": 3})
+
+        # Trả 1 người chưa đóng trip ghép; trả người thứ 2 mới đóng
+        c1 = complete_request(self.dsn, replay_id=replay, trip_id=disp["trip_id"], request_id="req-A", completed_at=t_due)
+        self.assertFalse(c1["trip_completed"])
+        c2 = complete_request(self.dsn, replay_id=replay, trip_id=disp["trip_id"], request_id="req-B", completed_at=t_due)
+        self.assertTrue(c2["trip_completed"])
+
+        # Retention bị chặn khi chưa có HDFS archive receipt
+        blocked = cleanup_operational_data(self.dsn, scope_id=scope, replay_id=replay, cutoff="2025-01-20T09:00:00-05:00")
+        self.assertFalse(blocked["executed"])
+        self.assertEqual(blocked["blocked_reason"], "missing_committed_events_archive_receipt")
+
+        # Ghi đủ 2 receipt committed -> retention dọn được
+        record_archive_receipt(self.dsn, {"archive_id": "arc-evt-1", "kind": "events", "status": "committed", "scope_id": scope, "replay_id": replay, "hdfs_path": "hdfs:///events.jsonl"})
+        record_archive_receipt(self.dsn, {"archive_id": "arc-jrn-1", "kind": "journal", "status": "committed", "scope_id": scope, "replay_id": replay, "hdfs_path": "hdfs:///journal.jsonl"})
+        cleaned = cleanup_operational_data(self.dsn, scope_id=scope, replay_id=replay, cutoff="2025-01-20T09:00:00-05:00")
+        self.assertTrue(cleaned["executed"])
+        self.assertGreaterEqual(cleaned["deleted_trips"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
