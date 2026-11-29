@@ -16,6 +16,8 @@ Hợp đồng gốc: [contracts.md](../contracts.md). Cột **Kết quả** đi�
 | C8 | Tốc độ replay bao nhiêu, đặt `watermark_delay_seconds` bằng bao nhiêu? | Chốt tốc độ replay trước, rồi đặt watermark tương ứng, ví dụ 1 giờ theo event time | |
 | C9 | Archive snapshot cho batch định kỳ: đường dẫn, định dạng, cách đánh dấu đã commit? | Snapshot cố định trên HDFS, kèm receipt và khoảng offset Kafka | |
 | C10 | Giao diện đồng hồ mô phỏng (`shared/clock.py`), pickup outbox và simulator dropoff? | Chính chốt giao diện clock sớm vì Stream 3 cần hạn chờ 3 phút. Dropoff chỉ phát sau khi pickup có ack | |
+| C11 | Ingestion loại các dòng có giờ địa phương mơ hồ (01:00–02:00 ngày lùi giờ) nhưng coverage vẫn ghi `confirmed` cho cả khoảng. Như vậy 8 cửa sổ đó bị coi là đủ dữ liệu và có 0 request | Coverage của Chính loại 8 cửa sổ này ra, hoặc ghi danh sách khoảng bị loại. Trong lúc chờ, Batch 1 tự bỏ các cửa sổ đó (xem T5) | |
+| C12 | Manifest v2 của bộ mẫu (fixture) ghi coverage là cả tuần 06/01–13/01, trong khi chỉ hai cửa sổ 08:00–08:15 có dữ liệu (`confirmed_history_windows` chỉ còn ở đường v1) | Đưa danh sách cửa sổ đã xác nhận vào `coverage` của manifest v2. Trong lúc chờ, chạy bộ mẫu với `--coverage` | |
 
 ## Với Bảo
 
@@ -40,6 +42,9 @@ Hợp đồng gốc: [contracts.md](../contracts.md). Cột **Kết quả** đi�
 | G4 | Độ phủ của archive lấy từ đâu? | Từ receipt và offset của archive. Khung nào cả archive lẫn watermark đều đã qua thì coi là đủ | Chính | |
 | G5 | Batch 3: khi nào `is_day_final = true`? Lần chạy lúc 00:00 có tạo dòng final cho ngày hôm trước không? | `true` khi `cutoff` đã qua 00:00 ngày hôm sau và mọi khung của ngày đủ độ phủ. Lần chạy 00:00 tính lại ngày hôm trước để tạo dòng final; còn khung thiếu thì giữ `false` đến khi đủ | Nhóm trưởng, Bảo | |
 | G6 | Mã lý do của `insufficient_data` (Batch 2) gồm những gì? | Ít nhất hai mã: `not_enough_windows` (đầu ngày chưa đủ K khung) và `coverage_gap` (có khung thiếu độ phủ trong K khung). Đi cùng G2 | Nhóm trưởng, Bảo | |
+| G7 | Batch 1 định kỳ cho scope replay có dùng cả cửa sổ history lẫn sự kiện archive của replay không? | Có, nếu hai nguồn không chồng thời gian (history kết thúc trước khi replay bắt đầu). Cửa sổ nào cả hai nguồn cùng phủ thì báo lỗi, không cộng hai lần | Nhóm trưởng | |
+| G8 | Một lần chạy Batch 1 tính baseline cho những ngày `applies_on` nào? | Mặc định là ngày của `cutoff`. Lần khởi tạo trước replay thì truyền ngày đầu của replay | Nhóm trưởng | |
+| G9 | `baseline_history_range` mặc định bao nhiêu? | `all_days` lấy 28 ngày trước, `same_weekday` lấy 4 tuần trước. Bỏ trống thì dùng toàn bộ lịch sử có độ phủ | Nhóm trưởng | |
 
 ## Đã áp dụng tạm, chờ xác nhận
 
@@ -51,3 +56,7 @@ Code trên nhánh `demo/pipeline` đang chạy theo các giả định này.
 | T2 | Sự kiện của `replay_id` khác không tính là lỗi, không vào nhánh `rejected` | [router.py](../../../src/nyc_taxi_pipeline/pipeline/stream/router.py) | |
 | T3 | `schema_version` nhận cả `2` lẫn `"2"`; tọa độ và thời lượng dạng chuỗi số vẫn đọc được | [normalization.py](../../../src/nyc_taxi_pipeline/pipeline/normalization.py) | |
 | T4 | Giờ địa phương không offset trong Parquet: giờ không tồn tại bị Spark đẩy sang 03:30 EDT, giờ mơ hồ lấy lần đầu (EDT). Chỉ là hành vi hiện tại, chờ C4 | [test_router_v2.py](../../../tests/test_router_v2.py) | |
+| T5 | Batch 1: khi manifest ghi `dst_policy` là loại giờ mơ hồ, bỏ khỏi độ phủ các cửa sổ có giờ địa phương 01:00–02:00 của ngày lùi giờ, cả bản EDT lẫn EST. Chờ C11 | [historical_baseline.py](../../../src/nyc_taxi_pipeline/pipeline/batch/historical_baseline.py) | |
+| T6 | Batch 1: `history_days`/`history_weeks` mặc định `None`, tức dùng toàn bộ lịch sử có độ phủ. Chờ G9 | [historical_baseline.py](../../../src/nyc_taxi_pipeline/pipeline/batch/historical_baseline.py) | |
+| T7 | Batch 1: `history_start`/`history_end` là cửa sổ tham chiếu đầu và cuối thực sự được dùng; NULL khi không có mẫu | [historical_baseline.py](../../../src/nyc_taxi_pipeline/pipeline/batch/historical_baseline.py) | |
+| T8 | Batch 1: kết quả `insufficient_data` vẫn stage một lưới toàn NULL | [historical_baseline.py](../../../src/nyc_taxi_pipeline/pipeline/batch/historical_baseline.py) | |

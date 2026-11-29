@@ -1,12 +1,12 @@
 # Bước 2.1–2.3 và 4.1 | Mạnh | Kiểm tra phần Data Processing trên bộ mẫu (hợp đồng schema_version = 2).
 # Router ba loại sự kiện có bộ test riêng: tests/test_router_v2.py.
+# Batch 1 (hai baseline) có bộ test riêng: tests/test_baseline_v2.py.
 #
 # Đầu vào
 # - Bộ mẫu theo data/fixtures/README.md, dựng ngay trong thư mục tạm của pytest:
-#   vùng A = 161, ba thứ Hai 2025-03-17, 2025-03-24 (history) và 2025-03-31 (replay), giờ EDT.
+#   vùng A = 161, phiên replay thứ Hai 2025-03-31, giờ EDT.
 #
 # Đầu ra
-# - Batch: A, iso_weekday 1, slot_15m 32, baseline 2, reference_windows 2.
 # - Stream: A có 3 request trong 08:00–08:15 và 1 request trong 08:15–08:30 dù có gửi trùng.
 #
 # Cách chạy
@@ -27,17 +27,13 @@ pyspark = pytest.importorskip("pyspark")
 from pyspark.sql import Row  # noqa: E402
 from pyspark.sql import functions as F  # noqa: E402
 
-from nyc_taxi_pipeline.pipeline.batch import historical_baseline as HB  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import demand_alerts as DA  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import router as R  # noqa: E402
 from nyc_taxi_pipeline.pipeline import normalization as P  # noqa: E402
 from nyc_taxi_pipeline.pipeline.spark_session import build_spark  # noqa: E402
 
 ZONE_A = 161
-ZONE_B = 230
 REPLAY_ID = "fixture-demo-01"
-HISTORY_START = "2025-03-17T00:00:00-04:00"
-HISTORY_END = "2025-03-25T00:00:00-04:00"
 
 
 @pytest.fixture(scope="session")
@@ -131,205 +127,6 @@ def test_wrong_session_timezone_is_refused(spark):
             _prepare(spark, [("2025-03-17T08:01:00", "161")])
     finally:
         P.configure_session(spark)
-
-
-# ---------------------------------------------------------------------------
-# 2.2 Spark Batch
-# ---------------------------------------------------------------------------
-def _write_history(spark, path, extra_rows=()):
-    rows = [
-        # Thứ Hai 1: A có 1 chuyến trong 08:00–08:15.
-        ("2025-03-17T08:05:00.000", "161"),
-        # Thứ Hai 2: A có 3 chuyến trong 08:00–08:15, B có 1 chuyến trong 08:15–08:30.
-        ("2025-03-24T08:00:00.000", "161"),
-        ("2025-03-24T08:07:00.000", "161"),
-        ("2025-03-24T08:14:00.000", "161"),
-        ("2025-03-24T08:20:00.000", "230"),
-        # Ngoài kỳ history: bị loại trước khi đếm.
-        ("2025-03-10T08:05:00.000", "161"),
-        ("2025-03-25T08:05:00.000", "161"),
-        # Bản ghi lỗi.
-        (None, "161"),
-        ("2025-03-17T08:06:00.000", "abc"),
-    ] + list(extra_rows)
-    spark.createDataFrame(rows, "tpep_pickup_datetime string, pulocationid string").write.mode("overwrite").parquet(
-        str(path)
-    )
-
-
-def _write_manifest(path, history_parquet):
-    entries = [
-        {
-            "dataset_role": "history",
-            "source_id": "irx2-vgm4",
-            "raw_path": "hdfs://namenode/taxi/raw/history",
-            "parquet_path": str(history_parquet),
-            "status": "ready",
-            "range_start": HISTORY_START,
-            "range_end": HISTORY_END,
-        },
-        {  # Chưa ready: phải bị bỏ qua dù đường dẫn không tồn tại.
-            "dataset_role": "history",
-            "source_id": "irx2-vgm4",
-            "parquet_path": str(path.parent / "missing"),
-            "status": "loading",
-            "range_start": "2025-03-03T00:00:00-05:00",
-            "range_end": "2025-03-10T00:00:00-04:00",
-        },
-        {
-            "dataset_role": "replay",
-            "source_id": "irx2-vgm4",
-            "parquet_path": "hdfs://namenode/taxi/parquet/replay",
-            "status": "ready",
-            "range_start": "2025-03-31T00:00:00-04:00",
-            "range_end": "2025-04-01T00:00:00-04:00",
-        },
-        {"dataset_role": "zone_lookup", "source_id": "taxi_zone_lookup", "raw_path": "x.csv", "status": "ready"},
-    ]
-    path.write_text(json.dumps(entries), encoding="utf-8")
-
-
-def _baseline_rows(result):
-    return {
-        (r[P.PICKUP_ZONE_ID], r[P.ISO_WEEKDAY], r[P.SLOT_15M]): (r["baseline_trip_count"], r["reference_windows"])
-        for r in result.baseline.collect()
-    }
-
-
-def test_batch_fixture_baseline(spark, tmp_path):
-    _write_history(spark, tmp_path / "history")
-    _write_manifest(tmp_path / "manifest.json", tmp_path / "history")
-    entries = HB.load_manifest(spark, str(tmp_path / "manifest.json"))
-    result = HB.compute_baseline(spark, entries)
-    rows = _baseline_rows(result)
-
-    assert rows[(ZONE_A, 1, 32)] == (2.0, 2)  # (1 + 3) / 2
-    assert rows[(ZONE_B, 1, 33)] == (0.5, 2)  # (0 + 1) / 2, cửa sổ 0 chuyến vẫn vào mẫu số
-    assert rows[(ZONE_A, 2, 32)] == (0.0, 1)  # thứ Ba chỉ có một lần trong kỳ
-    # Đủ 2 vùng × 7 thứ × 96 khung.
-    assert len(rows) == 2 * 7 * 96
-
-    first = result.baseline.filter(F.col(P.PICKUP_ZONE_ID) == ZONE_A).first()
-    q = result.quality
-    assert q["rows_read"] == 9
-    assert q["rows_valid"] == 7
-    assert q["rejected_missing_requested_at"] == 1
-    assert q["rejected_invalid_pickup_zone_id"] == 1
-    assert q["rows_out_of_range"] == 2
-    assert q["rows_counted"] == 5
-    assert q["covered_windows"] == 8 * 96
-    assert q["coverage_is_full_history"] is True
-    assert first is not None
-
-
-def test_batch_partial_coverage_and_zero_trip_window(spark, tmp_path):
-    # Thứ Hai 2 không có chuyến nào của A trong 08:00–08:15 nhưng vẫn được xác nhận độ phủ.
-    rows = [("2025-03-17T08:05:00.000", "161"), ("2025-03-24T09:00:00.000", "161")]
-    spark.createDataFrame(rows, "tpep_pickup_datetime string, pulocationid string").write.parquet(
-        str(tmp_path / "history")
-    )
-    _write_manifest(tmp_path / "manifest.json", tmp_path / "history")
-    entries = HB.load_manifest(spark, str(tmp_path / "manifest.json"))
-    coverage = [
-        HB.parse_time_range("2025-03-17T08:00:00-04:00/2025-03-17T08:15:00-04:00"),
-        HB.parse_time_range("2025-03-24T08:00:00-04:00/2025-03-24T08:15:00-04:00"),
-    ]
-    result = HB.compute_baseline(spark, entries, coverage=coverage, zones=[ZONE_A, ZONE_B])
-    rows = _baseline_rows(result)
-    assert rows == {(ZONE_A, 1, 32): (0.5, 2), (ZONE_B, 1, 32): (0.0, 2)}
-    assert result.quality["rows_outside_coverage"] == 1  # chuyến 09:00 không thuộc cửa sổ đã xác nhận
-    assert result.quality["coverage_is_full_history"] is False
-
-
-def test_batch_export_csv(spark, tmp_path):
-    _write_history(spark, tmp_path / "history")
-    _write_manifest(tmp_path / "manifest.json", tmp_path / "history")
-    result = HB.compute_baseline(spark, HB.load_manifest(spark, str(tmp_path / "manifest.json")))
-    HB.write_baseline(result.baseline, str(tmp_path / "out"), "csv")
-    csv_files = list((tmp_path / "out").glob("part-*.csv"))
-    assert len(csv_files) == 1
-    lines = csv_files[0].read_text(encoding="utf-8").splitlines()
-    assert lines[0] == ",".join(HB.BASELINE_COLUMNS)
-    assert "161,1,32,2.0,2,2025-03-17T00:00:00-04:00,2025-03-25T00:00:00-04:00" in lines
-
-
-def test_batch_reads_ingestion_contract(spark, tmp_path):
-    """Định dạng của nhánh demo/ingestion: manifest version 1, Parquet có pickup_at UTC,
-    pickup_zone_id int32, validation_error và confirmed_windows trong mục history."""
-    rows = [
-        ("h-1", 0, "2025-01-06T08:01:00.000", "161", "2025-01-06T13:01:00Z", 161, None),
-        ("h-2", 0, "2025-01-13T08:01:00.000", "161", "2025-01-13T13:01:00Z", 161, None),
-        ("h-3", 1, "2025-01-13T08:05:00.000", "161", "2025-01-13T13:05:00Z", 161, None),
-        ("h-4", 2, "2025-01-13T08:14:00.000", "161", "2025-01-13T13:14:00Z", 161, None),
-        # Ingestion đã đánh dấu lỗi: phải bị loại dù các cột chuẩn trông hợp lệ.
-        ("h-5", 3, "2025-01-13T08:06:00.000", "161", "2025-01-13T13:06:00Z", 161, "invalid_pickup_zone"),
-        # Ngoài cửa sổ đã xác nhận: không được tính.
-        ("h-6", 4, "2025-01-08T09:00:00.000", "161", "2025-01-08T14:00:00Z", 161, None),
-    ]
-    (
-        spark.createDataFrame(
-            rows,
-            "source_record_id string, source_row long, tpep_pickup_datetime string, pulocationid string, "
-            "p string, pickup_zone_id int, validation_error string",
-        )
-        .withColumn("pickup_at", F.to_timestamp("p"))
-        .drop("p")
-        .coalesce(1)
-        .write.parquet(str(tmp_path / "history"))
-    )
-    parquet_file = next((tmp_path / "history").glob("part-*.parquet"))
-    manifest = {
-        "version": 1,
-        "datasets": [
-            {
-                "dataset_role": "history",
-                "source_id": "irx2-vgm4",
-                "range_start": "2025-01-06T13:00:00+00:00",
-                "range_end": "2025-01-13T13:15:00+00:00",
-                "parquet_path": str(parquet_file),
-                "status": "ready",
-                "coverage_complete": True,
-                "parquet_sha256": "0" * 64,
-                "confirmed_windows": [
-                    {"window_start": "2025-01-06T08:00:00-05:00", "window_end": "2025-01-06T08:15:00-05:00"},
-                    {"window_start": "2025-01-13T08:00:00-05:00", "window_end": "2025-01-13T08:15:00-05:00"},
-                ],
-            }
-        ],
-    }
-    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-    result = HB.compute_baseline(spark, HB.load_manifest(spark, str(tmp_path / "manifest.json")))
-
-    assert _baseline_rows(result) == {(ZONE_A, 1, 32): (2.0, 2)}
-    q = result.quality
-    assert q["coverage_source"] == "manifest_confirmed_windows"
-    assert q["covered_windows"] == 2
-    assert q["rejected_source_validation_error"] == 1
-    assert q["rows_outside_coverage"] == 1
-
-    not_complete = dict(manifest["datasets"][0], coverage_complete=False)
-    with pytest.raises(ValueError, match="coverage_complete"):
-        HB.select_history_entries([HB.to_entry(not_complete)])
-
-
-def test_manifest_contract_errors(spark, tmp_path):
-    with pytest.raises(ValueError, match="thiếu múi giờ"):
-        HB.to_entry({"dataset_role": "history", "status": "ready", "range_start": "2025-03-17T00:00:00",
-                     "range_end": "2025-03-18T00:00:00-04:00"})
-    with pytest.raises(ValueError, match="không có mục history"):
-        HB.select_history_entries([HB.to_entry({"dataset_role": "replay", "status": "ready"})])
-    a = HB.to_entry({"dataset_role": "history", "status": "ready", "parquet_path": "a",
-                     "range_start": "2025-03-17T00:00:00-04:00", "range_end": "2025-03-19T00:00:00-04:00"})
-    b = HB.to_entry({"dataset_role": "history", "status": "ready", "parquet_path": "b",
-                     "range_start": "2025-03-18T00:00:00-04:00", "range_end": "2025-03-20T00:00:00-04:00"})
-    with pytest.raises(ValueError, match="chồng"):
-        HB.select_history_entries([a, b])
-    with pytest.raises(ValueError, match="nằm ngoài"):
-        HB.covered_window_starts([HB.parse_time_range("2025-03-16T08:00:00-04:00/2025-03-16T08:15:00-04:00")],
-                                 [a.time_range])
-    jsonl = "\n".join(json.dumps({"dataset_role": "history", "status": "ready"}) for _ in range(2))
-    assert len(HB.parse_manifest_text(jsonl)) == 2
-    assert len(HB.parse_manifest_text(json.dumps({"entries": [{"dataset_role": "x"}]}))) == 1
 
 
 # ---------------------------------------------------------------------------
