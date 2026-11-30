@@ -31,7 +31,7 @@ ALL = HB.ALL_DAYS
 SAME = HB.SAME_WEEKDAY
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def spark():
     session = build_spark(
         "test-baseline-v2",
@@ -762,6 +762,14 @@ def test_restaging_same_version_replaces(spark):
     assert total("v1") == 5 and total("v2") == 1
     with pytest.raises(KeyError):
         repository.staged_baselines(SCOPE, "v3")
+
+
+def test_release_unpersists_result(spark):
+    result = small_result(spark, 3)
+    HB.stage_baselines(result, InMemoryStagingRepository())
+    assert result.rows.storageLevel.useMemory  # stage không tự giải phóng
+    result.release()
+    assert not result.rows.storageLevel.useMemory
 
 
 @pytest.mark.parametrize("fmt", ["csv", "parquet"])

@@ -36,7 +36,7 @@ ZONE_A = 161
 REPLAY_ID = "fixture-demo-01"
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def spark():
     session = build_spark(
         "test-processing",

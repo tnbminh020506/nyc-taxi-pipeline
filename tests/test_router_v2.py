@@ -32,7 +32,7 @@ REPLAY = "demo-01"
 SCOPE = "scope-demo-01"
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def spark():
     session = build_spark(
         "test-router-v2",

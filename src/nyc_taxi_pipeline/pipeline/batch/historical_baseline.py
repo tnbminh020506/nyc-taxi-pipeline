@@ -18,6 +18,9 @@ Ba phần
    cửa sổ độ phủ và danh sách vùng rồi gọi hàm lõi.
 3. **Stage** :func:`stage_baselines`: chuyển kết quả thành ``list[dict]`` cho repository.
 
+Quy tắc đầu vào dùng chung với Batch 2 và 3 (lý do loại, scope, khử trùng, cửa sổ, vùng) nằm ở
+:mod:`nyc_taxi_pipeline.pipeline.batch.common`.
+
 Cửa sổ tham chiếu
 -----------------
 Cửa sổ ``w`` là mẫu của ngày áp dụng ``D`` khi: ``w`` đủ độ phủ; ``w.window_end <= cutoff``;
@@ -45,6 +48,16 @@ from pyspark.sql import functions as F
 from pyspark.sql import types as T
 
 from nyc_taxi_pipeline.pipeline import normalization as P
+from nyc_taxi_pipeline.pipeline.batch import common as C
+from nyc_taxi_pipeline.pipeline.batch.common import (  # noqa: F401  (nhắc lại cho nơi gọi)
+    REJECT_MISSING_ROW_ID,
+    REJECT_NOT_DEMAND_VALID,
+    ROW_ID,
+    STATUS_INSUFFICIENT_DATA,
+    STATUS_SUCCEEDED,
+    ZONES_FROM_ARGUMENT,
+    ZONES_FROM_DATA,
+)
 from nyc_taxi_pipeline.pipeline.batch.staging import BatchStagingRepository
 
 HISTORY_ROLE = "history"
@@ -61,18 +74,8 @@ SAME_WEEKDAY = "same_weekday"
 BASELINE_TYPES = (ALL_DAYS, SAME_WEEKDAY)
 ALL_DAYS_WEEKDAY_KEY = 0
 
-STATUS_SUCCEEDED = "succeeded"
-STATUS_INSUFFICIENT_DATA = "insufficient_data"
-
-ZONES_FROM_ARGUMENT = "argument"
 ZONES_FROM_LOOKUP = "zone_lookup_manifest"
-ZONES_FROM_DATA = "data"
-
-ROW_ID = "source_record_id"
 SOURCE_KEY = "source_key"  # (source_id, source_version): phạm vi mà source_record_id là duy nhất.
-
-REJECT_NOT_DEMAND_VALID = "not_demand_valid"
-REJECT_MISSING_ROW_ID = "missing_row_id"
 
 BASELINE_SCHEMA = T.StructType(
     [
@@ -94,7 +97,6 @@ BASELINE_SCHEMA = T.StructType(
 BASELINE_COLUMNS = tuple(BASELINE_SCHEMA.fieldNames())
 _TIMESTAMP_COLUMNS = ("history_start", "history_end", "cutoff")
 _ORDER_COLUMNS = ("applies_on", "baseline_type", "zone_id", "slot_15m")
-_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 # ---------------------------------------------------------------------------
@@ -116,12 +118,7 @@ class BaselineConfig:
     history_weeks: Optional[int] = None
 
     def __post_init__(self) -> None:
-        for name in ("scope_id", "batch_version"):
-            value = getattr(self, name)
-            if not isinstance(value, str) or not value.strip() or value != value.strip():
-                raise ValueError(f"{name} phải là chuỗi không rỗng, không có khoảng trắng đầu/cuối: {value!r}")
-        if not isinstance(self.cutoff, datetime) or self.cutoff.utcoffset() is None:
-            raise ValueError(f"cutoff phải là datetime có múi giờ, nhận {self.cutoff!r}")
+        C.validate_run(self.scope_id, self.batch_version, self.cutoff)
         days = tuple(self.applies_on or ())
         if any(not isinstance(d, date) or isinstance(d, datetime) for d in days):
             raise ValueError(f"applies_on phải là danh sách date, nhận {self.applies_on!r}")
@@ -134,7 +131,11 @@ class BaselineConfig:
 
 @dataclass
 class BaselineResult:
-    """``rows`` có các cột :data:`BASELINE_COLUMNS`; ``status`` là trạng thái B1."""
+    """``rows`` có các cột :data:`BASELINE_COLUMNS`; ``status`` là trạng thái B1.
+
+    ``rows`` trả về **đã được cache**. Nơi gọi (orchestrator) gọi :meth:`release` sau khi stage xong;
+    :func:`stage_baselines` không tự giải phóng.
+    """
 
     rows: DataFrame
     status: str
@@ -142,73 +143,14 @@ class BaselineResult:
     scope_id: str
     batch_version: str
 
+    def release(self) -> None:
+        """Bỏ cache của ``rows``. Dùng ``rows`` sau đó sẽ phải tính lại từ nguồn."""
+        self.rows.unpersist()
+
 
 # ---------------------------------------------------------------------------
 # 1. Hàm tính lõi
 # ---------------------------------------------------------------------------
-def _check_scope(requests: DataFrame, scope_id: str, reason: Column) -> None:
-    """Không trộn scope. Dòng không được đếm (``reason`` khác NULL) được phép thiếu ``scope_id``."""
-    if "scope_id" not in requests.columns:
-        return
-    scope = F.col("scope_id")
-    foreign = (scope.isNotNull() & (scope != scope_id)) | (scope.isNull() & reason.isNull())
-    found = [r[0] for r in requests.filter(foreign).select("scope_id").distinct().limit(5).collect()]
-    if found:
-        raise ValueError(f"Dữ liệu có scope_id {found} khác scope cấu hình {scope_id!r}. Batch không trộn scope.")
-
-
-def _reason_column(requests: DataFrame, row_id_cols: Sequence[str]) -> Column:
-    """Lý do một dòng không được đếm, NULL khi được đếm. Kiểm tra luôn các cột bắt buộc."""
-    columns = set(requests.columns)
-    if not ({P.DEMAND_VALID, P.REJECT_REASON} & columns):
-        raise ValueError(f"Bảng request cần cột {P.DEMAND_VALID!r} hoặc {P.REJECT_REASON!r}")
-    required = [P.REQUESTED_AT, P.PICKUP_ZONE_ID, *row_id_cols]
-    missing = [c for c in required if c not in columns]
-    if missing:
-        raise ValueError(f"Bảng request thiếu cột {missing}. Các cột hiện có: {requests.columns}")
-    if not isinstance(requests.schema[P.REQUESTED_AT].dataType, T.TimestampType):
-        raise ValueError(f"{P.REQUESTED_AT} phải có kiểu timestamp")
-
-    reasons = []
-    if P.REJECT_REASON in columns:
-        reasons.append(F.col(P.REJECT_REASON))
-    if P.DEMAND_VALID in columns:
-        reasons.append(F.when(~F.coalesce(F.col(P.DEMAND_VALID), F.lit(False)), F.lit(REJECT_NOT_DEMAND_VALID)))
-    reasons.append(F.when(F.col(P.REQUESTED_AT).isNull(), F.lit(P.REJECT_MISSING_REQUESTED_AT)))
-    reasons.append(F.when(F.col(P.PICKUP_ZONE_ID).isNull(), F.lit(P.REJECT_MISSING_ZONE_ID)))
-    for name in row_id_cols:
-        blank = F.col(name).isNull() | (F.trim(F.col(name).cast("string")) == "")
-        reasons.append(F.when(blank, F.lit(REJECT_MISSING_ROW_ID)))
-    return F.coalesce(*reasons)
-
-
-def _flag_requests(requests: DataFrame, row_id_cols: Sequence[str], reason: Column) -> DataFrame:
-    """Giữ các cột cần để đếm, thêm cột ``__reason``."""
-    return requests.select(
-        *[F.col(c) for c in row_id_cols],
-        F.col(P.REQUESTED_AT).alias(P.REQUESTED_AT),
-        F.col(P.PICKUP_ZONE_ID).cast("int").alias(P.PICKUP_ZONE_ID),
-        reason.alias("__reason"),
-    )
-
-
-def _window_table(covered_windows: DataFrame) -> DataFrame:
-    """Chuẩn hóa tập cửa sổ đủ độ phủ: một dòng mỗi ``window_start``, kèm ngày, thứ và slot."""
-    if P.WINDOW_START not in covered_windows.columns:
-        raise ValueError(f"Tập cửa sổ độ phủ cần cột {P.WINDOW_START!r}")
-    start = F.col(P.WINDOW_START)
-    windows = covered_windows.select(start).distinct()
-    step = P.WINDOW_SECONDS * 1_000_000
-    bad = windows.filter(start.isNull() | (F.unix_micros(start) % step != 0)).limit(1).count()
-    if bad:
-        raise ValueError("Cửa sổ độ phủ phải có window_start khác NULL, đúng mốc 15 phút")
-    end = F.timestamp_seconds(F.unix_timestamp(start) + P.WINDOW_SECONDS)
-    return P.add_calendar_columns(
-        windows.withColumn(P.WINDOW_END, end).withColumn(P.BUSINESS_DATE, F.to_date(start)),
-        P.WINDOW_START,
-    )
-
-
 def _applies_on(spark: SparkSession, config: BaselineConfig) -> Tuple[date, ...]:
     if config.applies_on:
         return config.applies_on
@@ -226,15 +168,6 @@ def _periods(spark: SparkSession, days: Sequence[date], config: BaselineConfig) 
         rows.append((day, SAME_WEEKDAY, day.isoweekday(), week_min))
     schema = "applies_on date, baseline_type string, weekday_key int, min_date date"
     return spark.createDataFrame(rows, schema).coalesce(1)  # Bảng nhỏ: tránh nhân partition khi cross join.
-
-
-def _zone_table(spark: SparkSession, zones: Sequence[int]) -> DataFrame:
-    ids = sorted(set(zones))
-    if not ids:
-        raise ValueError("Danh sách vùng rỗng")
-    if any(isinstance(z, bool) or not isinstance(z, int) or not 0 < z <= P.MAX_ZONE_ID for z in ids):
-        raise ValueError(f"Mã vùng phải là số nguyên dương: {ids[:10]}")
-    return spark.createDataFrame([(z,) for z in ids], "zone_id int").coalesce(1)
 
 
 def compute_baselines(
@@ -260,38 +193,17 @@ def compute_baselines(
     """
     spark = requests.sparkSession
     P.ensure_business_timezone(spark)
-    reason = _reason_column(requests, row_id_cols)
-    _check_scope(requests, config.scope_id, reason)
+    reason = C.request_reason_column(requests, row_id_cols)
+    C.check_scope(requests, config.scope_id, reason)
     days = _applies_on(spark, config)
 
     # Request: gắn lý do loại, khử trùng.
-    flagged = _flag_requests(requests, row_id_cols, reason).cache()
-    reason_counts = {r["__reason"]: int(r["count"]) for r in flagged.groupBy("__reason").count().collect()}
-    rows_valid = reason_counts.pop(None, 0)
-    rows_rejected = sum(reason_counts.values())
-
-    pick = F.struct(P.REQUESTED_AT, P.PICKUP_ZONE_ID)
-    unique = (
-        flagged.filter(F.col("__reason").isNull())
-        .groupBy(*row_id_cols)
-        .agg(F.min(pick).alias("pick"), F.max(pick).alias("last"))
-        .select(
-            F.col(f"pick.{P.REQUESTED_AT}").alias(P.REQUESTED_AT),
-            F.col(f"pick.{P.PICKUP_ZONE_ID}").alias("zone_id"),
-            (F.col("pick") != F.col("last")).alias("conflict"),
-        )
-        .withColumn(P.WINDOW_START, P.window_struct(F.col(P.REQUESTED_AT)).start)
-        .cache()
-    )
+    events = C.unique_events(requests, P.REQUESTED_AT, P.PICKUP_ZONE_ID, row_id_cols, reason)
+    unique = events.rows
 
     # Vùng và cửa sổ.
-    if zones is None:
-        zone_source = ZONES_FROM_DATA
-        zone_df = unique.select("zone_id").distinct().coalesce(1).cache()
-    else:
-        zone_df = _zone_table(spark, zones)
-    zone_count = zone_df.count()
-    windows = _window_table(covered_windows).cache()
+    zone_df, zone_count, zone_source = C.zone_grid(unique, zones, zone_source)
+    windows = C.window_table(covered_windows).cache()
     covered_count = windows.count()
 
     marked = unique.join(
@@ -300,15 +212,10 @@ def compute_baselines(
     covered = F.col("covered").isNotNull()
     listed = F.col("listed").isNotNull()
 
-    def total(cond):
-        return F.coalesce(F.sum(F.when(cond, 1).otherwise(0)), F.lit(0))
-
     stats = marked.agg(
-        F.count(F.lit(1)).alias("unique_rows"),
-        total(F.col("conflict")).alias("conflicts"),
-        total(~covered).alias("outside"),
-        total(covered & ~listed).alias("unlisted"),
-        total(covered & listed).alias("in_coverage"),
+        C.count_if(~covered).alias("outside"),
+        C.count_if(covered & ~listed).alias("unlisted"),
+        C.count_if(covered & listed).alias("in_coverage"),
     ).first()
 
     counts = marked.filter(covered & listed).groupBy("zone_id", P.WINDOW_START).count()
@@ -355,16 +262,11 @@ def compute_baselines(
     rows = joined.select(*[values[c].alias(c) if c in values else F.col(c) for c in BASELINE_COLUMNS]).cache()
 
     cells = rows.agg(
-        F.count(F.lit(1)).alias("total"), total(F.col("reference_windows") > 0).alias("sampled")
+        F.count(F.lit(1)).alias("total"), C.count_if(F.col("reference_windows") > 0).alias("sampled")
     ).first()
     status = STATUS_SUCCEEDED if cells["sampled"] else STATUS_INSUFFICIENT_DATA
     quality: Dict[str, Any] = {
-        "rows_read": rows_valid + rows_rejected,
-        "rows_valid": rows_valid,
-        "rows_rejected": rows_rejected,
-        "rejected_by_reason": dict(sorted(reason_counts.items())),
-        "duplicates_dropped": rows_valid - int(stats["unique_rows"]),
-        "duplicate_id_conflicts": int(stats["conflicts"]),
+        **events.quality,
         "rows_outside_coverage": int(stats["outside"]),
         "rows_zone_not_listed": int(stats["unlisted"]),
         "rows_in_coverage": int(stats["in_coverage"]),
@@ -377,7 +279,7 @@ def compute_baselines(
         "cells_null": int(cells["total"]) - int(cells["sampled"]),
     }
     # rows đã materialize ở trên nên các bảng trung gian không còn cần giữ.
-    for df in (flagged, unique, zone_df, windows):
+    for df in (unique, zone_df, windows):
         df.unpersist()
     return BaselineResult(rows, status, quality, config.scope_id, config.batch_version)
 
@@ -695,20 +597,8 @@ def compute_history_baselines(
 # 3. Stage và xuất file
 # ---------------------------------------------------------------------------
 def staging_rows(result: BaselineResult) -> List[Dict[str, Any]]:
-    """Dòng thuần Python: timestamp là ``datetime`` aware UTC, ``applies_on`` là ``date``.
-
-    Timestamp đi qua số micro giây epoch vì ``collect`` của PySpark trả giờ naive theo múi giờ của
-    máy chạy driver.
-    """
-    columns = [F.unix_micros(F.col(c)).alias(c) if c in _TIMESTAMP_COLUMNS else F.col(c) for c in BASELINE_COLUMNS]
-    out = []
-    for row in result.rows.orderBy(*_ORDER_COLUMNS).select(*columns).collect():
-        item = row.asDict()
-        for name in _TIMESTAMP_COLUMNS:
-            if item[name] is not None:
-                item[name] = _EPOCH + timedelta(microseconds=item[name])
-        out.append(item)
-    return out
+    """Dòng thuần Python của B1, theo quy ước kiểu của :func:`common.python_rows`."""
+    return C.python_rows(result.rows, BASELINE_COLUMNS, _TIMESTAMP_COLUMNS, _ORDER_COLUMNS)
 
 
 def stage_baselines(result: BaselineResult, repository: BatchStagingRepository) -> int:
