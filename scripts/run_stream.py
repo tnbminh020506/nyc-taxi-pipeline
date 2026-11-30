@@ -7,17 +7,19 @@
 # - alerts (Stream 1): cảnh báo baseline (Kafka taxi-alerts hoặc console), tổng request theo vùng/cửa sổ.
 # - lifecycle (Stream 2): bản ghi phút và số đếm vòng đời theo cửa sổ 15 phút.
 # - spikes (Stream 2): cảnh báo tăng đột ngột theo bucket 15 giây.
+# - matching (Stream 3): ghép chuyến, hạn chờ và vòng đời trip.
 # - Log chất lượng của từng truy vấn.
 #
 # Yêu cầu
-# - Gọi pipeline/stream/router.py, demand_alerts.py, traffic_view.py và demand_spikes.py. Kho thật chưa
-#   có nên ghi vào bộ nhớ.
+# - Gọi pipeline/stream/router.py, demand_alerts.py, traffic_view.py, demand_spikes.py và ride_matching.py.
+#   Kho thật chưa có nên ghi vào bộ nhớ.
 #
-# TODO: ghép chuyến (Stream 3). Chờ repository của warehouse/ để ghi stream_window_counts,
-# stream_minute_counts và bucket spike.
+# TODO: chờ repository của warehouse/ (Bảo) để ghi stream_window_counts, stream_minute_counts, bucket spike
+# và dữ liệu điều phối. Publisher pickup và simulator dropoff chạy ở tiến trình của ingestion (Chính), nên
+# chỉ dùng được outbox khi có kho thật.
 """Chạy các truy vấn stream. Mặc định chỉ Stream 1: đếm request, cảnh báo vượt baseline, ghi tổng sau
-khi cảnh báo được ack. ``--queries alerts,lifecycle,spikes`` chạy thêm truy vấn vòng đời và cảnh báo
-spike của Stream 2.
+khi cảnh báo được ack. ``--queries alerts,lifecycle,spikes,matching`` chạy thêm truy vấn vòng đời, cảnh báo
+spike của Stream 2 và ghép chuyến của Stream 3.
 
 Ví dụ (khởi động trước khi Chính phát replay)::
 
@@ -39,6 +41,10 @@ Ví dụ (khởi động trước khi Chính phát replay)::
   Muốn cảnh báo kịp thời thì đặt ``--trigger "15 seconds"`` hoặc nhỏ hơn.
 * ``lifecycle`` chốt một bucket khi watermark của phiên (sự kiện lớn nhất trừ ``--watermark``) đi qua
   nó, và ghi dòng 0 cho mọi vùng trong ``--zones``. ``--watermark none`` thì không chốt bucket nào.
+* ``matching`` (checkpoint ``<checkpoint-root>/_matching/<replay-id>``) cần ``--extension-seconds``. Hạn chờ
+  tính theo đồng hồ mô phỏng: ``--clock-start`` (giờ mô phỏng lúc ``--clock-wall-start``, mặc định lúc khởi
+  động) và ``--clock-speed``; không đặt thì dùng giờ thực, khi đó request của dữ liệu quá khứ hết hạn ngay.
+  Một luồng riêng gọi nhịp ghép mỗi ``--matching-tick-seconds`` giây, cả khi không có sự kiện.
 * ``<checkpoint>/writer_generation`` được tạo khi checkpoint còn mới và dùng để tính
   ``update_version``; xóa checkpoint thì lần chạy sau có thế hệ mới, version lớn hơn.
 * Trạng thái đã ghi nằm trong repository giả **trong bộ nhớ**: dừng tiến trình là mất, nên chạy lại
@@ -56,13 +62,16 @@ import os
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from nyc_taxi_pipeline.pipeline.batch import historical_baseline as HB  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import alert_publisher as AP  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import demand_alerts as DA  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import demand_spikes as DS  # noqa: E402
+from nyc_taxi_pipeline.pipeline.stream import ride_matching as RM  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import request_repository as RR  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import router as R  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import traffic_view as TV  # noqa: E402
@@ -73,7 +82,8 @@ REPLAY_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 ALERTS = "alerts"
 LIFECYCLE = "lifecycle"
 SPIKES = "spikes"
-QUERIES = (ALERTS, LIFECYCLE, SPIKES)
+MATCHING = "matching"
+QUERIES = (ALERTS, LIFECYCLE, SPIKES, MATCHING)
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -94,8 +104,15 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--alerts", choices=("kafka", "console"), default="console", help="Đích cảnh báo")
     p.add_argument("--alerts-topic", default=AP.DEFAULT_ALERTS_TOPIC)
     p.add_argument(
-        "--queries", default=ALERTS, help="Truy vấn cần chạy, cách nhau bằng dấu phẩy: alerts, lifecycle, spikes"
+        "--queries", default=ALERTS,
+        help="Truy vấn cần chạy, cách nhau bằng dấu phẩy: alerts, lifecycle, spikes, matching",
     )
+    p.add_argument("--initial-wait-seconds", type=float, default=180, help="matching: hạn chờ ban đầu (mặc định 180)")
+    p.add_argument("--extension-seconds", type=float, help="matching (bắt buộc): thời lượng mỗi lần gia hạn")
+    p.add_argument("--matching-tick-seconds", type=float, default=1.0, help="matching: nhịp ghép theo giờ thực")
+    p.add_argument("--clock-start", help="matching: giờ mô phỏng bắt đầu, ISO 8601 có offset. Bỏ trống = giờ thực")
+    p.add_argument("--clock-speed", type=float, default=1.0, help="matching: tốc độ đồng hồ mô phỏng")
+    p.add_argument("--clock-wall-start", help="matching: giờ thực ứng với --clock-start, dùng chung với ingestion")
     p.add_argument("--spike-k", type=float, help="spikes (bắt buộc): hệ số k > 1 so với 15 giây trước")
     p.add_argument("--spike-m", type=int, help="spikes (bắt buộc): ngưỡng M >= 0, số request phải lớn hơn M")
     p.add_argument(
@@ -151,6 +168,29 @@ def wait_queries(queries: dict, on_progress, timeout) -> dict:
     return results
 
 
+def matching_settings(args: argparse.Namespace):
+    """(MatchingConfig, hàm tạo đồng hồ). Sai tham số thì thoát trước khi mở Spark."""
+    if args.extension_seconds is None:
+        raise SystemExit("--queries có matching thì bắt buộc đặt --extension-seconds")
+    if args.matching_tick_seconds <= 0:
+        raise SystemExit("--matching-tick-seconds phải dương")
+    if args.clock_start is None and (args.clock_speed != 1.0 or args.clock_wall_start):
+        raise SystemExit("--clock-speed và --clock-wall-start cần --clock-start")
+    try:
+        config = RM.MatchingConfig(
+            extension_duration=timedelta(seconds=args.extension_seconds),
+            initial_wait=timedelta(seconds=args.initial_wait_seconds),
+        )
+        if args.clock_start is None:
+            return config, RM.SystemClock
+        start = HB.parse_timestamp(args.clock_start, "--clock-start")
+        wall = args.clock_wall_start and HB.parse_timestamp(args.clock_wall_start, "--clock-wall-start")
+        RM.ScaledClock(start, args.clock_speed, wall)  # kiểm tham số
+    except ValueError as error:
+        raise SystemExit(f"matching: {error}")
+    return config, lambda: RM.ScaledClock(start, args.clock_speed, wall)
+
+
 def print_rows(title: str, rows: list) -> None:
     print(f"--- {len(rows)} {title} (repository trong bộ nhớ)")
     for row in rows:
@@ -174,7 +214,10 @@ def main(argv=None) -> int:
         ALERTS: f"{checkpoint_root}/{args.replay_id}",
         LIFECYCLE: f"{checkpoint_root}/_lifecycle/{args.replay_id}",
         SPIKES: f"{checkpoint_root}/_spikes/{args.replay_id}",
+        MATCHING: f"{checkpoint_root}/_matching/{args.replay_id}",
     }
+    if MATCHING in queries:
+        matching_config, make_clock = matching_settings(args)
     spike_args = {"k": args.spike_k, "M": args.spike_m, "grace_seconds": args.spike_grace_seconds}
     if SPIKES in queries:
         if args.spike_k is None or args.spike_m is None:
@@ -226,8 +269,27 @@ def main(argv=None) -> int:
 
     suffix = args.replay_id.replace("-", "_").replace(".", "_")
     running = {}
+    matching_repository, matching_loop = None, None
     for name in queries:
         checkpoint = checkpoints[name]
+        if name == MATCHING:
+            # Kho điều phối riêng; không dùng writer_generation vì mọi thao tác theo trạng thái.
+            if args.clock_start is None:
+                log.warning("matching dùng giờ thực: request của dữ liệu quá khứ sẽ hết hạn ngay")
+            clock = make_clock()
+            matching_repository = RM.InMemoryMatchingRepository()
+            running[name] = RM.start_matching(
+                RM.build_matching_events(raw, args.replay_id, watermark=watermark),
+                RM.matching_sink(matching_repository, clock, matching_config),
+                checkpoint_location=checkpoint,
+                trigger_interval=args.trigger,
+                available_now=args.available_now,
+                query_name=f"matching_{suffix}",
+            )
+            matching_loop = RM.MatchingLoop(
+                matching_repository, clock, matching_config, args.matching_tick_seconds
+            ).start()
+            continue
         writer_generation = WV.load_writer_generation(spark, checkpoint)
         log.info("%s: writer_generation=%d (checkpoint %s)", name, writer_generation, checkpoint)
         if name == ALERTS:
@@ -280,6 +342,8 @@ def main(argv=None) -> int:
         for query in running.values():
             query.stop()
     finally:
+        if matching_loop is not None:
+            matching_loop.stop()
         per_query = {
             name: {**compact_quality(R.total_quality(summaries.get(name, []))), "checkpoint": checkpoints[name]}
             for name in queries
@@ -294,6 +358,11 @@ def main(argv=None) -> int:
         if args.report:
             Path(args.report).write_text(report + "\n", encoding="utf-8")
         print_rows("ô đã ghi", repository.written_windows())
+        if matching_repository is not None:
+            views = matching_repository.list_requests(args.replay_id)
+            states = {s: sum(v["state"] == s for v in views) for s in sorted({v["state"] for v in views})}
+            print(f"--- {len(views)} request điều phối theo trạng thái: {json.dumps(states)}")
+            print_rows("trip", matching_repository.list_trips(args.replay_id))
         if SPIKES in queries:
             buckets = repository.written_spike_buckets(args.replay_id)
             print(f"--- {len(buckets)} bucket 15 giây trong kho")

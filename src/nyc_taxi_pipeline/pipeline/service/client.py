@@ -1,2 +1,84 @@
-# TODO: Sơ đồ · API quản trị và nhận quyết định người dùng.
+# Sơ đồ · API quản trị và nhận quyết định người dùng — client.
 # Guide: docs/guide/pipeline/06-service-api.md
+#
+# TODO (task sau): hàm đọc dashboard thuộc Task 10.
+"""Client HTTP của API điều phối, cùng tên hàm và kết quả với :class:`~.api.DispatchService`.
+
+Lỗi nghiệp vụ ném :class:`~nyc_taxi_pipeline.pipeline.stream.ride_matching.DispatchError` với ``code`` của
+máy chủ. Lỗi kết nối để nguyên ``urllib.error.URLError``; sau lỗi đó gọi lại với **cùng**
+``idempotency_key`` là an toàn.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, Mapping, Optional
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import ProxyHandler, Request, build_opener
+
+from nyc_taxi_pipeline.pipeline.stream.ride_matching import DispatchError
+
+Row = Dict[str, Any]
+
+
+class DispatchClient:
+    def __init__(self, base_url: str, timeout: float = 10.0) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self._opener = build_opener(ProxyHandler({}))  # dịch vụ nội bộ: không đi qua proxy của môi trường
+
+    def _call(self, replay_id: str, kind: str, item: str, action: str = "", body: Optional[Row] = None) -> Row:
+        parts = ["replays", replay_id, kind, item] + ([action] if action else [])
+        url = "/".join([self.base_url] + [quote(p, safe="") for p in parts])
+        data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers = {} if body is None else {"Content-Type": "application/json"}
+        request = Request(url, data=data, headers=headers, method="GET" if body is None else "POST")
+        try:
+            with self._opener.open(request, timeout=self.timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except HTTPError as error:
+            try:
+                detail = json.loads(error.read().decode("utf-8"))["error"]
+                code, message = detail["code"], detail["message"]
+            except (ValueError, KeyError, TypeError):
+                code, message = "http_error", f"HTTP {error.code}"
+            raise DispatchError(code, message) from None
+
+    def get_request(self, replay_id: str, request_id: str) -> Row:
+        return self._call(replay_id, "requests", request_id)
+
+    def get_proposal(self, replay_id: str, proposal_id: str) -> Row:
+        return self._call(replay_id, "proposals", proposal_id)
+
+    def get_trip(self, replay_id: str, trip_id: str) -> Row:
+        return self._call(replay_id, "trips", trip_id)
+
+    def submit_consent(
+        self, replay_id: str, request_id: str, consent_reference: str, expected_version: int, idempotency_key: str,
+    ) -> Row:
+        return self._call(replay_id, "requests", request_id, "consent", {
+            "consent_reference": consent_reference, "expected_version": expected_version,
+            "idempotency_key": idempotency_key,
+        })
+
+    def decide_proposal(
+        self, replay_id: str, proposal_id: str, decision: str, expected_version: int, idempotency_key: str,
+        consent_references: Optional[Mapping[str, str]] = None,
+    ) -> Row:
+        body: Row = {"decision": decision, "expected_version": expected_version, "idempotency_key": idempotency_key}
+        if consent_references is not None:
+            body["consent_references"] = dict(consent_references)
+        return self._call(replay_id, "proposals", proposal_id, "decision", body)
+
+    def extend_request(self, replay_id: str, request_id: str, expected_version: int, idempotency_key: str) -> Row:
+        return self._call(replay_id, "requests", request_id, "extension", {
+            "expected_version": expected_version, "idempotency_key": idempotency_key,
+        })
+
+    def start_solo(
+        self, replay_id: str, request_id: str, consent_reference: str, expected_version: int, idempotency_key: str,
+    ) -> Row:
+        return self._call(replay_id, "requests", request_id, "solo", {
+            "consent_reference": consent_reference, "expected_version": expected_version,
+            "idempotency_key": idempotency_key,
+        })
