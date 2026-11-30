@@ -4,14 +4,17 @@
 # - Cấu hình Spark và Kafka, replay_id, checkpoint, nhịp trigger, baseline của Batch 1 và đích cảnh báo.
 #
 # Đầu ra
-# - Cảnh báo baseline (Kafka taxi-alerts hoặc console), tổng request theo vùng/cửa sổ và log chất lượng.
+# - alerts (Stream 1): cảnh báo baseline (Kafka taxi-alerts hoặc console), tổng request theo vùng/cửa sổ.
+# - lifecycle (Stream 2): bản ghi phút và số đếm vòng đời theo cửa sổ 15 phút.
+# - Log chất lượng của từng truy vấn.
 #
 # Yêu cầu
-# - Gọi pipeline/stream/router.py và demand_alerts.py. Kho thật chưa có nên ghi vào bộ nhớ.
+# - Gọi pipeline/stream/router.py, demand_alerts.py và traffic_view.py. Kho thật chưa có nên ghi vào bộ nhớ.
 #
-# TODO (thiết kế 18/11): router.py đã tách ba nhánh (RoutedStreams). Hiện chỉ chạy Stream 1 (đếm request,
-# cảnh báo baseline). Chờ repository của warehouse/ để ghi stream_window_counts.
-"""Chạy Stream 1: đếm request, cảnh báo vượt baseline, ghi tổng sau khi cảnh báo được ack.
+# TODO: cảnh báo spike (Stream 2, demand_spikes.py), ghép chuyến (Stream 3). Chờ repository của
+# warehouse/ để ghi stream_window_counts và stream_minute_counts.
+"""Chạy các truy vấn stream. Mặc định chỉ Stream 1: đếm request, cảnh báo vượt baseline, ghi tổng sau
+khi cảnh báo được ack. ``--queries alerts,lifecycle`` chạy thêm truy vấn vòng đời của Stream 2.
 
 Ví dụ (khởi động trước khi Chính phát replay)::
 
@@ -22,8 +25,11 @@ Ví dụ (khởi động trước khi Chính phát replay)::
         --alerts kafka --alerts-topic taxi-alerts \
         --checkpoint-root hdfs://namenode:9000/taxi/checkpoints/replay-counts
 
-* Checkpoint của phiên nằm tại ``<checkpoint-root>/<replay-id>``. Chạy lại cùng ``--replay-id``
-  thì đọc tiếp từ checkpoint. Muốn demo lại từ đầu thì dùng ``--replay-id`` mới.
+* Mỗi truy vấn có checkpoint riêng: ``alerts`` tại ``<checkpoint-root>/<replay-id>``, ``lifecycle``
+  tại ``<checkpoint-root>/_lifecycle/<replay-id>``. Chạy lại cùng ``--replay-id`` thì đọc tiếp từ
+  checkpoint. Muốn demo lại từ đầu thì dùng ``--replay-id`` mới.
+* ``lifecycle`` chốt một bucket khi watermark của phiên (sự kiện lớn nhất trừ ``--watermark``) đi qua
+  nó, và ghi dòng 0 cho mọi vùng trong ``--zones``. ``--watermark none`` thì không chốt bucket nào.
 * ``<checkpoint>/writer_generation`` được tạo khi checkpoint còn mới và dùng để tính
   ``update_version``; xóa checkpoint thì lần chạy sau có thế hệ mới, version lớn hơn.
 * Trạng thái đã ghi nằm trong repository giả **trong bộ nhớ**: dừng tiến trình là mất, nên chạy lại
@@ -40,6 +46,7 @@ import logging
 import os
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -48,14 +55,18 @@ from nyc_taxi_pipeline.pipeline.stream import alert_publisher as AP  # noqa: E40
 from nyc_taxi_pipeline.pipeline.stream import demand_alerts as DA  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import request_repository as RR  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import router as R  # noqa: E402
+from nyc_taxi_pipeline.pipeline.stream import traffic_view as TV  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import writer_version as WV  # noqa: E402
 from nyc_taxi_pipeline.pipeline.spark_session import build_spark, parse_conf  # noqa: E402
 
 REPLAY_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+ALERTS = "alerts"
+LIFECYCLE = "lifecycle"
+QUERIES = (ALERTS, LIFECYCLE)
 
 
 def parse_args(argv=None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Bước 2.3: Stream 1 cảnh báo baseline bằng Spark Structured Streaming")
+    p = argparse.ArgumentParser(description="Bước 2.3: các truy vấn Spark Structured Streaming")
     p.add_argument("--replay-id", required=True, help="Mã phiên replay đã chốt với Chính")
     p.add_argument("--source", choices=("kafka", "files"), default="kafka")
     p.add_argument("--kafka-bootstrap", default=os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"))
@@ -71,6 +82,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--baseline-scope-id", help="Scope của baseline. Bỏ trống = scope_id của sự kiện")
     p.add_argument("--alerts", choices=("kafka", "console"), default="console", help="Đích cảnh báo")
     p.add_argument("--alerts-topic", default=AP.DEFAULT_ALERTS_TOPIC)
+    p.add_argument("--queries", default=ALERTS, help="Truy vấn cần chạy, cách nhau bằng dấu phẩy: alerts, lifecycle")
+    p.add_argument("--zones", help="lifecycle: mã vùng nhận dòng 0 khi bucket chốt, cách nhau bằng dấu phẩy")
     p.add_argument("--timeout", type=float, help="Dừng sau N giây (mặc định chạy đến khi bị ngắt)")
     p.add_argument("--report", help="File cục bộ để ghi tổng số liệu chất lượng JSON khi dừng")
     p.add_argument("--master", help="Spark master, ví dụ local[*] hoặc spark://spark-master:7077")
@@ -89,6 +102,40 @@ def compact_quality(summary: dict) -> dict:
     return {k: v for k, v in summary.items() if not (k.startswith(("rejected_", "valid_")) and v == 0)}
 
 
+def selected_queries(text: str) -> list:
+    names = {name.strip() for name in text.split(",") if name.strip()}
+    if not names or names - set(QUERIES):
+        raise SystemExit(f"--queries chỉ nhận {', '.join(QUERIES)}, nhận {text!r}")
+    return [name for name in QUERIES if name in names]
+
+
+def wait_queries(queries: dict, on_progress, timeout) -> dict:
+    """Chờ mọi truy vấn. Một truy vấn lỗi (hoặc Ctrl+C) thì dừng các truy vấn còn lại rồi ném lỗi."""
+
+    def wait(name):
+        return R.wait_and_log(queries[name], on_progress=on_progress(name), timeout_seconds=timeout)
+
+    if len(queries) == 1:
+        return {name: wait(name) for name in queries}
+    results = {}
+    with ThreadPoolExecutor(max_workers=len(queries)) as pool:
+        futures = {pool.submit(wait, name): name for name in queries}
+        try:
+            for future in as_completed(futures):
+                results[futures[future]] = future.result()
+        except BaseException:
+            for query in queries.values():
+                query.stop()
+            raise
+    return results
+
+
+def print_rows(title: str, rows: list) -> None:
+    print(f"--- {len(rows)} {title} (repository trong bộ nhớ)")
+    for row in rows:
+        print(json.dumps(row, ensure_ascii=False, default=lambda value: value.isoformat()))
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -100,23 +147,39 @@ def main(argv=None) -> int:
     if args.source == "files" and not args.input_dir:
         raise SystemExit("--source files cần --input-dir")
     watermark = None if args.watermark.lower() == "none" else args.watermark
-    checkpoint = f"{args.checkpoint_root.rstrip('/')}/{args.replay_id}"
+    queries = selected_queries(args.queries)
+    checkpoint_root = args.checkpoint_root.rstrip("/")
+    checkpoints = {
+        ALERTS: f"{checkpoint_root}/{args.replay_id}",
+        LIFECYCLE: f"{checkpoint_root}/_lifecycle/{args.replay_id}",
+    }
+    delay, zones = None, ()
+    if LIFECYCLE in queries:
+        delay = TV.parse_delay(watermark) if watermark else None
+        zones = tuple(int(z) for z in (args.zones or "").split(",") if z.strip())
+        if delay is None:
+            log.warning("--watermark none: truy vấn lifecycle không chốt bucket nào")
+        if not zones:
+            log.warning("Không có --zones: bucket chốt không có dòng 0 cho vùng không có sự kiện")
 
     spark = build_spark(f"nyc-taxi-replay-counts-{args.replay_id}", master=args.master, conf=parse_conf(args.conf))
-    repository = RR.InMemoryStreamRepository()
-    if args.baseline_path:
-        rows = RR.load_baseline_rows(spark, args.baseline_path)
-        repository.load_baselines(rows)
-        log.info("Đã nạp %d dòng baseline, scope: %s", len(rows), repository.baseline_scopes())
-        if args.baseline_scope_id and args.baseline_scope_id not in repository.baseline_scopes():
-            log.warning("Không có baseline nào cho --baseline-scope-id=%s", args.baseline_scope_id)
-    else:
-        log.warning("Không có --baseline-path: chỉ đếm và ghi tổng, không phát cảnh báo")
-    publisher = (
-        AP.KafkaAlertPublisher(spark, args.kafka_bootstrap, args.alerts_topic)
-        if args.alerts == "kafka"
-        else AP.ConsoleAlertPublisher()
-    )
+    # Hai writer dùng chung một kho vì cùng ghi stream_window_counts.
+    repository = TV.InMemoryTrafficRepository() if LIFECYCLE in queries else RR.InMemoryStreamRepository()
+    publisher = None
+    if ALERTS in queries:
+        if args.baseline_path:
+            rows = RR.load_baseline_rows(spark, args.baseline_path)
+            repository.load_baselines(rows)
+            log.info("Đã nạp %d dòng baseline, scope: %s", len(rows), repository.baseline_scopes())
+            if args.baseline_scope_id and args.baseline_scope_id not in repository.baseline_scopes():
+                log.warning("Không có baseline nào cho --baseline-scope-id=%s", args.baseline_scope_id)
+        else:
+            log.warning("Không có --baseline-path: chỉ đếm và ghi tổng, không phát cảnh báo")
+        publisher = (
+            AP.KafkaAlertPublisher(spark, args.kafka_bootstrap, args.alerts_topic)
+            if args.alerts == "kafka"
+            else AP.ConsoleAlertPublisher()
+        )
 
     if args.source == "kafka":
         raw = R.read_kafka_events(
@@ -125,42 +188,69 @@ def main(argv=None) -> int:
     else:
         raw = R.read_jsonl_events(spark, args.input_dir)
 
-    counts = DA.build_replay_counts(raw, args.replay_id, watermark=watermark)
-    writer_generation = WV.load_writer_generation(spark, checkpoint)
-    log.info("writer_generation=%d (checkpoint %s)", writer_generation, checkpoint)
-    config = DA.AlertConfig(writer_generation=writer_generation, baseline_scope_id=args.baseline_scope_id)
-    query = DA.start_replay_counts(
-        counts,
-        DA.alert_sink(repository, publisher, config),
-        checkpoint_location=checkpoint,
-        trigger_interval=args.trigger,
-        available_now=args.available_now,
-        query_name=f"replay_counts_{args.replay_id}".replace("-", "_").replace(".", "_"),
-    )
-    log.info("Đã khởi động stream replay_id=%s, checkpoint=%s, alerts=%s", args.replay_id, checkpoint, args.alerts)
+    suffix = args.replay_id.replace("-", "_").replace(".", "_")
+    running = {}
+    for name in queries:
+        checkpoint = checkpoints[name]
+        writer_generation = WV.load_writer_generation(spark, checkpoint)
+        log.info("%s: writer_generation=%d (checkpoint %s)", name, writer_generation, checkpoint)
+        if name == ALERTS:
+            config = DA.AlertConfig(writer_generation=writer_generation, baseline_scope_id=args.baseline_scope_id)
+            running[name] = DA.start_replay_counts(
+                DA.build_replay_counts(raw, args.replay_id, watermark=watermark),
+                DA.alert_sink(repository, publisher, config),
+                checkpoint_location=checkpoint,
+                trigger_interval=args.trigger,
+                available_now=args.available_now,
+                query_name=f"replay_counts_{suffix}",
+            )
+        else:
+            config = TV.LifecycleConfig(writer_generation=writer_generation, watermark_delay=delay, zones=zones)
+            running[name] = TV.start_lifecycle_counts(
+                TV.build_lifecycle_events(raw, args.replay_id, watermark=watermark),
+                TV.lifecycle_sink(repository, config),
+                checkpoint_location=checkpoint,
+                trigger_interval=args.trigger,
+                available_now=args.available_now,
+                query_name=f"lifecycle_counts_{suffix}",
+            )
+    log.info("Đã khởi động stream replay_id=%s, truy vấn=%s, alerts=%s", args.replay_id, queries, args.alerts)
 
-    def on_progress(summary):
-        if summary.get("input_rows") or summary.get("duplicates_dropped") or summary.get("late_rows_dropped"):
-            log.info("chất lượng micro-batch: %s", json.dumps(compact_quality(summary), ensure_ascii=False))
+    def on_progress(name):
+        def report_progress(summary):
+            if summary.get("input_rows") or summary.get("duplicates_dropped") or summary.get("late_rows_dropped"):
+                log.info(
+                    "chất lượng micro-batch (%s): %s", name, json.dumps(compact_quality(summary), ensure_ascii=False)
+                )
 
-    summaries = []
+        return report_progress
+
+    summaries = {}
     try:
-        summaries = R.wait_and_log(query, on_progress=on_progress, timeout_seconds=args.timeout)
+        summaries = wait_queries(running, on_progress, args.timeout)
     except KeyboardInterrupt:
         log.info("Nhận Ctrl+C, đang dừng stream. Checkpoint được giữ để chạy tiếp.")
-        query.stop()
+        for query in running.values():
+            query.stop()
     finally:
-        totals = compact_quality(R.total_quality(summaries))
-        totals["replay_id"] = args.replay_id
-        totals["checkpoint"] = checkpoint
+        per_query = {
+            name: {**compact_quality(R.total_quality(summaries.get(name, []))), "checkpoint": checkpoints[name]}
+            for name in queries
+        }
+        if queries == [ALERTS]:  # giữ định dạng cũ
+            totals = per_query[ALERTS]
+            totals.update(replay_id=args.replay_id, checkpoint=totals.pop("checkpoint"))
+        else:
+            totals = {"replay_id": args.replay_id, "queries": per_query}
         report = json.dumps(totals, ensure_ascii=False, indent=2)
         print(report)
         if args.report:
             Path(args.report).write_text(report + "\n", encoding="utf-8")
-        written = repository.written_windows()
-        print(f"--- {len(written)} ô đã ghi (repository trong bộ nhớ)")
-        for row in written:
-            print(json.dumps(row, ensure_ascii=False, default=lambda value: value.isoformat()))
+        print_rows("ô đã ghi", repository.written_windows())
+        if LIFECYCLE in queries:
+            minutes = repository.read_minute_counts(args.replay_id)
+            print(f"--- {len(minutes)} dòng phút trong kho")
+            print_rows("dòng phút có số đếm khác 0", [r for r in minutes if any(r[c] for c in TV.MINUTE_COUNTS)])
         spark.stop()
     return 0
 
