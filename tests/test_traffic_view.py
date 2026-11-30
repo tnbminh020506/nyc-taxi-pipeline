@@ -461,7 +461,10 @@ def check_stream_result(repository):
     assert five(rows[(42, "08:20")]) == (0, 0, 1, 1, 0)
     # Vùng 999: dòng 0 cho các phút 08:01 … 08:44 và ba cửa sổ đã chốt.
     assert len([k for k in rows if k[0] == 999]) == 44
-    assert sorted(k[1] for k in out if k[0] == 999) == ["08:00", "08:15", "08:30"]
+    # Chỉ xét dòng writer vòng đời đã ghi (khi chạy cả alerts, writer request có mốc chốt riêng).
+    assert sorted(k[1] for k, r in out.items() if k[0] == 999 and "lifecycle_is_final" in r) == [
+        "08:00", "08:15", "08:30",
+    ]
 
 
 def test_stream_from_files(spark, tmp_path):
@@ -524,6 +527,10 @@ def test_script_runs_both_queries_on_one_repository(spark, script, tmp_path, mon
     check_stream_result(repository)
     out = windows(repository)  # Stream 1 ghi request_count vào cùng dòng
     assert (out[(161, "08:00")]["request_count"], *four(out[(161, "08:00")])) == (2, 1, 0, 0, 1)
+    # Writer request chốt theo window_end lớn nhất (10:00 − 1 giờ = 09:00), vòng đời theo sự kiện (08:45).
+    assert out[(161, "08:00")]["is_final"] and out[(999, "08:30")]["is_final"]
+    assert (out[(999, "08:45")]["request_is_final"], out[(999, "08:45")]["is_final"]) == (True, False)
+    assert not out[(230, "08:00")]["is_final"]  # vùng ngoài --zones, không có request: writer request không ghi
     assert (root / REPLAY / WV.GENERATION_FILE).exists()
     assert (root / "_lifecycle" / REPLAY / WV.GENERATION_FILE).exists()
     summary = json.loads(report.read_text(encoding="utf-8"))

@@ -11,13 +11,20 @@ Dữ liệu truyền qua repository
   múi giờ. Stream 1 truyền offset New York (``-05:00``/``-04:00``).
 * Snapshot baseline là các cột phẳng :data:`SNAPSHOT_COLUMNS` của cả hai loại; thiếu thì NULL.
 
-Writer request chỉ sở hữu :data:`REQUEST_WRITER_COLUMNS`. Cột vòng đời của Stream 2 và ``is_final``
-không do writer này ghi.
+Writer request chỉ sở hữu :data:`REQUEST_WRITER_COLUMNS` và, khi có bước chốt cửa sổ,
+``request_is_final``. Cột vòng đời của Stream 2 không do writer này ghi. ``is_final`` của dòng do **kho**
+tính: đúng khi cả ``request_is_final`` và ``lifecycle_is_final`` đều đúng.
+
+Bản công bố của batch
+---------------------
+Kho giả nhận bản công bố qua :meth:`InMemoryStreamRepository.load_published` (kho thật đọc thẳng bảng đã
+công bố). "Mới nhất" theo thứ tự công bố (``seq``), decisions.md G27.
 """
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+import threading
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
 
 from pyspark.sql import SparkSession
@@ -28,6 +35,7 @@ Row = Dict[str, Any]
 WindowKey = Tuple[int, datetime]  # (zone_id, window_start)
 
 SNAPSHOT_FIELDS = ("baseline_value", "reference_windows", "batch_version")
+TREND_PAIR_FIELDS = ("previous_window_start", "previous_count", "current_window_start", "current_count", "gradient")
 
 
 def snapshot_column(baseline_type: str, field: str) -> str:
@@ -36,8 +44,10 @@ def snapshot_column(baseline_type: str, field: str) -> str:
 
 
 SNAPSHOT_COLUMNS = tuple(snapshot_column(t, f) for t in HB.BASELINE_TYPES for f in SNAPSHOT_FIELDS)
-# coverage: writer request ghi NULL cho tới khi có bước chốt cửa sổ (cần cả hai writer).
+# coverage: NULL khi không chốt cửa sổ. Khi có chốt, kho đặt provisional, hoặc confirmed lúc cả hai writer
+# đã chốt (xem _set_row_final).
 REQUEST_WRITER_COLUMNS = ("window_end", "request_count", "coverage") + SNAPSHOT_COLUMNS
+REQUEST_FINAL = "request_is_final"  # chỉ có khi writer request chốt cửa sổ
 REQUEST_VERSION = "request_update_version"
 
 _NEW_YORK_OFFSETS = (timedelta(hours=-5), timedelta(hours=-4))
@@ -67,7 +77,29 @@ class StreamRequestRepository(Protocol):
         ...
 
     def read_latest_trend(self, scope_id: str, zone_id: int, as_of: datetime) -> Optional[Row]:
-        """Chuỗi gradient đã công bố mới nhất có ``series_end <= as_of``, hoặc ``None``."""
+        """Chuỗi gradient của vùng trong **bản công bố mới nhất** của scope có ``series_end <= as_of``.
+
+        Gồm ``K``, ``batch_version``, ``series_end`` và ``pairs`` (``previous_window_start``,
+        ``previous_count``, ``current_window_start``, ``current_count``, ``gradient``); vùng thiếu dữ liệu
+        thì thay ``pairs`` bằng ``status`` và ``reason``. Không có bản nào, hoặc bản đó không có vùng, thì
+        ``None``.
+        """
+        ...
+
+    def read_request_progress(self, replay_id: str) -> Row:
+        """Chỉ dùng khi chốt cửa sổ: ``earliest_window_start``, ``latest_window_end``, ``closed_through``
+        (``None`` nếu chưa có) và ``scope_ids`` của phiên."""
+        ...
+
+    def commit_request_progress(
+        self, replay_id: str, earliest_window_start: datetime, latest_window_end: datetime,
+        closed_through: Optional[datetime], scope_ids: Sequence[str],
+    ) -> None:
+        """Ghi sau cùng mỗi lô; các mốc không lùi."""
+        ...
+
+    def read_request_windows_between(self, scope_id: str, after: Optional[datetime], until: datetime) -> Dict[WindowKey, Row]:
+        """Các ô writer request đã ghi có ``window_end`` trong ``(after, until]``."""
         ...
 
     def upsert_stream_request_total(self, scope_id: str, rows: Sequence[Row], update_version: int) -> None:
@@ -89,8 +121,12 @@ class InMemoryStreamRepository:
     """Repository trong bộ nhớ để test và chạy thử. Mất dữ liệu khi tiến trình dừng."""
 
     def __init__(self) -> None:
+        self._lock = threading.RLock()  # bản công bố và API đọc từ luồng khác
         self._baselines: Dict[Tuple, Row] = {}
         self._windows: Dict[Tuple[str, int, datetime], Row] = {}
+        self._request_progress: Dict[str, Row] = {}
+        self._published: Dict[Tuple[str, str], Any] = {}  # (scope, version) → PublishedRun
+        self._alerts: Dict[Tuple[str, str], Row] = {}  # (replay_id, id của thông điệp) → cảnh báo đã ack
 
     # --- baseline ---
     def load_baselines(self, rows: Iterable[Row]) -> None:
@@ -103,6 +139,44 @@ class InMemoryStreamRepository:
             current = self._baselines.get(key)
             if current is None or _version_key(row["batch_version"]) >= _version_key(current["batch_version"]):
                 self._baselines[key] = {f: row[f] for f in SNAPSHOT_FIELDS}
+
+    def load_published(self, run: Any) -> None:
+        """Nạp một phiên bản đã công bố (``batch.published.PublishedRun``).
+
+        Ô baseline trùng khóa được thay nếu ``seq`` mới hơn (không so tên ``batch_version``). Snapshot đã
+        lưu trong các cửa sổ không đổi.
+        """
+        with self._lock:
+            for row in run.baselines:
+                key = (
+                    row["scope_id"], row["baseline_type"], row["zone_id"], row["slot_15m"],
+                    row["weekday_key"], row["applies_on"],
+                )
+                current = self._baselines.get(key)
+                if current is None or current.get("seq", -1) <= run.seq:
+                    self._baselines[key] = {**{f: row[f] for f in SNAPSHOT_FIELDS}, "seq": run.seq}
+            self._published[(run.scope_id, run.batch_version)] = run
+
+    def _runs(self, scope_id: Optional[str] = None) -> List[Any]:
+        """Bản công bố, mới nhất trước."""
+        with self._lock:
+            runs = [r for r in self._published.values() if scope_id is None or r.scope_id == scope_id]
+        return sorted(runs, key=lambda r: r.seq, reverse=True)
+
+    def published_batch_runs(self, scope_id: str) -> List[Row]:
+        """Dòng ``batch_runs`` đã công bố của scope, theo thứ tự công bố."""
+        return [dict(r.batch_run) for r in reversed(self._runs(scope_id))]
+
+    def published_scopes(self) -> List[str]:
+        return sorted({r.scope_id for r in self._runs()})
+
+    def latest_daily_pickups(self, scope_id: str, business_date: date) -> Optional[Tuple[Row, List[Row]]]:
+        """(``batch_runs``, dòng ``daily_pickup_averages``) của bản công bố mới nhất có ngày đó."""
+        for run in self._runs(scope_id):
+            rows = [dict(r) for r in run.daily if r["business_date"] == business_date]
+            if rows:
+                return dict(run.batch_run), sorted(rows, key=lambda r: r["zone_id"])
+        return None
 
     def read_baseline_pair(self, scope_id: str, keys: Sequence[WindowKey]) -> Dict[WindowKey, Row]:
         found: Dict[WindowKey, Row] = {}
@@ -126,9 +200,91 @@ class InMemoryStreamRepository:
     def baseline_scopes(self) -> List[str]:
         return sorted({key[0] for key in self._baselines})
 
-    # --- trend: Batch 2 chưa có ---
+    # --- cảnh báo đã phát ---
+    def record_alerts(self, alerts: Sequence[Row]) -> None:
+        """Giữ cảnh báo đã được ack, theo ``message_id`` (baseline) hoặc ``alert_id`` (spike). Phát lại cùng
+        ID thì giữ bản đầu."""
+        with self._lock:
+            for alert in alerts:
+                key = (alert["replay_id"], alert.get("message_id") or alert["alert_id"])
+                self._alerts.setdefault(key, dict(alert))
+
+    def read_alerts(self, replay_id: str, since: datetime) -> List[Row]:
+        """Cảnh báo của phiên có ``evaluated_at >= since``, theo thời điểm phát."""
+        with self._lock:
+            found = []
+            for (replay, key), alert in self._alerts.items():
+                at = datetime.fromisoformat(alert["evaluated_at"])
+                if replay == replay_id and at >= since:
+                    found.append((at, key, dict(alert)))
+        return [alert for _, _, alert in sorted(found, key=lambda item: item[:2])]
+
+    def replay_scopes(self, replay_id: str) -> List[str]:
+        """Scope mà các writer stream đã thấy trong phiên."""
+        with self._lock:
+            return list(self._request_progress.get(replay_id, {}).get("scope_ids", []))
+
+    # --- trend ---
     def read_latest_trend(self, scope_id: str, zone_id: int, as_of: datetime) -> Optional[Row]:
+        for run in self._runs(scope_id):
+            if not run.series or run.series[0]["series_end"] > as_of:
+                continue
+            status = next((s for s in run.series if s["zone_id"] == zone_id), None)
+            if status is None:
+                return None
+            trend = {"K": status["K"], "batch_version": run.batch_version, "series_end": status["series_end"]}
+            if status["status"] != "ok":
+                return {**trend, "status": status["status"], "reason": status["reason"]}
+            pairs = sorted((g for g in run.gradients if g["zone_id"] == zone_id), key=lambda g: g["pair_index"])
+            trend["pairs"] = [{name: g[name] for name in TREND_PAIR_FIELDS} for g in pairs]
+            return trend
         return None
+
+    # --- tiến độ chốt cửa sổ của writer request ---
+    def read_request_progress(self, replay_id: str) -> Row:
+        with self._lock:
+            state = self._request_progress.get(replay_id) or {
+                "earliest_window_start": None, "latest_window_end": None, "closed_through": None, "scope_ids": [],
+            }
+            return {**state, "scope_ids": list(state["scope_ids"])}
+
+    def commit_request_progress(
+        self, replay_id: str, earliest_window_start: datetime, latest_window_end: datetime,
+        closed_through: Optional[datetime], scope_ids: Sequence[str],
+    ) -> None:
+        with self._lock:
+            state = self.read_request_progress(replay_id)
+
+            def pick(choose, old, new):
+                return new if old is None else old if new is None else choose(old, new)
+
+            self._request_progress[replay_id] = {
+                "earliest_window_start": pick(min, state["earliest_window_start"], earliest_window_start),
+                "latest_window_end": pick(max, state["latest_window_end"], latest_window_end),
+                "closed_through": pick(max, state["closed_through"], closed_through),
+                "scope_ids": sorted(set(state["scope_ids"]) | set(scope_ids)),
+            }
+
+    def read_request_windows_between(
+        self, scope_id: str, after: Optional[datetime], until: datetime
+    ) -> Dict[WindowKey, Row]:
+        with self._lock:
+            return {
+                (zone, start): dict(row)
+                for (scope, zone, start), row in list(self._windows.items())
+                if scope == scope_id and row.get(REQUEST_VERSION) is not None
+                and (after is None or row["window_end"] > after) and row["window_end"] <= until
+            }
+
+    @staticmethod
+    def _set_row_final(row: Row) -> None:
+        """Dòng chỉ final khi cả hai writer đã chốt. Nếu writer request có chốt cửa sổ, ``coverage`` chung
+        là ``confirmed`` đúng khi dòng final, ngược lại ``provisional``."""
+        if REQUEST_FINAL not in row and "lifecycle_is_final" not in row:
+            return
+        row["is_final"] = bool(row.get(REQUEST_FINAL)) and bool(row.get("lifecycle_is_final"))
+        if REQUEST_FINAL in row:
+            row["coverage"] = "confirmed" if row["is_final"] else "provisional"
 
     # --- cửa sổ ---
     def read_request_windows(self, scope_id: str, keys: Sequence[WindowKey]) -> Dict[WindowKey, Row]:
@@ -142,16 +298,17 @@ class InMemoryStreamRepository:
     def upsert_stream_request_total(self, scope_id: str, rows: Sequence[Row], update_version: int) -> None:
         allowed = {"zone_id", "window_start", *REQUEST_WRITER_COLUMNS}
         for row in rows:
-            if set(row) != allowed:
+            if set(row) - {REQUEST_FINAL} != allowed:
                 raise ValueError(f"Writer request chỉ ghi đúng các cột {sorted(allowed)}, nhận {sorted(row)}")
-        for row in rows:
-            key = (scope_id, row["zone_id"], row["window_start"])
-            stored = self._windows.get(key, {})
-            if stored.get(REQUEST_VERSION) is not None and update_version < stored[REQUEST_VERSION]:
-                continue
-            self._windows[key] = {
-                **stored, **row, "scope_id": scope_id, REQUEST_VERSION: update_version,
-            }
+        with self._lock:
+            for row in rows:
+                key = (scope_id, row["zone_id"], row["window_start"])
+                stored = self._windows.get(key, {})
+                if stored.get(REQUEST_VERSION) is not None and update_version < stored[REQUEST_VERSION]:
+                    continue
+                merged = {**stored, **row, "scope_id": scope_id, REQUEST_VERSION: update_version}
+                self._set_row_final(merged)
+                self._windows[key] = merged
 
     def written_windows(self, scope_id: Optional[str] = None) -> List[Row]:
         """Bản sao các ô đã ghi, theo thứ tự scope, cửa sổ, vùng."""

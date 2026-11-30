@@ -4,10 +4,8 @@
 # Đã có: đếm request theo (replay_id, scope_id, vùng đón, cửa sổ 15 phút) theo requested_at từ
 # nhánh requests của router; giữ snapshot hai baseline; phát taxi-alerts, chờ ack rồi ghi tổng tuyệt
 # đối qua repository (request_repository.py, alert_publisher.py).
+# Chốt cửa sổ của writer request theo G28; gradient lấy từ bản công bố của Batch 2 (read_latest_trend).
 # TODO (task sau):
-# - Chốt cửa sổ (is_final, coverage) sau watermark, đủ độ phủ và khi cả hai writer hoàn tất. Chưa làm
-#   vì Stream 2 chưa có; hiện ghi coverage NULL.
-# - Gradient thật từ Batch 2 qua read_latest_trend.
 # - Thay repository giả bằng repository của warehouse/ (decisions.md B4, B5, B9).
 """Spark Structured Streaming: đếm request 15 phút và cảnh báo vượt baseline.
 
@@ -41,15 +39,26 @@ Giới hạn hiện tại
 * Kho giả mất dữ liệu khi dừng tiến trình, nên khi demo dùng ``replay_id`` mới.
 * ``evaluated_at`` là giờ thực, chưa dùng đồng hồ mô phỏng (decisions.md C10).
 * Kho giả coi baseline đã stage là đã công bố (B3, B4).
-* Chưa chốt cửa sổ (``is_final``, ``coverage``), chờ Stream 2.
+
+Chốt cửa sổ (G28), khi ``AlertConfig.watermark_delay`` khác ``None``
+--------------------------------------------------------------------
+* Mốc chốt của phiên = ``window_end`` lớn nhất đã nhận trừ ``watermark_delay``, lưu trong kho, ghi **sau
+  cùng** mỗi lô, không lùi.
+* Cửa sổ có ``window_end <= mốc`` được ghi ``request_is_final = true``; vùng trong ``zones`` chưa có dòng
+  được ghi dòng 0 kèm snapshot đọc theo lô. Dòng chỉ ``is_final`` và ``coverage = confirmed`` khi writer
+  vòng đời cũng đã chốt (kho tính).
+* Ô thuộc cửa sổ đã chốt **từ lô trước** bị bỏ (``late_windows_dropped``): số đã final không đổi và không
+  phát cảnh báo cho nó. Mốc tính theo ``window_end`` nên có thể sớm hơn tới 15 phút so với watermark của
+  Spark.
+* Thứ tự ack giữ nguyên: mọi lần ghi tổng, kể cả cờ final, đứng sau khi Kafka ack.
 """
 from __future__ import annotations
 
 import logging
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
@@ -60,6 +69,7 @@ from nyc_taxi_pipeline.pipeline.batch import historical_baseline as HB
 from nyc_taxi_pipeline.pipeline.stream import router as R
 from nyc_taxi_pipeline.pipeline.stream.alert_publisher import Alert, AlertPublisher
 from nyc_taxi_pipeline.pipeline.stream.request_repository import (
+    REQUEST_FINAL,
     SNAPSHOT_COLUMNS,
     StreamRequestRepository,
     empty_snapshot,
@@ -152,6 +162,13 @@ class AlertConfig:
     writer_generation: int
     baseline_scope_id: Optional[str] = None
     clock: Callable[[], datetime] = _utc_now  # Thời điểm xử lý, ghi vào evaluated_at.
+    watermark_delay: Optional[timedelta] = None  # None: không chốt cửa sổ
+    zones: Tuple[int, ...] = ()  # vùng nhận dòng 0 khi cửa sổ chốt
+
+    def __post_init__(self) -> None:
+        delay = self.watermark_delay
+        if delay is not None and (not isinstance(delay, timedelta) or delay < timedelta(0)):
+            raise ValueError(f"watermark_delay phải là timedelta không âm hoặc None, nhận {delay!r}")
 
 
 @dataclass
@@ -162,6 +179,9 @@ class BatchResult:
     new_windows_without_baseline: int = 0
     prewritten: int = 0  # Cửa sổ mới ghi trước khi phát cảnh báo.
     upserted: int = 0
+    late_windows_dropped: int = 0  # ô thuộc cửa sổ đã chốt từ lô trước
+    windows_finalized: int = 0  # dòng được ghi request_is_final = true
+    zero_windows: int = 0  # dòng 0 ghi thêm khi chốt
     alerts: List[Alert] = field(default_factory=list)
 
 
@@ -210,6 +230,107 @@ def _trend_payload(trend: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return {"status": "available", **trend}  # Kho tự báo status khác (thiếu dữ liệu) thì giữ nguyên.
 
 
+def new_york_time(instant: datetime) -> datetime:
+    """Cùng thời điểm, viết theo offset New York (quy tắc đổi giờ của Mỹ từ 2007).
+
+    Dùng cho mốc cửa sổ sinh trong Python (dòng 0, API): kho baseline chọn slot theo giờ địa phương, và
+    Python 3.8 của image không có thư viện múi giờ. Test đối chiếu kết quả với Spark.
+    """
+    utc = instant.astimezone(timezone.utc)
+
+    def sunday(month: int, nth: int, hour: int) -> datetime:
+        first = datetime(utc.year, month, 1, hour, tzinfo=timezone.utc)
+        return first + timedelta(days=(6 - first.weekday()) % 7 + 7 * (nth - 1))
+
+    summer = sunday(3, 2, 7) <= utc < sunday(11, 1, 6)  # 02:00 địa phương
+    return utc.astimezone(timezone(timedelta(hours=-4 if summer else -5)))
+
+
+_WINDOW = timedelta(seconds=P.WINDOW_SECONDS)
+
+
+def _window_floor(instant: datetime) -> datetime:
+    epoch = int(instant.timestamp() // P.WINDOW_SECONDS) * P.WINDOW_SECONDS
+    return datetime.fromtimestamp(epoch, tz=timezone.utc)
+
+
+@dataclass
+class _Session:
+    """Tiến độ chốt của một phiên trong lô đang xử lý."""
+
+    before: Optional[datetime]  # mốc đã chốt trước lô
+    mark: Optional[datetime]  # mốc sau lô
+    earliest: datetime
+    latest: datetime
+    scopes: List[str]
+
+
+def _sessions(rows: List[Dict[str, Any]], repository: StreamRequestRepository, config: AlertConfig) -> Dict[str, _Session]:
+    sessions = {}
+    for replay_id in sorted({r["replay_id"] for r in rows}):
+        mine = [r for r in rows if r["replay_id"] == replay_id]
+        state = repository.read_request_progress(replay_id)
+        starts = [datetime.fromisoformat(r[P.WINDOW_START]) for r in mine]
+        ends = [datetime.fromisoformat(r[P.WINDOW_END]) for r in mine]
+        earliest = min(starts + ([state["earliest_window_start"]] if state["earliest_window_start"] else []))
+        latest = max(ends + ([state["latest_window_end"]] if state["latest_window_end"] else []))
+        before = state["closed_through"]
+        candidate = latest.astimezone(timezone.utc) - config.watermark_delay
+        mark = candidate if before is None else max(before, candidate)
+        scopes = sorted(set(state["scope_ids"]) | {r["scope_id"] for r in mine})
+        sessions[replay_id] = _Session(before, mark, earliest, latest, scopes)
+    return sessions
+
+
+def _closing_writes(
+    session: _Session,
+    repository: StreamRequestRepository,
+    config: AlertConfig,
+    writes: Dict[str, List[Dict[str, Any]]],
+    result: BatchResult,
+) -> None:
+    """Thêm vào ``writes`` dòng final của cửa sổ vừa chốt (đã lưu, hoặc dòng 0 của ``zones``)."""
+    start = _window_floor(session.earliest)
+    if session.before is not None:
+        start = max(start, _window_floor(session.before))
+    newly = []
+    while start + _WINDOW <= session.mark:
+        if session.before is None or start + _WINDOW > session.before:
+            newly.append(start)
+        start += _WINDOW
+    for scope_id in session.scopes:
+        written = {(w[ZONE_ID], w[P.WINDOW_START]) for w in writes.get(scope_id, [])}
+        stored = repository.read_request_windows_between(scope_id, session.before, session.mark)
+        extra = []
+        for (zone_id, window_start), row in sorted(stored.items(), key=lambda item: (item[0][1], item[0][0])):
+            if (zone_id, window_start) in written:
+                continue
+            extra.append({
+                ZONE_ID: zone_id, P.WINDOW_START: window_start, P.WINDOW_END: row[P.WINDOW_END],
+                REQUEST_COUNT: row[REQUEST_COUNT], "coverage": "provisional", REQUEST_FINAL: True,
+                **{c: row.get(c) for c in SNAPSHOT_COLUMNS},
+            })
+        zero_keys = [
+            (zone_id, new_york_time(window_start))
+            for window_start in newly
+            for zone_id in config.zones
+            if (zone_id, window_start) not in written and (zone_id, window_start) not in stored
+        ]
+        pairs = (
+            repository.read_baseline_pair(config.baseline_scope_id or scope_id, zero_keys) if zero_keys else {}
+        )
+        for zone_id, window_start in zero_keys:
+            extra.append({
+                ZONE_ID: zone_id, P.WINDOW_START: window_start,
+                P.WINDOW_END: new_york_time(window_start + _WINDOW), REQUEST_COUNT: 0, "coverage": "provisional",
+                REQUEST_FINAL: True, **empty_snapshot(), **pairs.get((zone_id, window_start), {}),
+            })
+        if extra:
+            writes.setdefault(scope_id, []).extend(extra)
+            result.windows_finalized += len(extra)
+            result.zero_windows += len(zero_keys)
+
+
 def process_request_batch(
     rows: List[Dict[str, Any]],
     batch_id: int,
@@ -235,6 +356,16 @@ def process_request_batch(
     """
     version = update_version(config.writer_generation, batch_id)
     result = BatchResult(batch_id=batch_id, cells=len(rows))
+    sessions = {} if config.watermark_delay is None else _sessions(rows, repository, config)
+    if sessions:
+        open_rows = []
+        for row in rows:
+            before = sessions[row["replay_id"]].before
+            if before is not None and datetime.fromisoformat(row[P.WINDOW_END]) <= before:
+                result.late_windows_dropped += 1
+            else:
+                open_rows.append(row)
+        rows = open_rows
     scopes: Dict[str, Dict[Any, Dict[str, Any]]] = {}
     for row in rows:
         start = datetime.fromisoformat(row[P.WINDOW_START])
@@ -294,9 +425,19 @@ def process_request_batch(
                 "coverage": None,
                 **snapshot,
             }
+            if sessions:
+                final = end <= sessions[row["replay_id"]].mark
+                write.update({"coverage": "provisional", REQUEST_FINAL: final})  # kho đặt coverage cuối
+                result.windows_finalized += final
             writes.setdefault(scope_id, []).append(write)
             if key not in stored:
-                new_writes.setdefault(scope_id, []).append({**write, REQUEST_COUNT: previous})
+                prewrite = {**write, REQUEST_COUNT: previous}
+                if sessions:  # số ghi trước chưa phải số cuối
+                    prewrite[REQUEST_FINAL] = False
+                new_writes.setdefault(scope_id, []).append(prewrite)
+
+    for session in sessions.values():
+        _closing_writes(session, repository, config, writes, result)  # chỉ đọc; ghi sau khi ack
 
     if result.alerts:
         # Lưu snapshot của cửa sổ mới trước khi phát (xem docstring).
@@ -308,6 +449,8 @@ def process_request_batch(
     for scope_id, scope_rows in writes.items():
         repository.upsert_stream_request_total(scope_id, scope_rows, update_version=version)
         result.upserted += len(scope_rows)
+    for replay_id, session in sessions.items():  # mốc chốt ghi sau cùng
+        repository.commit_request_progress(replay_id, session.earliest, session.latest, session.mark, session.scopes)
     log.info(
         "micro-batch %s (update_version %s): %d ô cập nhật, %d cảnh báo, %d dòng ghi trước, %d dòng upsert "
         "(%d cửa sổ mới, %d không có baseline)",

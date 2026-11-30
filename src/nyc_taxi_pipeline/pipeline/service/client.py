@@ -1,8 +1,8 @@
 # Sơ đồ · API quản trị và nhận quyết định người dùng — client.
 # Guide: docs/guide/pipeline/06-service-api.md
 #
-# TODO (task sau): hàm đọc dashboard thuộc Task 10.
-"""Client HTTP của API điều phối, cùng tên hàm và kết quả với :class:`~.api.DispatchService`.
+"""Client HTTP, cùng tên hàm và kết quả với :class:`~.api.DispatchService` và :class:`~.api.ReadService`.
+Hàm đọc nhận mốc thời gian là ``datetime`` có múi giờ hoặc chuỗi ISO có offset.
 
 Lỗi nghiệp vụ ném :class:`~nyc_taxi_pipeline.pipeline.stream.ride_matching.DispatchError` với ``code`` của
 máy chủ. Lỗi kết nối để nguyên ``urllib.error.URLError``; sau lỗi đó gọi lại với **cùng**
@@ -11,9 +11,10 @@ máy chủ. Lỗi kết nối để nguyên ``urllib.error.URLError``; sau lỗi
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, Mapping, Optional
+from datetime import date
+from typing import Any, Dict, Mapping, Optional, Sequence, Union
 from urllib.error import HTTPError
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
 from nyc_taxi_pipeline.pipeline.stream.ride_matching import DispatchError
@@ -27,9 +28,18 @@ class DispatchClient:
         self.timeout = timeout
         self._opener = build_opener(ProxyHandler({}))  # dịch vụ nội bộ: không đi qua proxy của môi trường
 
+    def _url(self, parts: Sequence[str]) -> str:
+        return "/".join([self.base_url] + [quote(str(p), safe="") for p in parts])
+
     def _call(self, replay_id: str, kind: str, item: str, action: str = "", body: Optional[Row] = None) -> Row:
         parts = ["replays", replay_id, kind, item] + ([action] if action else [])
-        url = "/".join([self.base_url] + [quote(p, safe="") for p in parts])
+        return self._send(self._url(parts), body)
+
+    def _read(self, parts: Sequence[str], **query: Union[str, date]) -> Row:
+        values = {k: v.isoformat() if hasattr(v, "isoformat") else v for k, v in query.items()}
+        return self._send(f"{self._url(parts)}?{urlencode(values)}", None)
+
+    def _send(self, url: str, body: Optional[Row]) -> Row:
         data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
         headers = {} if body is None else {"Content-Type": "application/json"}
         request = Request(url, data=data, headers=headers, method="GET" if body is None else "POST")
@@ -44,6 +54,26 @@ class DispatchClient:
                 code, message = "http_error", f"HTTP {error.code}"
             raise DispatchError(code, message) from None
 
+    # -- Đọc cho dashboard ----------------------------------------------------
+    def get_baselines(self, replay_id: str, zone_id: int, window_start: Union[str, date]) -> Row:
+        return self._read(["replays", replay_id, "zones", zone_id, "baselines"], window_start=window_start)
+
+    def get_trend(self, replay_id: str, zone_id: int, as_of: Union[str, date]) -> Row:
+        return self._read(["replays", replay_id, "zones", zone_id, "trend"], as_of=as_of)
+
+    def get_traffic(self, replay_id: str, as_of: Union[str, date]) -> Row:
+        return self._read(["replays", replay_id, "traffic"], as_of=as_of)
+
+    def get_daily_pickups(self, replay_id: str, date_: Union[str, date]) -> Row:
+        return self._read(["replays", replay_id, "daily-pickups"], date=date_)
+
+    def get_alerts(self, replay_id: str, since: Union[str, date]) -> Row:
+        return self._read(["replays", replay_id, "alerts"], since=since)
+
+    def get_batch_runs(self, scope_id: str) -> Row:
+        return self._read(["batch-runs"], scope_id=scope_id)
+
+    # -- Điều phối --------------------------------------------------------------
     def get_request(self, replay_id: str, request_id: str) -> Row:
         return self._call(replay_id, "requests", request_id)
 

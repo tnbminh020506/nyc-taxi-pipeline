@@ -8,6 +8,7 @@
 # - lifecycle (Stream 2): bản ghi phút và số đếm vòng đời theo cửa sổ 15 phút.
 # - spikes (Stream 2): cảnh báo tăng đột ngột theo bucket 15 giây.
 # - matching (Stream 3): ghép chuyến, hạn chờ và vòng đời trip.
+# - admission: ledger quyết định nhận/loại từng offset Kafka cho batch.
 # - Log chất lượng của từng truy vấn.
 #
 # Yêu cầu
@@ -40,11 +41,21 @@ Ví dụ (khởi động trước khi Chính phát replay)::
   ``--spike-grace-seconds`` giây. Cảnh báo gửi cùng đích ``--alerts`` / ``--alerts-topic`` với ``alerts``.
   Muốn cảnh báo kịp thời thì đặt ``--trigger "15 seconds"`` hoặc nhỏ hơn.
 * ``lifecycle`` chốt một bucket khi watermark của phiên (sự kiện lớn nhất trừ ``--watermark``) đi qua
-  nó, và ghi dòng 0 cho mọi vùng trong ``--zones``. ``--watermark none`` thì không chốt bucket nào.
+  nó; ``alerts`` chốt cửa sổ 15 phút theo ``window_end`` lớn nhất trừ ``--watermark`` (G28). Cả hai ghi dòng
+  0 cho mọi vùng trong ``--zones``; dòng 15 phút ``is_final`` khi cả hai đã chốt. ``--watermark none`` thì
+  không chốt gì.
+* ``--batch-output DIR``: nạp baseline và gradient đã công bố mà ``run_batch.py cycle`` hoặc ``watch`` ghi
+  ra; trước mỗi micro-batch của ``alerts`` có phiên bản mới thì nạp thêm. Snapshot của cửa sổ đã mở không
+  đổi. ``--baseline-path`` vẫn dùng được.
 * ``matching`` (checkpoint ``<checkpoint-root>/_matching/<replay-id>``) cần ``--extension-seconds``. Hạn chờ
   tính theo đồng hồ mô phỏng: ``--clock-start`` (giờ mô phỏng lúc ``--clock-wall-start``, mặc định lúc khởi
   động) và ``--clock-speed``; không đặt thì dùng giờ thực, khi đó request của dữ liệu quá khứ hết hạn ngay.
   Một luồng riêng gọi nhịp ghép mỗi ``--matching-tick-seconds`` giây, cả khi không có sự kiện.
+* ``admission`` (checkpoint ``<checkpoint-root>/_admission/<replay-id>``) cần ``--source kafka``,
+  ``--admission-policy-version`` và ``--scope-id`` (scope của phiên). Ledger nằm trong bộ nhớ của tiến trình.
+* ``--api-port N`` mở API trên **cùng** kho giả với các truy vấn (``--api-host`` mặc định ``127.0.0.1``,
+  chưa có xác thực): phần đọc cho dashboard, và đồng ý, gia hạn, đi riêng khi có ``matching``. API đóng khi
+  tiến trình dừng, nên không dùng cùng ``--available-now`` nếu còn muốn gọi.
 * ``<checkpoint>/writer_generation`` được tạo khi checkpoint còn mới và dùng để tính
   ``update_version``; xóa checkpoint thì lần chạy sau có thế hệ mới, version lớn hơn.
 * Trạng thái đã ghi nằm trong repository giả **trong bộ nhớ**: dừng tiến trình là mất, nên chạy lại
@@ -68,6 +79,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from nyc_taxi_pipeline.pipeline.batch import historical_baseline as HB  # noqa: E402
+from nyc_taxi_pipeline.pipeline.batch import published as PB  # noqa: E402
+from nyc_taxi_pipeline.pipeline.service import api as API  # noqa: E402
+from nyc_taxi_pipeline.pipeline.stream import admission as AD  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import alert_publisher as AP  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import demand_alerts as DA  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import demand_spikes as DS  # noqa: E402
@@ -83,7 +97,8 @@ ALERTS = "alerts"
 LIFECYCLE = "lifecycle"
 SPIKES = "spikes"
 MATCHING = "matching"
-QUERIES = (ALERTS, LIFECYCLE, SPIKES, MATCHING)
+ADMISSION = "admission"
+QUERIES = (ALERTS, LIFECYCLE, SPIKES, MATCHING, ADMISSION)
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -101,12 +116,15 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--watermark", default=R.DEFAULT_WATERMARK, help="Độ trễ cho phép theo event time của từng loại. 'none' để tắt (dedupe không giới hạn state)")
     p.add_argument("--baseline-path", help="Thư mục CSV/Parquet do run_batch.py ghi. Bỏ trống = không có baseline")
     p.add_argument("--baseline-scope-id", help="Scope của baseline. Bỏ trống = scope_id của sự kiện")
+    p.add_argument("--batch-output", help="Thư mục run_batch.py cycle/watch ghi ra: nạp baseline và gradient đã công bố")
     p.add_argument("--alerts", choices=("kafka", "console"), default="console", help="Đích cảnh báo")
     p.add_argument("--alerts-topic", default=AP.DEFAULT_ALERTS_TOPIC)
     p.add_argument(
         "--queries", default=ALERTS,
-        help="Truy vấn cần chạy, cách nhau bằng dấu phẩy: alerts, lifecycle, spikes, matching",
+        help="Truy vấn cần chạy, cách nhau bằng dấu phẩy: alerts, lifecycle, spikes, matching, admission",
     )
+    p.add_argument("--admission-policy-version", help="admission (bắt buộc): phiên bản chính sách ghi vào ledger")
+    p.add_argument("--scope-id", help="scope_id của phiên replay: bắt buộc cho admission; API đọc dùng để tra dữ liệu")
     p.add_argument("--initial-wait-seconds", type=float, default=180, help="matching: hạn chờ ban đầu (mặc định 180)")
     p.add_argument("--extension-seconds", type=float, help="matching (bắt buộc): thời lượng mỗi lần gia hạn")
     p.add_argument("--matching-tick-seconds", type=float, default=1.0, help="matching: nhịp ghép theo giờ thực")
@@ -121,7 +139,9 @@ def parse_args(argv=None) -> argparse.Namespace:
         default=DS.DEFAULT_GRACE_SECONDS,
         help=f"spikes: chờ dữ liệu đi quá khoảng đang xét bao nhiêu giây, bội của 15 (mặc định {DS.DEFAULT_GRACE_SECONDS})",
     )
-    p.add_argument("--zones", help="lifecycle: mã vùng nhận dòng 0 khi bucket chốt, cách nhau bằng dấu phẩy")
+    p.add_argument("--zones", help="alerts, lifecycle: mã vùng nhận dòng 0 khi bucket chốt, cách nhau bằng dấu phẩy")
+    p.add_argument("--api-port", type=int, help="Mở API HTTP trên kho của tiến trình này (0 = hệ điều hành chọn cổng)")
+    p.add_argument("--api-host", default="127.0.0.1", help="Địa chỉ API nghe. API chưa có xác thực")
     p.add_argument("--timeout", type=float, help="Dừng sau N giây (mặc định chạy đến khi bị ngắt)")
     p.add_argument("--report", help="File cục bộ để ghi tổng số liệu chất lượng JSON khi dừng")
     p.add_argument("--master", help="Spark master, ví dụ local[*] hoặc spark://spark-master:7077")
@@ -191,6 +211,18 @@ def matching_settings(args: argparse.Namespace):
     return config, lambda: RM.ScaledClock(start, args.clock_speed, wall)
 
 
+def refreshing(loader, sink):
+    """Trước mỗi micro-batch nạp bản công bố mới (nếu có --batch-output)."""
+    if loader is None:
+        return sink
+
+    def refreshed(rows, batch_id):
+        loader.refresh()
+        sink(rows, batch_id)
+
+    return refreshed
+
+
 def print_rows(title: str, rows: list) -> None:
     print(f"--- {len(rows)} {title} (repository trong bộ nhớ)")
     for row in rows:
@@ -215,7 +247,14 @@ def main(argv=None) -> int:
         LIFECYCLE: f"{checkpoint_root}/_lifecycle/{args.replay_id}",
         SPIKES: f"{checkpoint_root}/_spikes/{args.replay_id}",
         MATCHING: f"{checkpoint_root}/_matching/{args.replay_id}",
+        ADMISSION: f"{checkpoint_root}/_admission/{args.replay_id}",
     }
+    if ADMISSION in queries:
+        if not args.admission_policy_version or not args.scope_id:
+            raise SystemExit("--queries có admission thì bắt buộc đặt --admission-policy-version và --scope-id")
+        if args.source != "kafka":
+            raise SystemExit("admission cần metadata Kafka (topic, partition, offset): chỉ chạy với --source kafka")
+        admission_delay = TV.parse_delay(watermark) if watermark else None
     if MATCHING in queries:
         matching_config, make_clock = matching_settings(args)
     spike_args = {"k": args.spike_k, "M": args.spike_m, "grace_seconds": args.spike_grace_seconds}
@@ -226,12 +265,11 @@ def main(argv=None) -> int:
             DS.SpikeConfig(writer_generation=0, **spike_args)
         except ValueError as error:
             raise SystemExit(f"--spike-k / --spike-m / --spike-grace-seconds: {error}")
-    delay, zones = None, ()
-    if LIFECYCLE in queries:
+    delay, zones = None, tuple(int(z) for z in (args.zones or "").split(",") if z.strip())
+    if LIFECYCLE in queries or ALERTS in queries:
         delay = TV.parse_delay(watermark) if watermark else None
-        zones = tuple(int(z) for z in (args.zones or "").split(",") if z.strip())
         if delay is None:
-            log.warning("--watermark none: truy vấn lifecycle không chốt bucket nào")
+            log.warning("--watermark none: không chốt bucket và cửa sổ nào")
         if not zones:
             log.warning("Không có --zones: bucket chốt không có dòng 0 cho vùng không có sự kiện")
 
@@ -244,12 +282,18 @@ def main(argv=None) -> int:
     else:
         repository = RR.InMemoryStreamRepository()
     publisher = None
+    loader = None
+    if args.batch_output:
+        loader = PB.BatchOutputLoader(spark, args.batch_output, repository)
+        loader.refresh()
     if ALERTS in queries or SPIKES in queries:
         publisher = (
             AP.KafkaAlertPublisher(spark, args.kafka_bootstrap, args.alerts_topic)
             if args.alerts == "kafka"
             else AP.ConsoleAlertPublisher()
         )
+        if args.api_port is not None:
+            publisher = AP.RecordingPublisher(publisher, repository)  # API đọc lại cảnh báo đã ack
     if ALERTS in queries:
         if args.baseline_path:
             rows = RR.load_baseline_rows(spark, args.baseline_path)
@@ -257,8 +301,8 @@ def main(argv=None) -> int:
             log.info("Đã nạp %d dòng baseline, scope: %s", len(rows), repository.baseline_scopes())
             if args.baseline_scope_id and args.baseline_scope_id not in repository.baseline_scopes():
                 log.warning("Không có baseline nào cho --baseline-scope-id=%s", args.baseline_scope_id)
-        else:
-            log.warning("Không có --baseline-path: chỉ đếm và ghi tổng, không phát cảnh báo baseline")
+        elif not args.batch_output:
+            log.warning("Không có --baseline-path hay --batch-output: chỉ đếm và ghi tổng, không phát cảnh báo baseline")
 
     if args.source == "kafka":
         raw = R.read_kafka_events(
@@ -269,15 +313,41 @@ def main(argv=None) -> int:
 
     suffix = args.replay_id.replace("-", "_").replace(".", "_")
     running = {}
-    matching_repository, matching_loop = None, None
+    matching_repository, matching_loop, clock = None, None, None
+    admission_repository = None
+    if MATCHING in queries:  # kho điều phối riêng, tạo trước để API dùng chung
+        if args.clock_start is None:
+            log.warning("matching dùng giờ thực: request của dữ liệu quá khứ sẽ hết hạn ngay")
+        clock = make_clock()
+        matching_repository = RM.InMemoryMatchingRepository()
+    server = None
+    if args.api_port is not None:
+        # Mở trước các truy vấn: cổng bận thì dừng ngay, chưa đụng checkpoint.
+        dispatch = matching_repository and API.DispatchService(matching_repository, clock, matching_config)
+        reads = API.ReadService(
+            repository, replay_id=args.replay_id, scope_id=args.scope_id,
+            baseline_scope_id=args.baseline_scope_id, zones=zones, refresh=loader and loader.refresh,
+        )
+        if args.api_host not in ("127.0.0.1", "localhost", "::1"):
+            log.warning("API nghe %s và chưa có xác thực: ai tới được địa chỉ này đều điều phối được", args.api_host)
+        server, _ = API.start_server(dispatch, args.api_host, args.api_port, reads=reads)
+        log.info("API: http://%s:%d", args.api_host, server.server_address[1])
     for name in queries:
         checkpoint = checkpoints[name]
+        if name == ADMISSION:
+            admission_repository = AD.InMemoryAdmissionRepository()
+            config = AD.AdmissionConfig(args.admission_policy_version, args.scope_id, admission_delay)
+            running[name] = AD.start_admission(
+                AD.build_admission_events(raw, args.replay_id),
+                AD.admission_sink(admission_repository, config),
+                checkpoint_location=checkpoint,
+                trigger_interval=args.trigger,
+                available_now=args.available_now,
+                query_name=f"admission_{suffix}",
+            )
+            continue
         if name == MATCHING:
-            # Kho điều phối riêng; không dùng writer_generation vì mọi thao tác theo trạng thái.
-            if args.clock_start is None:
-                log.warning("matching dùng giờ thực: request của dữ liệu quá khứ sẽ hết hạn ngay")
-            clock = make_clock()
-            matching_repository = RM.InMemoryMatchingRepository()
+            # Không dùng writer_generation vì mọi thao tác theo trạng thái.
             running[name] = RM.start_matching(
                 RM.build_matching_events(raw, args.replay_id, watermark=watermark),
                 RM.matching_sink(matching_repository, clock, matching_config),
@@ -293,10 +363,13 @@ def main(argv=None) -> int:
         writer_generation = WV.load_writer_generation(spark, checkpoint)
         log.info("%s: writer_generation=%d (checkpoint %s)", name, writer_generation, checkpoint)
         if name == ALERTS:
-            config = DA.AlertConfig(writer_generation=writer_generation, baseline_scope_id=args.baseline_scope_id)
+            config = DA.AlertConfig(
+                writer_generation=writer_generation, baseline_scope_id=args.baseline_scope_id,
+                watermark_delay=delay, zones=zones,
+            )
             running[name] = DA.start_replay_counts(
                 DA.build_replay_counts(raw, args.replay_id, watermark=watermark),
-                DA.alert_sink(repository, publisher, config),
+                refreshing(loader, DA.alert_sink(repository, publisher, config)),
                 checkpoint_location=checkpoint,
                 trigger_interval=args.trigger,
                 available_now=args.available_now,
@@ -342,6 +415,9 @@ def main(argv=None) -> int:
         for query in running.values():
             query.stop()
     finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
         if matching_loop is not None:
             matching_loop.stop()
         per_query = {
@@ -358,6 +434,15 @@ def main(argv=None) -> int:
         if args.report:
             Path(args.report).write_text(report + "\n", encoding="utf-8")
         print_rows("ô đã ghi", repository.written_windows())
+        if admission_repository is not None:
+            ledger = admission_repository.list_admissions(args.replay_id)
+            totals_by = {}
+            for entry in ledger:
+                label = f"{entry['decision']}/{entry['reason']}"
+                totals_by[label] = totals_by.get(label, 0) + 1
+            watermark_at, _ = admission_repository.read_admission_watermark(args.replay_id)
+            print(f"--- {len(ledger)} dòng admission: {json.dumps(totals_by, sort_keys=True)}; "
+                  f"watermark {watermark_at and watermark_at.isoformat()}")
         if matching_repository is not None:
             views = matching_repository.list_requests(args.replay_id)
             states = {s: sum(v["state"] == s for v in views) for s in sorted({v["state"] for v in views})}

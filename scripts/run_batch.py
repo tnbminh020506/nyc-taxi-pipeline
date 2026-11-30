@@ -3,13 +3,15 @@
 # Đầu vào
 # - baseline: manifest v2 có mục history, scope_id, batch_version, cutoff.
 # - cycle: một archive snapshot, mốc đầu phiên replay và (tùy chọn) manifest history.
+# - watch: thư mục archive snapshot, quét định kỳ; còn lại như cycle.
 #
 # Đầu ra
 # - baseline: hai baseline đã stage (chưa công bố) ghi ra file, kèm trạng thái B1 và báo cáo chất lượng.
 # - cycle: các bảng đã công bố của một lượt (ba batch và số đếm 15 phút) và RunReport.
+# - watch: mỗi phiên bản một thư mục, tệp dấu và con trỏ latest cho stream và API nạp.
 #
 # TODO: kho thật thuộc warehouse/ (Bảo). Hiện stage và công bố vào bộ nhớ của tiến trình, nên mỗi lần
-# chạy bắt đầu từ kho rỗng; file đầu ra chỉ để xem kết quả. Lịch chạy mỗi 15 phút chưa làm.
+# chạy bắt đầu từ kho rỗng; riêng watch dựa vào thư mục đầu ra để không chạy lại.
 """Chạy Spark Batch.
 
 ``baseline``: khởi tạo hai baseline (``all_days``, ``same_weekday``) từ manifest history::
@@ -37,6 +39,18 @@ Mỗi bảng đã công bố nằm ở ``--output/<tên bảng>/``: ``batch_runs
 ``historical_baseline``, ``demand_gradients``, ``series_status``, ``daily_pickup_averages``.
 ``RunReport`` dạng JSON được in ra, ghi thêm vào ``--report`` nếu có. Mã thoát 0 khi công bố được,
 kể cả có nhánh ``insufficient_data``; 1 khi lỗi.
+
+``watch``: quét thư mục snapshot mỗi ``--interval-seconds`` (mặc định 900), chạy một lượt cho mỗi snapshot
+chưa công bố theo thứ tự cutoff (quy tắc đầy đủ ở ``pipeline/batch/watch.py``)::
+
+    python scripts/run_batch.py watch \
+        --snapshot-dir hdfs://namenode:9000/taxi/archive/snapshots \
+        --range-start 2025-03-31T00:00:00-04:00 \
+        --output hdfs://namenode:9000/taxi/processed/published
+
+Kết quả nằm ở ``--output/<batch_version>/<tên bảng>/``; ``--output/latest`` trỏ phiên bản mới nhất. Mỗi
+vòng in một dòng JSON. Một snapshot lỗi không chặn snapshot khác và được thử lại ở vòng sau. ``--once`` chạy
+một vòng rồi thoát, mã 1 nếu có snapshot lỗi.
 """
 from __future__ import annotations
 
@@ -44,33 +58,20 @@ import argparse
 import json
 import logging
 import sys
+import time
 from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from pyspark.sql import types as T  # noqa: E402
-
-from nyc_taxi_pipeline.pipeline import normalization as P  # noqa: E402
 from nyc_taxi_pipeline.pipeline.batch import archive_input as AI  # noqa: E402
-from nyc_taxi_pipeline.pipeline.batch import daily_pickup_average as DP  # noqa: E402
 from nyc_taxi_pipeline.pipeline.batch import demand_gradients as DG  # noqa: E402
 from nyc_taxi_pipeline.pipeline.batch import historical_baseline as HB  # noqa: E402
 from nyc_taxi_pipeline.pipeline.batch import orchestrator as O  # noqa: E402
+from nyc_taxi_pipeline.pipeline.batch import published as PB  # noqa: E402
 from nyc_taxi_pipeline.pipeline.batch import staging as S  # noqa: E402
-from nyc_taxi_pipeline.pipeline.batch import window_summary as WS  # noqa: E402
+from nyc_taxi_pipeline.pipeline.batch import watch as W  # noqa: E402
 from nyc_taxi_pipeline.pipeline.spark_session import build_spark, parse_conf  # noqa: E402
-
-TABLE_RUNS = "batch_runs"
-_RUN_TIMESTAMPS = ("cutoff", "snapshot_cutoff")
-_RUN_JSON = ("archive_offset_ranges", "coverage")
-RUNS_SCHEMA = T.StructType(
-    [
-        T.StructField(name, T.TimestampType() if name in _RUN_TIMESTAMPS else T.StringType())
-        for name in S.BATCH_RUN_COLUMNS
-    ]
-)
-
 
 def parse_args(argv=None) -> argparse.Namespace:
     common = argparse.ArgumentParser(add_help=False)
@@ -118,13 +119,22 @@ def parse_args(argv=None) -> argparse.Namespace:
     )
     b.add_argument("--show", type=int, default=0, help="In N dòng kết quả đầu tiên")
 
-    c = commands.add_parser("cycle", parents=[common], help="Một lượt định kỳ: ba batch, số đếm và công bố")
+    rounds = argparse.ArgumentParser(add_help=False)  # tham số của một lượt, dùng cho cycle và watch
+    rounds.add_argument("--range-start", required=True, help="Mốc đầu phiên replay, ISO 8601 có offset, đúng mốc 15 phút")
+    rounds.add_argument("--history-manifest", help="Manifest v2 có mục history để cộng vào Batch 1 (G7)")
+    rounds.add_argument(
+        "--k", type=int, default=DG.DEFAULT_K, help=f"Số cửa sổ của chuỗi gradient (mặc định {DG.DEFAULT_K})"
+    )
+    rounds.add_argument("--no-previous-day", action="store_true", help="Batch 3 không tính thêm ngày hôm trước")
+
+    c = commands.add_parser("cycle", parents=[common, rounds], help="Một lượt định kỳ: ba batch, số đếm và công bố")
     c.add_argument("--snapshot", required=True, help="URI tệp archive snapshot của ingestion")
-    c.add_argument("--range-start", required=True, help="Mốc đầu phiên replay, ISO 8601 có offset, đúng mốc 15 phút")
-    c.add_argument("--history-manifest", help="Manifest v2 có mục history để cộng vào Batch 1 (G7)")
     c.add_argument("--batch-version", help="Bỏ trống = run-<input_snapshot_id>")
-    c.add_argument("--k", type=int, default=DG.DEFAULT_K, help=f"Số cửa sổ của chuỗi gradient (mặc định {DG.DEFAULT_K})")
-    c.add_argument("--no-previous-day", action="store_true", help="Batch 3 không tính thêm ngày hôm trước")
+
+    w = commands.add_parser("watch", parents=[common, rounds], help="Quét thư mục snapshot và chạy các lượt mới")
+    w.add_argument("--snapshot-dir", required=True, help="Thư mục chứa tệp snapshot *.json")
+    w.add_argument("--interval-seconds", type=float, default=900, help="Nhịp quét (mặc định 900)")
+    w.add_argument("--once", action="store_true", help="Chạy một vòng rồi thoát")
     return p.parse_args(argv)
 
 
@@ -179,45 +189,49 @@ def run_baseline(args: argparse.Namespace, log: logging.Logger) -> int:
     return 0
 
 
-def published_tables(repository: S.InMemoryStagingRepository, scope_id: str, batch_version: str):
-    """{tên bảng: (dòng, schema)} của một version đã công bố."""
-    run = repository.batch_run(scope_id, batch_version)
-    for name in _RUN_JSON:
-        run[name] = json.dumps(run[name], ensure_ascii=False, sort_keys=True)
-    gradients, series = repository.published_gradients(scope_id, batch_version)
-    return {
-        TABLE_RUNS: ([run], RUNS_SCHEMA),
-        S.TABLE_WINDOWS: (repository.published_window_counts(scope_id, batch_version), WS.WINDOW_COUNT_SCHEMA),
-        S.TABLE_BASELINE: (repository.published_baselines(scope_id, batch_version), HB.BASELINE_SCHEMA),
-        S.TABLE_GRADIENTS: (gradients, DG.GRADIENT_SCHEMA),
-        S.TABLE_SERIES: (series, DG.STATUS_SCHEMA),
-        S.TABLE_DAILY: (repository.published_daily_pickups(scope_id, batch_version), DP.DAILY_SCHEMA),
-    }
-
-
-def write_table(spark, rows, schema: T.StructType, output_uri: str, fmt: str) -> None:
-    """Ghi đè một bảng. CSV: một file có header, timestamp là chuỗi ISO có offset New York."""
-    frame = spark.createDataFrame([tuple(r[c] for c in schema.fieldNames()) for r in rows], schema).coalesce(1)
-    if fmt == "parquet":
-        frame.write.mode("overwrite").parquet(output_uri)
-        return
-    for column in schema.fields:
-        if isinstance(column.dataType, T.TimestampType):
-            frame = frame.withColumn(column.name, P.format_iso(frame[column.name]))
-    # Dấu nháy trong ô (cột JSON của batch_runs) được nhân đôi theo RFC 4180, như COPY của PostgreSQL đọc.
-    frame.write.mode("overwrite").option("header", True).option("escape", '"').csv(output_uri)
-
-
-def run_cycle(args: argparse.Namespace, log: logging.Logger) -> int:
-    config = O.BatchRunConfig(
+def _round_config(args: argparse.Namespace, batch_version=None) -> O.BatchRunConfig:
+    return O.BatchRunConfig(
         range_start=HB.parse_timestamp(args.range_start, "--range-start"),
-        batch_version=args.batch_version,
+        batch_version=batch_version,
         K=args.k,
         zones=_zones(args.zones),
         history_days=args.history_days,
         history_weeks=args.history_weeks,
         include_previous_day=not args.no_previous_day,
     )
+
+
+def run_watch(args: argparse.Namespace, log: logging.Logger) -> int:
+    config = _round_config(args)
+    if not args.interval_seconds > 0:
+        raise SystemExit("--interval-seconds phải dương")
+    repository = S.InMemoryStagingRepository()
+    spark = build_spark("nyc-taxi-batch-watch", master=args.master, conf=parse_conf(args.conf))
+    try:
+        history = HB.load_manifest(spark, args.history_manifest) if args.history_manifest else None
+        while True:
+            try:
+                result = W.watch_once(
+                    spark, args.snapshot_dir, args.output, config, repository, history=history, fmt=args.format
+                )
+                summary = vars(result)
+                failed = bool(result.failed)
+            except Exception as error:  # ví dụ thư mục snapshot chưa có
+                log.exception("Vòng quét lỗi")
+                summary, failed = {"error": f"{type(error).__name__}: {error}"[:2000]}, True
+            _emit(summary, args.report)
+            if args.once:
+                return 1 if failed else 0
+            time.sleep(args.interval_seconds)
+    except KeyboardInterrupt:
+        log.info("Nhận Ctrl+C, dừng quét")
+        return 0
+    finally:
+        spark.stop()
+
+
+def run_cycle(args: argparse.Namespace, log: logging.Logger) -> int:
+    config = _round_config(args, args.batch_version)
     repository = S.InMemoryStagingRepository()
     snapshot = None
 
@@ -226,9 +240,8 @@ def run_cycle(args: argparse.Namespace, log: logging.Logger) -> int:
         snapshot = AI.load_snapshot(spark, args.snapshot)
         history = HB.load_manifest(spark, args.history_manifest) if args.history_manifest else None
         report = O.run_batch_cycle(spark, snapshot, config, repository, history=history)
-        output = args.output.rstrip("/")
-        for name, (rows, schema) in published_tables(repository, report.scope_id, report.batch_version).items():
-            write_table(spark, rows, schema, f"{output}/{name}", args.format)
+        tables = PB.published_tables(repository, report.scope_id, report.batch_version)
+        PB.write_published(spark, tables, args.output, args.format)
     except Exception as error:
         log.exception("Lượt batch lỗi")
         batch_run = None
@@ -253,8 +266,8 @@ def main(argv=None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("py4j").setLevel(logging.WARNING)
     log = logging.getLogger("run_batch")
-    run = run_baseline if args.command == "baseline" else run_cycle
-    return run(args, log)
+    runners = {"baseline": run_baseline, "cycle": run_cycle, "watch": run_watch}
+    return runners[args.command](args, log)
 
 
 if __name__ == "__main__":

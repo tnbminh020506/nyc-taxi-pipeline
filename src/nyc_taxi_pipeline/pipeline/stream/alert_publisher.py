@@ -74,6 +74,17 @@ class ConsoleAlertPublisher:
             print(f"ALERT key={alert_key(alert)} {alert_value(alert)}", flush=True)
 
 
+class RecordingPublisher:
+    """Gửi qua ``inner``; **sau khi ack** mới giao cảnh báo cho ``store.record_alerts`` để API đọc lại."""
+
+    def __init__(self, inner: AlertPublisher, store: Any) -> None:
+        self.inner, self.store = inner, store
+
+    def publish(self, alerts: Sequence[Alert]) -> None:
+        self.inner.publish(alerts)  # lỗi thì ném ra, không ghi nhận gì
+        self.store.record_alerts([json.loads(alert_value(a)) for a in alerts])
+
+
 class InMemoryAlertPublisher:
     """Cho test. ``failures`` lần gọi đầu ném lỗi để giả lập Kafka hỏng."""
 

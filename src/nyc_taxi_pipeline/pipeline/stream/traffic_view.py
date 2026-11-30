@@ -194,6 +194,11 @@ class InMemoryTrafficRepository(InMemoryStreamRepository):
     def _trip(self, replay_id: str, trip_id: str) -> Row:
         return self._trips.setdefault((replay_id, trip_id), {"pickup": None, "dropoffs": {}, "completed": None})
 
+    def replay_scopes(self, replay_id: str) -> List[str]:
+        with self._lock:
+            seen = self._state.get(replay_id, {}).get("scope_ids", set())
+            return sorted(set(super().replay_scopes(replay_id)) | seen)
+
     def read_lifecycle_state(self, replay_id: str) -> Row:
         with self._lock:
             state = self._session(replay_id)
@@ -295,8 +300,7 @@ class InMemoryTrafficRepository(InMemoryStreamRepository):
                 # Cột khóa đã có thì giữ nguyên cách biểu diễn của writer ghi trước.
                 merged = {**row, **{c: stored[c] for c in ("window_start", "window_end") if c in stored}}
                 merged = {**stored, **merged, "scope_id": scope_id, LIFECYCLE_VERSION: update_version}
-                # Stream 1 chưa chốt cửa sổ (không ghi request_is_final) nên dòng chưa thể final.
-                merged["is_final"] = bool(merged.get("request_is_final")) and bool(merged["lifecycle_is_final"])
+                self._set_row_final(merged)  # final chỉ khi cả writer request cũng đã chốt
                 self._windows[key] = merged
 
     def read_minute_counts(self, replay_id: str) -> List[Row]:
