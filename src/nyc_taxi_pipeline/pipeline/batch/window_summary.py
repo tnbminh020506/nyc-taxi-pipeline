@@ -1,7 +1,7 @@
 # 2.2 · Tổng hợp cuối sau ba batch — phần số đếm 15 phút (batch_window_counts).
 # Guide: docs/guide/pipeline/09-batch-summary.md; docs/guide/contracts.md (batch_window_counts)
 #
-# TODO (task sau): orchestrator chạy ba batch rồi truyền kết quả này thẳng vào publish_batch_run.
+# pipeline/batch/orchestrator.py gọi sau ba batch và truyền kết quả vào publish_batch_run.
 """Spark Batch: năm số đếm theo vùng và cửa sổ 15 phút, tính từ sự kiện của archive snapshot.
 
 Lưới đầu ra

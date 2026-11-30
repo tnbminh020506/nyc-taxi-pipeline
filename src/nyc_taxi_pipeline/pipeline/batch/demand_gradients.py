@@ -1,9 +1,9 @@
 # 2.2 · Batch 2: gradient trong ngày.
 # Guide: docs/guide/pipeline/03-demand-gradients.md; docs/guide/contracts.md (demand_gradients)
 #
-# Đã có: hàm tính lõi và stage qua pipeline/batch/staging.py. Không công bố.
+# Đã có: hàm tính lõi và stage qua pipeline/batch/staging.py. pipeline/batch/orchestrator.py nối với
+# archive và công bố.
 # TODO (task sau):
-# - Đọc request và độ phủ từ archive; orchestrator nối vào lần chạy 15 phút.
 # - Chờ chốt G1–G3, G6 (docs/guide/pipeline/decisions.md); hiện làm theo cột Đề xuất.
 """Spark Batch: biến động nhu cầu giữa K cửa sổ 15 phút liên tiếp của ngày hiện tại.
 

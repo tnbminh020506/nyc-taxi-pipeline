@@ -1,9 +1,9 @@
 # 2.2 · Batch 3: trung bình lượt đón trong ngày.
 # Guide: docs/guide/pipeline/07-daily-pickups.md; docs/guide/contracts.md (daily_pickup_averages)
 #
-# Đã có: hàm tính lõi và stage qua pipeline/batch/staging.py. Không công bố.
+# Đã có: hàm tính lõi và stage qua pipeline/batch/staging.py. pipeline/batch/orchestrator.py nối với
+# archive và công bố.
 # TODO (task sau):
-# - Đọc pickup_completed và độ phủ từ snapshot archive; orchestrator nối vào lần chạy 15 phút.
 # - Chờ chốt B8 (cột độ phủ) và G5 (is_day_final); hiện làm theo cột Đề xuất.
 """Spark Batch: trung bình số trip đón trên các cửa sổ có hoạt động của ngày hiện tại.
 

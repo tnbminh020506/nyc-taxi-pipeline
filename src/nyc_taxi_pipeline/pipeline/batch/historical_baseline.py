@@ -2,10 +2,9 @@
 # Guide: docs/guide/pipeline/02-historical-baselines.md; docs/guide/contracts.md (historical_baseline)
 #
 # Đã có: tính all_days và same_weekday từ nguồn history (manifest v2 của ingestion) và stage qua
-# pipeline/batch/staging.py. Không công bố.
+# pipeline/batch/staging.py. Nguồn định kỳ (archive, cộng history theo G7) và công bố do
+# pipeline/batch/orchestrator.py điều phối.
 # TODO (task sau):
-# - Nguồn định kỳ từ archive sự kiện (dùng lại compute_baselines; xem decisions.md G7).
-# - Công bố nguyên bộ ở bước tổng hợp cuối sau cả ba batch (publish_batch_run của warehouse).
 # - TODO (DST, decisions.md C11): đã xử lý tạm theo T5, adapter history bỏ khỏi độ phủ các cửa sổ giờ
 #   mơ hồ mà ingestion loại. Bỏ phần này nếu coverage của Chính tự loại các khoảng đó.
 """Spark Batch: hai baseline nhu cầu theo vùng và khung 15 phút.
@@ -14,8 +13,8 @@ Ba phần
 -------
 1. **Hàm lõi** :func:`compute_baselines`: nhận bảng request đã chuẩn hóa, tập cửa sổ đủ độ phủ,
    danh sách vùng và :class:`BaselineConfig`. Không đọc manifest hay HDFS.
-2. **Adapter history** :func:`compute_history_baselines`: đọc manifest v2, chọn mục history, dựng
-   cửa sổ độ phủ và danh sách vùng rồi gọi hàm lõi.
+2. **Adapter history**: :func:`read_history` đọc manifest v2, chọn mục history, dựng bảng request,
+   cửa sổ độ phủ và danh sách vùng; :func:`compute_history_baselines` gọi nó rồi gọi hàm lõi.
 3. **Stage** :func:`stage_baselines`: chuyển kết quả thành ``list[dict]`` cho repository.
 
 Quy tắc đầu vào dùng chung với Batch 2 và 3 (lý do loại, scope, khử trùng, cửa sổ, vùng) nằm ở
@@ -494,14 +493,40 @@ def select_zones(manifest: Manifest, zones: Optional[Sequence[int]] = None) -> T
     return None, ZONES_FROM_DATA
 
 
-def compute_history_baselines(
+@dataclass
+class HistoryInput:
+    """Nguồn history đã đọc từ manifest, dùng được cho :func:`compute_baselines`.
+
+    * ``requests``: ``scope_id``, ``source_key``, ``source_record_id``, ``requested_at``,
+      ``pickup_zone_id``, ``reject_reason``; chỉ các dòng trong khoảng của mục chứa nó. Định danh của
+      một dòng là ``(source_key, source_record_id)``.
+    * ``covered_windows``: cột ``window_start``, đã bỏ cửa sổ giờ mơ hồ (T5); ``window_starts`` là cùng
+      tập đó dưới dạng epoch giây.
+    * ``zones``: ``None`` thì lấy vùng có trong dữ liệu.
+
+    Bảng nguồn được cache; gọi :meth:`release` khi đã tính xong.
+    """
+
+    requests: DataFrame
+    covered_windows: DataFrame
+    window_starts: Tuple[int, ...]
+    zones: Optional[List[int]]
+    zone_source: str
+    quality: Dict[str, Any]
+    source_rows: DataFrame
+
+    def release(self) -> None:
+        self.source_rows.unpersist()
+
+
+def read_history(
     spark: SparkSession,
     manifest: Manifest,
-    config: BaselineConfig,
+    scope_id: str,
     coverage: Optional[Sequence[TimeRange]] = None,
     zones: Optional[Sequence[int]] = None,
-) -> BaselineResult:
-    """Đọc nguồn history theo manifest v2 rồi gọi :func:`compute_baselines`.
+) -> HistoryInput:
+    """Đọc nguồn history theo manifest v2. Mọi dòng được gắn ``scope_id`` của lượt chạy.
 
     Mỗi dòng Parquet qua ``prepare_history_requests``; dòng có thời gian ngoài
     ``[range_start, range_end)`` của mục chứa nó bị bỏ trước khi đếm (``rows_out_of_range``).
@@ -541,7 +566,7 @@ def compute_history_baselines(
         in_range = (at >= F.lit(e.time_range.start)) & (at < F.lit(e.time_range.end))
         frames.append(
             P.prepare_history_requests(source).select(
-                F.lit(config.scope_id).alias("scope_id"),
+                F.lit(scope_id).alias("scope_id"),
                 F.lit(json.dumps([e.source_id, e.source_version])).alias(SOURCE_KEY),
                 F.col(ROW_ID),
                 at,
@@ -559,37 +584,60 @@ def compute_history_baselines(
     windows = spark.createDataFrame([(s,) for s in starts], "epoch long").select(
         F.timestamp_seconds("epoch").alias(P.WINDOW_START)
     )
-    result = compute_baselines(
-        source_rows.filter("keep").drop("keep"),
-        windows,
-        config,
+    quality: Dict[str, Any] = {
+        "rows_read": sum(kept_counts.values()),
+        "rows_out_of_range": kept_counts.get(False, 0),
+        "coverage": [r.label() for r in coverage],
+        "coverage_source": coverage_source,
+        "windows_excluded_dst": len(excluded),
+        "dst_excluded_ranges": [r.label() for r in _merged_ranges(excluded)],
+        "manifest_publication_id": manifest.publication_id,
+        "history_entries": [
+            {
+                "source_id": e.source_id,
+                "source_version": e.source_version,
+                "parquet_path": e.parquet_path,
+                "range": e.time_range.label(),
+                "invalid_pickup_rows": e.coverage.get("invalid_pickup_rows"),
+                "dst_policy": e.coverage.get("dst_policy"),
+            }
+            for e in history
+        ],
+    }
+    return HistoryInput(
+        requests=source_rows.filter("keep").drop("keep"),
+        covered_windows=windows,
+        window_starts=tuple(starts),
         zones=zone_ids,
         zone_source=zone_source,
+        quality=quality,
+        source_rows=source_rows,
+    )
+
+
+def compute_history_baselines(
+    spark: SparkSession,
+    manifest: Manifest,
+    config: BaselineConfig,
+    coverage: Optional[Sequence[TimeRange]] = None,
+    zones: Optional[Sequence[int]] = None,
+) -> BaselineResult:
+    """Đọc nguồn history bằng :func:`read_history` rồi gọi :func:`compute_baselines`.
+
+    ``quality`` gồm số liệu của hàm lõi, ghi đè và bổ sung bằng ``quality`` của :func:`read_history`
+    (``rows_read`` là số dòng đọc từ Parquet).
+    """
+    history = read_history(spark, manifest, config.scope_id, coverage=coverage, zones=zones)
+    result = compute_baselines(
+        history.requests,
+        history.covered_windows,
+        config,
+        zones=history.zones,
+        zone_source=history.zone_source,
         row_id_cols=(SOURCE_KEY, ROW_ID),
     )
-    source_rows.unpersist()
-    result.quality.update(
-        {
-            "rows_read": sum(kept_counts.values()),
-            "rows_out_of_range": kept_counts.get(False, 0),
-            "coverage": [r.label() for r in coverage],
-            "coverage_source": coverage_source,
-            "windows_excluded_dst": len(excluded),
-            "dst_excluded_ranges": [r.label() for r in _merged_ranges(excluded)],
-            "manifest_publication_id": manifest.publication_id,
-            "history_entries": [
-                {
-                    "source_id": e.source_id,
-                    "source_version": e.source_version,
-                    "parquet_path": e.parquet_path,
-                    "range": e.time_range.label(),
-                    "invalid_pickup_rows": e.coverage.get("invalid_pickup_rows"),
-                    "dst_policy": e.coverage.get("dst_policy"),
-                }
-                for e in history
-            ],
-        }
-    )
+    history.release()
+    result.quality.update(history.quality)
     return result
 
 
