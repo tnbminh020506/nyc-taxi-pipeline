@@ -6,15 +6,18 @@
 # Đầu ra
 # - alerts (Stream 1): cảnh báo baseline (Kafka taxi-alerts hoặc console), tổng request theo vùng/cửa sổ.
 # - lifecycle (Stream 2): bản ghi phút và số đếm vòng đời theo cửa sổ 15 phút.
+# - spikes (Stream 2): cảnh báo tăng đột ngột theo bucket 15 giây.
 # - Log chất lượng của từng truy vấn.
 #
 # Yêu cầu
-# - Gọi pipeline/stream/router.py, demand_alerts.py và traffic_view.py. Kho thật chưa có nên ghi vào bộ nhớ.
+# - Gọi pipeline/stream/router.py, demand_alerts.py, traffic_view.py và demand_spikes.py. Kho thật chưa
+#   có nên ghi vào bộ nhớ.
 #
-# TODO: cảnh báo spike (Stream 2, demand_spikes.py), ghép chuyến (Stream 3). Chờ repository của
-# warehouse/ để ghi stream_window_counts và stream_minute_counts.
+# TODO: ghép chuyến (Stream 3). Chờ repository của warehouse/ để ghi stream_window_counts,
+# stream_minute_counts và bucket spike.
 """Chạy các truy vấn stream. Mặc định chỉ Stream 1: đếm request, cảnh báo vượt baseline, ghi tổng sau
-khi cảnh báo được ack. ``--queries alerts,lifecycle`` chạy thêm truy vấn vòng đời của Stream 2.
+khi cảnh báo được ack. ``--queries alerts,lifecycle,spikes`` chạy thêm truy vấn vòng đời và cảnh báo
+spike của Stream 2.
 
 Ví dụ (khởi động trước khi Chính phát replay)::
 
@@ -26,8 +29,14 @@ Ví dụ (khởi động trước khi Chính phát replay)::
         --checkpoint-root hdfs://namenode:9000/taxi/checkpoints/replay-counts
 
 * Mỗi truy vấn có checkpoint riêng: ``alerts`` tại ``<checkpoint-root>/<replay-id>``, ``lifecycle``
-  tại ``<checkpoint-root>/_lifecycle/<replay-id>``. Chạy lại cùng ``--replay-id`` thì đọc tiếp từ
-  checkpoint. Muốn demo lại từ đầu thì dùng ``--replay-id`` mới.
+  tại ``<checkpoint-root>/_lifecycle/<replay-id>``, ``spikes`` tại ``<checkpoint-root>/_spikes/<replay-id>``.
+  Chạy lại cùng ``--replay-id`` thì đọc tiếp từ checkpoint. Muốn demo lại từ đầu thì dùng
+  ``--replay-id`` mới.
+* ``spikes`` cảnh báo khi số request của một vùng trong 15 giây lớn hơn ``--spike-k`` lần 15 giây trước
+  và lớn hơn ``--spike-m``. Hai tham số này **bắt buộc** khi chọn ``spikes``, ví dụ
+  ``--queries alerts,spikes --spike-k 2 --spike-m 5``. Một khoảng chỉ được xét khi dữ liệu đã đi quá nó
+  ``--spike-grace-seconds`` giây. Cảnh báo gửi cùng đích ``--alerts`` / ``--alerts-topic`` với ``alerts``.
+  Muốn cảnh báo kịp thời thì đặt ``--trigger "15 seconds"`` hoặc nhỏ hơn.
 * ``lifecycle`` chốt một bucket khi watermark của phiên (sự kiện lớn nhất trừ ``--watermark``) đi qua
   nó, và ghi dòng 0 cho mọi vùng trong ``--zones``. ``--watermark none`` thì không chốt bucket nào.
 * ``<checkpoint>/writer_generation`` được tạo khi checkpoint còn mới và dùng để tính
@@ -53,6 +62,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from nyc_taxi_pipeline.pipeline.stream import alert_publisher as AP  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import demand_alerts as DA  # noqa: E402
+from nyc_taxi_pipeline.pipeline.stream import demand_spikes as DS  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import request_repository as RR  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import router as R  # noqa: E402
 from nyc_taxi_pipeline.pipeline.stream import traffic_view as TV  # noqa: E402
@@ -62,7 +72,8 @@ from nyc_taxi_pipeline.pipeline.spark_session import build_spark, parse_conf  # 
 REPLAY_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 ALERTS = "alerts"
 LIFECYCLE = "lifecycle"
-QUERIES = (ALERTS, LIFECYCLE)
+SPIKES = "spikes"
+QUERIES = (ALERTS, LIFECYCLE, SPIKES)
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -82,7 +93,17 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--baseline-scope-id", help="Scope của baseline. Bỏ trống = scope_id của sự kiện")
     p.add_argument("--alerts", choices=("kafka", "console"), default="console", help="Đích cảnh báo")
     p.add_argument("--alerts-topic", default=AP.DEFAULT_ALERTS_TOPIC)
-    p.add_argument("--queries", default=ALERTS, help="Truy vấn cần chạy, cách nhau bằng dấu phẩy: alerts, lifecycle")
+    p.add_argument(
+        "--queries", default=ALERTS, help="Truy vấn cần chạy, cách nhau bằng dấu phẩy: alerts, lifecycle, spikes"
+    )
+    p.add_argument("--spike-k", type=float, help="spikes (bắt buộc): hệ số k > 1 so với 15 giây trước")
+    p.add_argument("--spike-m", type=int, help="spikes (bắt buộc): ngưỡng M >= 0, số request phải lớn hơn M")
+    p.add_argument(
+        "--spike-grace-seconds",
+        type=int,
+        default=DS.DEFAULT_GRACE_SECONDS,
+        help=f"spikes: chờ dữ liệu đi quá khoảng đang xét bao nhiêu giây, bội của 15 (mặc định {DS.DEFAULT_GRACE_SECONDS})",
+    )
     p.add_argument("--zones", help="lifecycle: mã vùng nhận dòng 0 khi bucket chốt, cách nhau bằng dấu phẩy")
     p.add_argument("--timeout", type=float, help="Dừng sau N giây (mặc định chạy đến khi bị ngắt)")
     p.add_argument("--report", help="File cục bộ để ghi tổng số liệu chất lượng JSON khi dừng")
@@ -152,7 +173,16 @@ def main(argv=None) -> int:
     checkpoints = {
         ALERTS: f"{checkpoint_root}/{args.replay_id}",
         LIFECYCLE: f"{checkpoint_root}/_lifecycle/{args.replay_id}",
+        SPIKES: f"{checkpoint_root}/_spikes/{args.replay_id}",
     }
+    spike_args = {"k": args.spike_k, "M": args.spike_m, "grace_seconds": args.spike_grace_seconds}
+    if SPIKES in queries:
+        if args.spike_k is None or args.spike_m is None:
+            raise SystemExit("--queries có spikes thì bắt buộc đặt --spike-k và --spike-m (không có giá trị mặc định)")
+        try:
+            DS.SpikeConfig(writer_generation=0, **spike_args)
+        except ValueError as error:
+            raise SystemExit(f"--spike-k / --spike-m / --spike-grace-seconds: {error}")
     delay, zones = None, ()
     if LIFECYCLE in queries:
         delay = TV.parse_delay(watermark) if watermark else None
@@ -163,9 +193,20 @@ def main(argv=None) -> int:
             log.warning("Không có --zones: bucket chốt không có dòng 0 cho vùng không có sự kiện")
 
     spark = build_spark(f"nyc-taxi-replay-counts-{args.replay_id}", master=args.master, conf=parse_conf(args.conf))
-    # Hai writer dùng chung một kho vì cùng ghi stream_window_counts.
-    repository = TV.InMemoryTrafficRepository() if LIFECYCLE in queries else RR.InMemoryStreamRepository()
+    # Mọi truy vấn dùng chung một kho (alerts và lifecycle cùng ghi stream_window_counts).
+    if SPIKES in queries:
+        repository = DS.InMemorySpikeRepository()
+    elif LIFECYCLE in queries:
+        repository = TV.InMemoryTrafficRepository()
+    else:
+        repository = RR.InMemoryStreamRepository()
     publisher = None
+    if ALERTS in queries or SPIKES in queries:
+        publisher = (
+            AP.KafkaAlertPublisher(spark, args.kafka_bootstrap, args.alerts_topic)
+            if args.alerts == "kafka"
+            else AP.ConsoleAlertPublisher()
+        )
     if ALERTS in queries:
         if args.baseline_path:
             rows = RR.load_baseline_rows(spark, args.baseline_path)
@@ -174,12 +215,7 @@ def main(argv=None) -> int:
             if args.baseline_scope_id and args.baseline_scope_id not in repository.baseline_scopes():
                 log.warning("Không có baseline nào cho --baseline-scope-id=%s", args.baseline_scope_id)
         else:
-            log.warning("Không có --baseline-path: chỉ đếm và ghi tổng, không phát cảnh báo")
-        publisher = (
-            AP.KafkaAlertPublisher(spark, args.kafka_bootstrap, args.alerts_topic)
-            if args.alerts == "kafka"
-            else AP.ConsoleAlertPublisher()
-        )
+            log.warning("Không có --baseline-path: chỉ đếm và ghi tổng, không phát cảnh báo baseline")
 
     if args.source == "kafka":
         raw = R.read_kafka_events(
@@ -203,6 +239,17 @@ def main(argv=None) -> int:
                 trigger_interval=args.trigger,
                 available_now=args.available_now,
                 query_name=f"replay_counts_{suffix}",
+            )
+        elif name == SPIKES:
+            config = DS.SpikeConfig(writer_generation=writer_generation, **spike_args)
+            requests = R.route_events(raw, args.replay_id, watermark=watermark).requests
+            running[name] = DS.start_spike_alerts(
+                DS.count_request_buckets(requests),
+                DS.spike_sink(repository, publisher, config),
+                checkpoint_location=checkpoint,
+                trigger_interval=args.trigger,
+                available_now=args.available_now,
+                query_name=f"spike_alerts_{suffix}",
             )
         else:
             config = TV.LifecycleConfig(writer_generation=writer_generation, watermark_delay=delay, zones=zones)
@@ -247,6 +294,10 @@ def main(argv=None) -> int:
         if args.report:
             Path(args.report).write_text(report + "\n", encoding="utf-8")
         print_rows("ô đã ghi", repository.written_windows())
+        if SPIKES in queries:
+            buckets = repository.written_spike_buckets(args.replay_id)
+            print(f"--- {len(buckets)} bucket 15 giây trong kho")
+            print_rows("bucket đã cảnh báo spike", [b for b in buckets if b["alert_id"]])
         if LIFECYCLE in queries:
             minutes = repository.read_minute_counts(args.replay_id)
             print(f"--- {len(minutes)} dòng phút trong kho")

@@ -503,7 +503,7 @@ def script(monkeypatch):
 def test_script_runs_both_queries_on_one_repository(spark, script, tmp_path, monkeypatch):
     assert script.selected_queries(script.parse_args(["--replay-id", "x"]).queries) == ["alerts"]  # mặc định
     with pytest.raises(SystemExit):
-        script.selected_queries("alerts,spikes")
+        script.selected_queries("alerts,matching")
     created = []
 
     class Recording(TV.InMemoryTrafficRepository):
