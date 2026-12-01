@@ -1,18 +1,6 @@
-# Báo cáo bàn giao Data Warehouse v2 (Giai đoạn 3.1 – 3.3)
 
-- **Người thực hiện:** Uông Gia Bảo
-- **Gửi:** Bình Minh (Nhóm trưởng), Mạnh (Pipeline) & Chính (Ingestion)
-- **Nhánh bàn giao:** `feat/warehouse-v2` (tách từ `demo/mvp` commit `29e5954`)
-- **Commit code:** `76a0b2d` (26 file trong `src/nyc_taxi_pipeline/warehouse/` + `tests/test_warehouse_v2.py`)
-- **Môi trường đã kiểm chứng:** PostgreSQL 18 + PostGIS 3.6 (`7/7` unit & integration tests PASS, `5/5` truy vấn SQL Bước 3.3 chạy trực tiếp không lỗi)
 
----
-
-Chào Minh và cả nhóm,
-
-Mình đã hoàn thiện toàn bộ **7 đầu mục Data Warehouse** theo bản thiết kế mới ngày 18/11 (`demo/mvp` commit `29e5954` — mô hình **3 Batch + 3 Stream + 3 Sự kiện**), đã test chạy thật trên **PostgreSQL 18 + PostGIS 3.6** và đẩy lên nhánh `feat/warehouse-v2`.
-
-Mình tách nhánh mới trực tiếp từ `demo/mvp` để lịch sử commit gọn gàng và vẫn giữ nhánh `demo/warehouse` cũ (`6d81ef7`) làm bản dự phòng. Tài liệu này tóm tắt kiến trúc 18 bảng, hướng dẫn Mạnh & Chính gọi trực tiếp các hàm kho, bằng chứng chạy test và một vài điểm nhờ Minh chốt trước khi ghép toàn tuyến.
+Mình đã hoàn thiện toàn bộ **7 đầu mục Data Warehouse** theo bản thiết kế mới ngày 18/11 (`demo/mvp` commit `29e5954` — mô hình **3 Batch + 3 Stream + 3 Sự kiện**), đã test chạy thật trên **PostgreSQL 18 + PostGIS 3.6** và đẩy lên nhánh `demo/warehouse` (đồng bộ trực tiếp từ `demo/mvp` `29e5954`).
 
 ---
 
@@ -62,9 +50,9 @@ Mình đã đọc trực tiếp `pickup_publisher.py`, `dropoff_simulator.py` v�
 | [`archive_repository.py`](../src/nyc_taxi_pipeline/warehouse/archive_repository.py) | `record_archive_receipt`, `read_archive_receipts`, `mark_journal_archived` | Nhận trực tiếp JSON receipt từ `event_archive.py` (`events` / `journal` / `admission`) làm điều kiện mở khóa cho `retention.py`. |
 | [`zone_loader.py`](../src/nyc_taxi_pipeline/warehouse/zone_loader.py) | `load_zone_lookup(dsn, manifest_path=...)` | Tự đọc mục `zone_lookup` & `zone_boundaries` (`status=ready`) từ manifest, kiểm tra CRS `EPSG:4326`, có hook `hdfs_downloader`. |
 
-### 2.2. Bàn giao cho Mạnh (`pipeline` — 3 Batch & 3 Stream)
+### 2.2. Bàn giao cho anh Mạnh (`pipeline` — 3 Batch & 3 Stream)
 
-| Nhánh của Mạnh | Module của Bảo | Luồng hàm gọi vào Warehouse |
+| Nhánh của anh Mạnh | Module của Bảo | Luồng hàm gọi vào Warehouse |
 | :--- | :--- | :--- |
 | **Batch 1 / 2 / 3 & Tổng hợp cuối** | [`batch_repository.py`](../src/nyc_taxi_pipeline/warehouse/batch_repository.py) | `begin_batch_run` → `stage_baselines` / `stage_gradients` / `stage_daily_pickups` → `publish_batch_run(..., window_counts)` *(chỉ công bố nguyên tử khi cả 3 nhánh xong)*. |
 | **Stream 1 (Cảnh báo baseline)** | [`batch_repository.py`](../src/nyc_taxi_pipeline/warehouse/batch_repository.py)<br>[`demand_repository.py`](../src/nyc_taxi_pipeline/warehouse/demand_repository.py) | Đọc ngưỡng bằng `read_baseline_pair` & `read_latest_trend`; sau Kafka ack gọi `upsert_stream_request_total` và chốt bằng `finalize_stream_window(..., writer="request")`. |
@@ -117,7 +105,7 @@ python -m unittest tests/test_warehouse_v2.py -v
 
 ## 4. 4 điểm nhờ Minh và cả nhóm chốt trước khi ghép toàn tuyến
 
-1. **Cách merge nhánh Git:** Minh xem qua nhánh `feat/warehouse-v2` (`76a0b2d`), nếu ổn thì báo mình tạo Pull Request thẳng vào `demo/mvp` hay muốn mình đẩy sang tên nhánh `demo/warehouse` cho đồng bộ với `demo/ingestion` của Chính.
+1. **Cách merge nhánh Git:** Toàn bộ bản Warehouse v2 đã được đẩy sạch lên nhánh `demo/warehouse` (đi thẳng từ `demo/mvp` `29e5954`, 0 conflict khi merge vào `demo/mvp`).
 2. **Điền 4 tham số còn `null` & chốt người làm API:** Trong [`configs/demo.example.yaml`](../configs/demo.example.yaml) còn `spike_multiplier` ($k > 1$), `spike_min_requests` ($M \ge 0$), `extension_duration_seconds` và `watermark_delay_seconds`. Nhờ nhóm chốt giá trị thử nghiệm (đặc biệt ngưỡng spike 15 giây để tránh bị quá nhiễu hoặc không nổ spike trên dữ liệu NYC) và thống nhất người triển khai `pipeline/service/api.py`.
 3. **Góp ý nhỏ về `stream_window_counts` và đối chứng Batch–Stream:** Mình đã tách riêng `request_is_final` và `lifecycle_is_final` để S1 không bị kẹt chờ S2 khi có chuyến đi dài. Ngoài ra, khi Mạnh làm phần đối chứng dữ liệu muộn, nên giữ quy tắc cắt `cutoff` / `offset` chung cho cả hai phía thay vì để Batch đọc kết quả lọc riêng của Stream để đảm bảo tính độc lập khi bảo vệ.
 4. **Phần trực quan hóa (Dashboard):** Hiện repo chưa có giao diện biểu đồ/bản đồ, nhưng dữ liệu và `traffic_dashboard.sql` đã sẵn sàng. Nếu Minh thấy cần một trang Dashboard nhẹ (Streamlit hoặc Power BI nối thẳng vào `nyc_taxi`) để buổi demo trực quan hơn thì báo mình làm thêm sau khi ghép xong luồng với Mạnh nhé.
