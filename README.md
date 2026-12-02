@@ -9,13 +9,13 @@ Code ở `src/nyc_taxi_pipeline/ingestion/`. Mỗi thư mục có `__main__.py` 
 | Task | Thư mục và file chính | Đã làm | Còn phải kiểm tra tích hợp |
 | --- | --- | --- | --- |
 | 01 Nguồn | `source_api/`: `__init__`, `tlc`, `zones`, `schema`, `coordinates` | API/TLC, ID nguồn, lookup/polygon. | Nguồn/cấu hình nhóm chọn. |
-| 02 HDFS | `hdfs_store/`: `__init__`, `manifest`, `handoff` | Raw/Parquet, checksum, replication 2, manifest immutable. | Chạy lại HDFS thật. |
+| 02 HDFS | `hdfs_store/`: `__init__`, `manifest`, `handoff` | Raw/Parquet, checksum, replication 2, manifest immutable. | Ghép cụm HDFS của nhóm và dữ liệu nghiệm thu. |
 | 03 Replay | `replay/__init__.py`, `shared/clock.py` | Request v2, ID/tọa độ ổn định, đồng hồ chung. | Router của Mạnh. |
-| 04 Kafka/pickup | `kafka_publisher/`: `__init__`, `pickup` | Chờ Kafka ack, retry pickup cùng ID. | Kafka và outbox PostgreSQL thật. |
+| 04 Kafka/pickup | `kafka_publisher/`: `__init__`, `pickup` | Chờ Kafka ack, retry pickup cùng ID. | Outbox PostgreSQL của Bảo. |
 | 05 Simulator | `dropoff_simulator/__init__.py` | Trả từng request đúng lịch, sau pickup ack. | Schedule repository của Bảo. |
 | 06 Archive | `event_archive/__init__.py` | Raw/journal/admission, receipt trước commit, snapshot. | Admission/retention của nhóm. |
 
-**Cả 6 phần đã có code và kiểm tra local đạt; chưa nghiệm thu toàn tuyến với Mạnh/Bảo.** Đã bỏ đường chạy v1, test nhỏ, script đo thử và báo cáo ingestion cũ. Báo cáo của Chính chỉ còn ở README này; kết quả chạy sinh vào `output/`, không đưa lên Git.
+**Cả 6 phần đạt test với HDFS/Kafka thật trên dữ liệu fixture; chưa nghiệm thu toàn tuyến với Mạnh/Bảo.** Đã bỏ đường chạy v1, test nhỏ, script đo thử và báo cáo ingestion cũ. Báo cáo của Chính chỉ còn ở README này; kết quả chạy sinh vào `output/`, không đưa lên Git.
 
 ## Môi trường và cách test
 
@@ -53,8 +53,8 @@ Config mẫu tải **file TLC tháng 01/2025 đầy đủ** rồi lọc hai kho�
 
 - **Python 3.13.18, JDK 17.0.21.1:** đã kiểm tra phiên bản; dependency cài được trên Windows trong môi trường mới.
 - **Local đạt:** đủ 6 module, 9 message/7 event khác ID; kiểm tra retry sau restart, chờ pickup ack, HDFS lỗi không commit, snapshot thiếu admission bị từ chối. Cả API và TLC fixture được chạy.
-- **HDFS/Kafka thật chưa chạy lại:** máy thiếu Docker/WSL; script đã thử và dừng đúng ở kiểm tra môi trường. CI đã đổi sang Python 3.13/JDK 17 và cùng script, chưa chạy cho thay đổi local.
-- Đã được Chính cho phép push lên `demo/ingestion`; đang chạy CI để kiểm tra HDFS/Kafka thật. Kết quả sẽ cập nhật tại đây sau khi chạy xong.
+- **CI đạt cả 3 job** trên commit `70286e7`: local Windows, local Ubuntu và **HDFS/Kafka thật** (1 NameNode, 2 DataNode, replication 2). Test chạy đủ 6 module, gửi/đọc lại 9 message với 7 event khác ID, công bố và đọc lại snapshot; vẫn dùng nguồn fixture và adapter lịch/outbox SQLite, chưa tích hợp PostgreSQL hay Spark của nhóm.
+- [Lần chạy CI và log](https://github.com/tnbminh020506/nyc-taxi-pipeline/actions/runs/46923949046) · [Artifact kết quả HDFS/Kafka](https://github.com/tnbminh020506/nyc-taxi-pipeline/actions/runs/46923949046/artifacts/15630222355). Code và kết quả được push lên `demo/ingestion` theo yêu cầu của Chính.
 
 ## Kiểm tra lịch sử main
 
