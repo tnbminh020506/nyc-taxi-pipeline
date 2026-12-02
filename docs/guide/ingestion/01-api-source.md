@@ -1,6 +1,6 @@
 # 1.1 · Thu thập NYC và nguồn vùng
 
-**Phụ trách:** Chính. **Trạng thái:** đã có mã và test module; còn nghiệm thu tích hợp v2. Xem [đối chiếu ngày 29/11](../../bao-cao-ingestion-standalone.md#đối-chiếu-lại-guide-ngày-29112026).
+**Phụ trách:** Chính. **Trạng thái:** xem bảng 6 module và kết quả kiểm tra trong [README](../../../README.md).
 
 ## Công việc và phạm vi phụ trách
 
@@ -18,8 +18,8 @@ Phân trang theo thứ tự ổn định; retry có giới hạn, ghi lại truy
 
 ## Khu vực code
 
-- [ingestion/source_api.py](../../../src/nyc_taxi_pipeline/ingestion/source_api.py)
-- [ingestion/zone_sources.py](../../../src/nyc_taxi_pipeline/ingestion/zone_sources.py)
+- [ingestion/source_api/__init__.py](../../../src/nyc_taxi_pipeline/ingestion/source_api/__init__.py)
+- [ingestion/source_api/zones.py](../../../src/nyc_taxi_pipeline/ingestion/source_api/zones.py)
 
 ## Tiêu chí hoàn thành
 

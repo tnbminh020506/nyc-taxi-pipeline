@@ -1,6 +1,6 @@
 # Sơ đồ · Archive sự kiện và snapshot cho batch
 
-**Phụ trách:** Chính. **Trạng thái:** đã có mã và test module; còn nghiệm thu tích hợp v2. Xem [đối chiếu ngày 29/11](../../bao-cao-ingestion-standalone.md#đối-chiếu-lại-guide-ngày-29112026).
+**Phụ trách:** Chính. **Trạng thái:** xem bảng 6 module và kết quả kiểm tra trong [README](../../../README.md).
 
 ## Công việc và phạm vi phụ trách
 
@@ -18,7 +18,7 @@ Ghi lô immutable rồi công bố receipt/checkpoint; raw có thể trùng. Sna
 
 ## Khu vực code
 
-- [ingestion/event_archive.py](../../../src/nyc_taxi_pipeline/ingestion/event_archive.py)
+- [ingestion/event_archive/__init__.py](../../../src/nyc_taxi_pipeline/ingestion/event_archive/__init__.py)
 
 ## Tiêu chí hoàn thành
 

@@ -1,9 +1,9 @@
 duckdb==1.5.6
 kafka-python==2.3.3
 pyarrow==23.0.1
-PyYAML>=6,<7
-requests>=2.32,<3
-shapely>=2.1,<3
-pyshp>=2.3,<4
-pyproj>=3.6,<4
-tzdata
+PyYAML==6.0.4
+requests==2.34.2
+shapely==2.2.0
+pyshp==3.1.11
+pyproj==3.8.0
+tzdata==2026.6

@@ -1,6 +1,6 @@
 # 1.3 · Replay yêu cầu và tọa độ mô phỏng
 
-**Phụ trách:** Chính. **Trạng thái:** đã có mã và test module; còn nghiệm thu tích hợp v2. Xem [đối chiếu ngày 29/11](../../bao-cao-ingestion-standalone.md#đối-chiếu-lại-guide-ngày-29112026).
+**Phụ trách:** Chính. **Trạng thái:** xem bảng 6 module và kết quả kiểm tra trong [README](../../../README.md).
 
 ## Công việc và phạm vi phụ trách
 
@@ -18,8 +18,8 @@ Lọc đúng phạm vi replay, sắp theo thời gian và định danh ổn đ�
 
 ## Khu vực code
 
-- [ingestion/replay.py](../../../src/nyc_taxi_pipeline/ingestion/replay.py)
-- [ingestion/coordinates.py](../../../src/nyc_taxi_pipeline/ingestion/coordinates.py)
+- [ingestion/replay/__init__.py](../../../src/nyc_taxi_pipeline/ingestion/replay/__init__.py)
+- [ingestion/source_api/coordinates.py](../../../src/nyc_taxi_pipeline/ingestion/source_api/coordinates.py)
 - [shared/clock.py](../../../src/nyc_taxi_pipeline/shared/clock.py)
 
 ## Tiêu chí hoàn thành

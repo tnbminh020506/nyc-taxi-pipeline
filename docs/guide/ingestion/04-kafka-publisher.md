@@ -1,6 +1,6 @@
 # 1.4 · Kafka và phát pickup sau điều phối
 
-**Phụ trách:** Chính. **Trạng thái:** đã có mã và test module; còn nghiệm thu tích hợp v2. Xem [đối chiếu ngày 29/11](../../bao-cao-ingestion-standalone.md#đối-chiếu-lại-guide-ngày-29112026).
+**Phụ trách:** Chính. **Trạng thái:** xem bảng 6 module và kết quả kiểm tra trong [README](../../../README.md).
 
 ## Công việc và phạm vi phụ trách
 
@@ -18,8 +18,8 @@ Tách serialize/gửi khỏi nghiệp vụ. Bổ sung pickup_publisher đọc/cl
 
 ## Khu vực code
 
-- [ingestion/kafka_publisher.py](../../../src/nyc_taxi_pipeline/ingestion/kafka_publisher.py)
-- [ingestion/pickup_publisher.py](../../../src/nyc_taxi_pipeline/ingestion/pickup_publisher.py)
+- [ingestion/kafka_publisher/__init__.py](../../../src/nyc_taxi_pipeline/ingestion/kafka_publisher/__init__.py)
+- [ingestion/kafka_publisher/pickup.py](../../../src/nyc_taxi_pipeline/ingestion/kafka_publisher/pickup.py)
 
 ## Tiêu chí hoàn thành
 

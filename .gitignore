@@ -16,3 +16,6 @@ __pycache__/
 manifest.local.json
 imported.local.yaml
 /data/hdfs-publication.local.json
+
+.venv*/
+.tools/

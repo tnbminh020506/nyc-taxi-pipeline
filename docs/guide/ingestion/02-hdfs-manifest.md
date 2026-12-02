@@ -1,6 +1,6 @@
 # 1.2 · HDFS, Parquet và manifest
 
-**Phụ trách:** Chính. **Trạng thái:** đã triển khai và nghiệm thu HDFS v2 thật theo guide 29e5954. Xem [bằng chứng ngày 29/11](../../hdfs-v2-validation.md).
+**Phụ trách:** Chính. **Trạng thái:** xem bảng 6 module và kết quả kiểm tra trong [README](../../../README.md).
 
 ## Công việc và phạm vi phụ trách
 
@@ -18,8 +18,8 @@ Lưu raw trước, tạo Parquet dẫn xuất, kiểm tra schema/số dòng rồ
 
 ## Khu vực code
 
-- [ingestion/hdfs_store.py](../../../src/nyc_taxi_pipeline/ingestion/hdfs_store.py)
-- [ingestion/manifest.py](../../../src/nyc_taxi_pipeline/ingestion/manifest.py)
+- [ingestion/hdfs_store/__init__.py](../../../src/nyc_taxi_pipeline/ingestion/hdfs_store/__init__.py)
+- [ingestion/hdfs_store/manifest.py](../../../src/nyc_taxi_pipeline/ingestion/hdfs_store/manifest.py)
 
 ## Tiêu chí hoàn thành
 
