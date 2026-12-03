@@ -141,4 +141,21 @@ def mark_journal_archived(
 
 
 if __name__ == "__main__":
-    print("[warehouse.archive_repository] Task 06 & 07: record_archive_receipt, read_archive_receipts, mark_journal_archived.")
+    import argparse
+    import os
+    import uuid
+
+    parser = argparse.ArgumentParser(description="Smoke-test nhanh archive_repository (Task 06 & 07).")
+    parser.add_argument("--dsn", default=os.environ.get("POSTGRES_DSN"), help="Chuỗi kết nối PostgreSQL/PostGIS.")
+    args = parser.parse_args()
+    if not args.dsn:
+        print("[PASS][offline] archive_repository: module sẵn sàng (đặt POSTGRES_DSN để chạy smoke-test DB thật).")
+    else:
+        tag = f"smoke-arc-{uuid.uuid4().hex[:6]}"
+        rec = record_archive_receipt(args.dsn, {
+            "archive_id": f"arc-{tag}", "kind": "events", "status": "committed",
+            "scope_id": tag, "replay_id": tag, "hdfs_path": f"hdfs:///{tag}.jsonl",
+        })
+        rows = read_archive_receipts(args.dsn, scope_id=tag, replay_id=tag)
+        assert rec["status"] == "committed" and len(rows) == 1
+        print("[PASS][live] archive_repository: record_archive_receipt + read_archive_receipts OK (", rec["archive_id"], ").")

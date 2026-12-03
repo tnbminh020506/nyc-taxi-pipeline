@@ -971,4 +971,30 @@ def expire_requests(
 
 
 if __name__ == "__main__":
-    print("[warehouse.matching_repository] Task 05 & 06: register_ride_request, find_candidates, reserve_pair, commit_dispatch, start_solo, reject_pair, extend_request, expire_requests.")
+    import argparse
+    import os
+
+    parser = argparse.ArgumentParser(description="Smoke-test nhanh matching_repository PostGIS 500m (Task 05 & 06).")
+    parser.add_argument("--dsn", default=os.environ.get("POSTGRES_DSN"), help="Chuỗi kết nối PostgreSQL/PostGIS.")
+    args = parser.parse_args()
+    assert "ST_DWithin" in read_sql("operations/matching.sql")
+    if not args.dsn:
+        print("[PASS][offline] matching_repository: đã xác nhận operations/matching.sql (đặt POSTGRES_DSN để chạy smoke-test PostGIS thật).")
+    else:
+        tag = f"smoke-match-{uuid.uuid4().hex[:6]}"
+        t0, t1 = "2025-01-20T08:00:00-05:00", "2025-01-20T08:01:00-05:00"
+        register_ride_request(args.dsn, replay_id=tag, request_id="rA", requested_at=t0, pickup_zone_id=161, dropoff_zone_id=230, pickup_lat=40.7580, pickup_lon=-73.9855, dropoff_lat=40.7614, dropoff_lon=-73.9776, source_duration_seconds=300)
+        register_ride_request(args.dsn, replay_id=tag, request_id="rB", requested_at=t0, pickup_zone_id=230, dropoff_zone_id=161, pickup_lat=40.7588, pickup_lon=-73.9850, dropoff_lat=40.7620, dropoff_lon=-73.9770, source_duration_seconds=300)
+        cands = find_candidates(args.dsn, replay_id=tag, request_id="rA", now=t1)
+        assert any(c["candidate_request_id"] == "rB" for c in cands)
+        prop = reserve_pair(args.dsn, replay_id=tag, request_a_id="rA", request_b_id="rB", now=t1)
+        disp = commit_dispatch(args.dsn, replay_id=tag, proposal_id=prop["proposal_id"], consent_a_ref="cA", consent_b_ref="cB", now=t1, idempotency_key=f"idem-{tag}")
+        assert prop["ok"] and disp["ok"]
+        with transaction(args.dsn) as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM trips WHERE replay_id = %s", (tag,))
+                cur.execute("DELETE FROM match_proposals WHERE replay_id = %s", (tag,))
+                cur.execute("DELETE FROM ride_requests WHERE replay_id = %s", (tag,))
+                cur.execute("DELETE FROM dedup_ledger WHERE replay_id = %s", (tag,))
+                cur.execute("DELETE FROM transition_journal WHERE replay_id = %s", (tag,))
+        print("[PASS][live] matching_repository: PostGIS 500m + reserve_pair + commit_dispatch + cleanup trip=", disp["trip_id"])

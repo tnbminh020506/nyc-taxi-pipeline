@@ -136,4 +136,18 @@ def cleanup_operational_data(
 
 
 if __name__ == "__main__":
-    print("[warehouse.retention] Task 06: cleanup_operational_data (chỉ chạy khi có đủ archive_receipts committed).")
+    import argparse
+    import os
+    import uuid
+
+    parser = argparse.ArgumentParser(description="Smoke-test nhanh retention (Task 06).")
+    parser.add_argument("--dsn", default=os.environ.get("POSTGRES_DSN"), help="Chuỗi kết nối PostgreSQL/PostGIS.")
+    args = parser.parse_args()
+    assert "pickup_outbox" in read_sql("operations/retention.sql")
+    if not args.dsn:
+        print("[PASS][offline] retention: đã xác nhận operations/retention.sql (đặt POSTGRES_DSN để test guard HDFS thật).")
+    else:
+        tag = f"smoke-ret-{uuid.uuid4().hex[:6]}"
+        res = cleanup_operational_data(args.dsn, scope_id=tag, replay_id=tag, cutoff="2025-01-20T09:00:00-05:00", dry_run=True)
+        assert not res["executed"] and res["blocked_reason"] == "missing_committed_events_archive_receipt"
+        print("[PASS][live] retention: guard chặn dọn khi thiếu HDFS receipt hoạt động đúng (", res["blocked_reason"], ").")

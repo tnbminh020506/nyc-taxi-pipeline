@@ -358,4 +358,20 @@ class ScheduleRepository:
 
 
 if __name__ == "__main__":
-    print("[warehouse.schedule_repository] Task 05 & 06: ScheduleRepository (claim_pickup, acknowledge_pickup, claim_dropoff, acknowledge_dropoff, quarantine_dropoff) + complete_request.")
+    import argparse
+    import os
+
+    parser = argparse.ArgumentParser(description="Smoke-test nhanh schedule_repository (Task 05 & 06).")
+    parser.add_argument("--dsn", default=os.environ.get("POSTGRES_DSN"), help="Chuỗi kết nối PostgreSQL/PostGIS.")
+    args = parser.parse_args()
+    assert "pickup_outbox" in read_sql("operations/lifecycle.sql")
+    repo = ScheduleRepository(args.dsn)
+    for m in ("claim_pickup", "acknowledge_pickup", "claim_dropoff", "acknowledge_dropoff", "quarantine_dropoff"):
+        assert callable(getattr(repo, m))
+    if not args.dsn:
+        print("[PASS][offline] schedule_repository: đủ 5 hàm Protocol + lifecycle.sql (đặt POSTGRES_DSN để test DB thật).")
+    else:
+        t_now = parse_iso_timestamp("2025-01-20T08:00:00-05:00")
+        p = repo.claim_pickup(now=t_now, lease_seconds=30)
+        d = repo.claim_dropoff(now=t_now, lease_seconds=30)
+        print("[PASS][live] schedule_repository: kết nối & claim_pickup/claim_dropoff OK (pickup=", bool(p), ", dropoff=", bool(d), ").")

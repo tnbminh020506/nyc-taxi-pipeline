@@ -595,4 +595,28 @@ def read_latest_trend(
 
 
 if __name__ == "__main__":
-    print("[warehouse.batch_repository] Task 03 & 04: begin_batch_run, stage_baselines, stage_gradients, stage_daily_pickups, publish_batch_run, read_baseline_pair, read_latest_trend.")
+    import argparse
+    import os
+    import uuid
+
+    parser = argparse.ArgumentParser(description="Smoke-test nhanh batch_repository (Task 03 & 04).")
+    parser.add_argument("--dsn", default=os.environ.get("POSTGRES_DSN"), help="Chuỗi kết nối PostgreSQL/PostGIS.")
+    args = parser.parse_args()
+    for rel in ("load/baseline.sql", "load/gradients.sql", "load/daily_pickups.sql", "load/batch_windows.sql"):
+        assert len(read_sql(rel).strip()) > 50, rel
+    if not args.dsn:
+        print("[PASS][offline] batch_repository: đã xác nhận 4 file SQL load (đặt POSTGRES_DSN để chạy smoke-test DB thật).")
+    else:
+        tag = f"smoke-b-{uuid.uuid4().hex[:6]}"
+        ws, we = "2025-01-20T08:00:00-05:00", "2025-01-20T08:15:00-05:00"
+        begin_batch_run(args.dsn, scope_id=tag, batch_version=tag, input_snapshot_id=f"snap-{tag}", cutoff=we, admission_policy_version="v1")
+        stage_baselines(args.dsn, scope_id=tag, batch_version=tag, rows=[{
+            "baseline_type": "all_days", "zone_id": 161, "slot_15m": 32, "weekday_key": 0, "applies_on": "2025-01-20",
+            "request_sum": 100, "reference_windows": 5, "baseline_value": "20.0",
+            "history_start": "2025-01-01T00:00:00-05:00", "history_end": "2025-01-19T23:59:59-05:00", "cutoff": we,
+        }])
+        stage_gradients(args.dsn, scope_id=tag, batch_version=tag, rows=[], status="insufficient_data")
+        stage_daily_pickups(args.dsn, scope_id=tag, batch_version=tag, rows=[], status="insufficient_data")
+        pub = publish_batch_run(args.dsn, scope_id=tag, batch_version=tag, window_counts=[])
+        pair = read_baseline_pair(args.dsn, scope_id=tag, zone_id=161, window_start=ws, batch_version=tag)
+        print("[PASS][live] batch_repository:", pub["publication_status"], "| all_days=", pair["all_days"]["baseline_value"])

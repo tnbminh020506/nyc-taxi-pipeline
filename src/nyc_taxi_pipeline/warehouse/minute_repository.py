@@ -117,4 +117,22 @@ def read_rolling_60m_pickups(
 
 
 if __name__ == "__main__":
-    print("[warehouse.minute_repository] Task 04 & 07: upsert_minute_total, read_rolling_60m_pickups.")
+    import argparse
+    import os
+    import uuid
+
+    parser = argparse.ArgumentParser(description="Smoke-test nhanh minute_repository (Task 04 & 07).")
+    parser.add_argument("--dsn", default=os.environ.get("POSTGRES_DSN"), help="Chuỗi kết nối PostgreSQL/PostGIS.")
+    args = parser.parse_args()
+    assert len(read_sql("load/minute_counts.sql").strip()) > 50
+    if not args.dsn:
+        print("[PASS][offline] minute_repository: đã xác nhận minute_counts.sql (đặt POSTGRES_DSN để chạy smoke-test DB thật).")
+    else:
+        tag = f"smoke-m-{uuid.uuid4().hex[:6]}"
+        ms, me = "2025-01-20T08:00:00-05:00", "2025-01-20T08:01:00-05:00"
+        for ver, total in ((1, 2), (2, 3), (3, 6), (4, 8)):
+            upsert_minute_total(args.dsn, replay_id=tag, zone_id=161, minute_start=ms, minute_end=me, totals={"pickup_trip_count": total}, update_version=ver)
+        stale = upsert_minute_total(args.dsn, replay_id=tag, zone_id=161, minute_start=ms, minute_end=me, totals={"pickup_trip_count": 2}, update_version=1)
+        rolling = read_rolling_60m_pickups(args.dsn, replay_id=tag, as_of="2025-01-20T08:15:00-05:00")
+        assert not stale["applied"] and rolling[0]["pickup_trip_count_60m"] == 8
+        print("[PASS][live] minute_repository: chuỗi 2->3->6->8 + anti-stale + rolling 60m = 8 OK.")

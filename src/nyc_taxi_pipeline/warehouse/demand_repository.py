@@ -269,4 +269,23 @@ def finalize_stream_window(
 
 
 if __name__ == "__main__":
-    print("[warehouse.demand_repository] Task 04 & 07: upsert_stream_request_total, upsert_stream_lifecycle_totals, finalize_stream_window.")
+    import argparse
+    import os
+    import uuid
+
+    parser = argparse.ArgumentParser(description="Smoke-test nhanh demand_repository (Task 04 & 07).")
+    parser.add_argument("--dsn", default=os.environ.get("POSTGRES_DSN"), help="Chuỗi kết nối PostgreSQL/PostGIS.")
+    args = parser.parse_args()
+    assert len(read_sql("load/demand_windows.sql").strip()) > 50
+    if not args.dsn:
+        print("[PASS][offline] demand_repository: đã xác nhận demand_windows.sql (đặt POSTGRES_DSN để chạy smoke-test DB thật).")
+    else:
+        tag = f"smoke-d-{uuid.uuid4().hex[:6]}"
+        ws, we = "2025-01-20T08:00:00-05:00", "2025-01-20T08:15:00-05:00"
+        r1 = upsert_stream_request_total(args.dsn, scope_id=tag, replay_id=tag, zone_id=161, window_start=ws, window_end=we, request_count=5, update_version=2, coverage_status="confirmed")
+        r_stale = upsert_stream_request_total(args.dsn, scope_id=tag, replay_id=tag, zone_id=161, window_start=ws, window_end=we, request_count=1, update_version=1)
+        r2 = upsert_stream_lifecycle_totals(args.dsn, scope_id=tag, replay_id=tag, zone_id=161, window_start=ws, window_end=we, pickup_trip_count=4, dropoff_request_count=5, completed_trip_count=4, shared_trip_count=1, update_version=1, coverage_status="confirmed")
+        finalize_stream_window(args.dsn, scope_id=tag, zone_id=161, window_start=ws, writer="request")
+        fin = finalize_stream_window(args.dsn, scope_id=tag, zone_id=161, window_start=ws, writer="lifecycle")
+        assert r1["applied"] and not r_stale["applied"] and r2["applied"] and fin["is_final"]
+        print("[PASS][live] demand_repository: dual-writer S1/S2 + anti-stale + is_final=True OK.")
