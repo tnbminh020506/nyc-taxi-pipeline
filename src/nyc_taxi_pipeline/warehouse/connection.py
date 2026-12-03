@@ -1,4 +1,9 @@
-"""Bước 3.1 | Bảo | Quản lý kết nối PostgreSQL/PostGIS và khởi tạo schema."""
+"""Bước 3.1 | Bảo | Quản lý kết nối PostgreSQL/PostGIS và khởi tạo schema.
+
+Tasks thực hiện (docs/guide/warehouse/):
+- Task 01 (01-schema.md): 3.1 · Schema phân tích và vận hành (khởi tạo DDL PostGIS & quản lý kết nối).
+- Hạ tầng dùng chung cho Task 02 -> Task 07.
+"""
 from __future__ import annotations
 
 import logging
@@ -117,3 +122,17 @@ def check_postgis(conn_or_dsn: Optional[Union[str, Any]] = None) -> str:
             cur.execute("SELECT PostGIS_Version();")
             row = cur.fetchone()
             return str(row[0]) if row else ""
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Khởi tạo schema PostgreSQL/PostGIS (Task 01).")
+    parser.add_argument("--dsn", default=None, help="Chuỗi kết nối PostgreSQL (mặc định đọc POSTGRES_DSN).")
+    parser.add_argument("--init", action="store_true", help="Thực thi schema.sql để tạo đủ 18 bảng.")
+    args = parser.parse_args()
+    if args.init:
+        init_schema(args.dsn)
+        print("OK: Đã khởi tạo schema.sql. PostGIS:", check_postgis(args.dsn))
+    else:
+        print(f"[warehouse.connection] DSN={get_dsn(args.dsn)} | schema={SCHEMA_SQL_PATH}")

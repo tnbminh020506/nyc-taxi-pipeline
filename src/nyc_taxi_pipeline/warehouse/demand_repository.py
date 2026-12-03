@@ -1,6 +1,8 @@
 """Bước 3.2 | Bảo | Ghi stream_window_counts (tách writer S1 request và writer S2 lifecycle).
 
-Guide: docs/guide/warehouse/04-demand-storage.md; docs/guide/contracts.md
+Tasks thực hiện (docs/guide/warehouse/):
+- Task 04 (04-demand-storage.md): 3.2 · Stream counts, phút và serving view (upsert & chốt cửa sổ 15 phút).
+- Task 07 (07-reconciliation.md): 3.3 · Cung cấp dữ liệu stream_window_counts cho đối soát Batch–Stream.
 """
 from __future__ import annotations
 
@@ -264,3 +266,7 @@ def finalize_stream_window(
         "lifecycle_is_final": bool(row[1]),
         "is_final": bool(row[2]),
     }
+
+
+if __name__ == "__main__":
+    print("[warehouse.demand_repository] Task 04 & 07: upsert_stream_request_total, upsert_stream_lifecycle_totals, finalize_stream_window.")

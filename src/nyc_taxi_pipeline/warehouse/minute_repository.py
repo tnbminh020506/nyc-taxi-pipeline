@@ -1,6 +1,8 @@
 """Bước 3.2 | Bảo | Lưu lịch sử theo phút (stream_minute_counts) và truy vấn rolling 60 phút.
 
-Guide: docs/guide/warehouse/04-demand-storage.md; docs/guide/contracts.md
+Tasks thực hiện (docs/guide/warehouse/):
+- Task 04 (04-demand-storage.md): 3.2 · Stream counts, phút và serving view (upsert_minute_total, read_rolling_60m_pickups).
+- Task 07 (07-reconciliation.md): 3.3 · Cung cấp dữ liệu phút và rolling 60 phút cho traffic_dashboard.sql.
 """
 from __future__ import annotations
 
@@ -112,3 +114,7 @@ def read_rolling_60m_pickups(
             cur.execute(sql, {"replay_id": replay_id.strip(), "as_of": as_of_iso})
             cols = [desc[0] for desc in cur.description]
             return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+if __name__ == "__main__":
+    print("[warehouse.minute_repository] Task 04 & 07: upsert_minute_total, read_rolling_60m_pickups.")

@@ -1,6 +1,8 @@
 """Bước 3.2 | Bảo | Quản lý staging và công bố nguyên tử sau ba nhánh Batch (B1/B2/B3).
 
-Guide: docs/guide/warehouse/03-batch-publication.md; docs/guide/contracts.md
+Tasks thực hiện (docs/guide/warehouse/):
+- Task 03 (03-batch-publication.md): 3.2 · Công bố sau ba batch (begin_batch_run, stage_*, publish_batch_run).
+- Task 04 (04-demand-storage.md): 3.2 · Cung cấp read_baseline_pair và read_latest_trend cho Stream 1.
 """
 from __future__ import annotations
 
@@ -590,3 +592,7 @@ def read_latest_trend(
         "gradients": gradients,
         "trend_unavailable_reason": None,
     }
+
+
+if __name__ == "__main__":
+    print("[warehouse.batch_repository] Task 03 & 04: begin_batch_run, stage_baselines, stage_gradients, stage_daily_pickups, publish_batch_run, read_baseline_pair, read_latest_trend.")

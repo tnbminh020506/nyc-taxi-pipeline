@@ -1,6 +1,8 @@
 """Bước 3.2 | Bảo | Ghi nhận và tra cứu xác nhận lưu trữ HDFS (archive_receipts).
 
-Guide: docs/guide/warehouse/06-schedule-retention.md; docs/guide/contracts.md
+Tasks thực hiện (docs/guide/warehouse/):
+- Task 06 (06-schedule-retention.md): Sơ đồ · Lưu/đọc archive_receipts và đánh dấu transition_journal đã archive.
+- Task 07 (07-reconciliation.md): 3.3 · Cung cấp trạng thái archive_receipts cho truy vấn ride_lifecycle.sql.
 """
 from __future__ import annotations
 
@@ -136,3 +138,7 @@ def mark_journal_archived(
                 (archive_id.strip(), replay_id.strip(), ids),
             )
             return int(cur.rowcount)
+
+
+if __name__ == "__main__":
+    print("[warehouse.archive_repository] Task 06 & 07: record_archive_receipt, read_archive_receipts, mark_journal_archived.")

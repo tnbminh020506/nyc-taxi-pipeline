@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -196,9 +197,10 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
         init_schema(cls.dsn)
 
     def test_full_warehouse_v2_flow(self) -> None:
-        scope = "test-scope-v2"
-        replay = "test-replay-v2"
-        ver = "v2-test-001"
+        run_tag = uuid.uuid4().hex[:8]
+        scope = f"test-scope-{run_tag}"
+        replay = f"test-replay-{run_tag}"
+        ver = f"v2-test-{run_tag}"
         ws = "2025-01-20T08:00:00-05:00"
         we = "2025-01-20T08:15:00-05:00"
 
@@ -437,8 +439,8 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
         self.assertEqual(blocked["blocked_reason"], "missing_committed_events_archive_receipt")
 
         # Ghi đủ 2 receipt committed -> retention dọn được
-        record_archive_receipt(self.dsn, {"archive_id": "arc-evt-1", "kind": "events", "status": "committed", "scope_id": scope, "replay_id": replay, "hdfs_path": "hdfs:///events.jsonl"})
-        record_archive_receipt(self.dsn, {"archive_id": "arc-jrn-1", "kind": "journal", "status": "committed", "scope_id": scope, "replay_id": replay, "hdfs_path": "hdfs:///journal.jsonl"})
+        record_archive_receipt(self.dsn, {"archive_id": f"arc-evt-{run_tag}", "kind": "events", "status": "committed", "scope_id": scope, "replay_id": replay, "hdfs_path": "hdfs:///events.jsonl"})
+        record_archive_receipt(self.dsn, {"archive_id": f"arc-jrn-{run_tag}", "kind": "journal", "status": "committed", "scope_id": scope, "replay_id": replay, "hdfs_path": "hdfs:///journal.jsonl"})
         cleaned = cleanup_operational_data(self.dsn, scope_id=scope, replay_id=replay, cutoff="2025-01-20T09:00:00-05:00")
         self.assertTrue(cleaned["executed"])
         self.assertGreaterEqual(cleaned["deleted_trips"], 1)

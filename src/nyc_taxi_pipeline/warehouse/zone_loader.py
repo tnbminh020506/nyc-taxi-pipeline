@@ -1,6 +1,7 @@
 """Bước 3.2 | Bảo | Nạp bảng tra khu vực (zone_lookup) và ranh giới vùng (zone_boundaries).
 
-Guide: docs/guide/warehouse/02-zone-lookup.md
+Tasks thực hiện (docs/guide/warehouse/):
+- Task 02 (02-zone-lookup.md): 3.2 · Nạp bảng tra và dữ liệu vùng.
 """
 from __future__ import annotations
 
@@ -318,3 +319,18 @@ def load_zone_lookup(
         len(boundary_errors),
     )
     return summary
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Nạp bảng tra taxi_zones từ CSV/GeoJSON/manifest (Task 02).")
+    parser.add_argument("--dsn", default=None, help="Chuỗi kết nối PostgreSQL.")
+    parser.add_argument("--csv", default=None, help="Đường dẫn file taxi_zone_lookup.csv.")
+    parser.add_argument("--boundaries", default=None, help="Đường dẫn file GeoJSON ranh giới vùng.")
+    parser.add_argument("--manifest", default=None, help="Đường dẫn manifest.json.")
+    args = parser.parse_args()
+    if args.csv or args.manifest:
+        print(json.dumps(load_zone_lookup(args.dsn, source=args.csv, boundaries_source=args.boundaries, manifest_path=args.manifest), ensure_ascii=False, indent=2))
+    else:
+        print("[warehouse.zone_loader] Dùng --csv <file> hoặc --manifest <file> để nạp taxi_zones.")

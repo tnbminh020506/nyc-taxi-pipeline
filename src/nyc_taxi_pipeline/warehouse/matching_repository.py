@@ -1,6 +1,8 @@
 """Bước 3.2 | Bảo | Giao dịch PostGIS ghép xe 1-1, điều phối, gia hạn và pickup outbox.
 
-Guide: docs/guide/warehouse/05-matching-transactions.md; docs/guide/contracts.md
+Tasks thực hiện (docs/guide/warehouse/):
+- Task 05 (05-matching-transactions.md): 3.2 · Giao dịch điều phối và pickup outbox (ST_DWithin 500m, reserve_pair, commit_dispatch, start_solo, reject_pair, extend_request, expire_requests).
+- Task 06 (06-schedule-retention.md): Sơ đồ · Tạo đồng thời pickup_outbox, scheduled_events và transition_journal trong cùng transaction chốt trip.
 """
 from __future__ import annotations
 
@@ -966,3 +968,7 @@ def expire_requests(
                 )
 
     return {"expired_requests": expired_ids, "expired_proposals": expired_proposals}
+
+
+if __name__ == "__main__":
+    print("[warehouse.matching_repository] Task 05 & 06: register_ride_request, find_candidates, reserve_pair, commit_dispatch, start_solo, reject_pair, extend_request, expire_requests.")

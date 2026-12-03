@@ -2,11 +2,30 @@
 
 Mình đã hoàn thiện toàn bộ **7 đầu mục Data Warehouse** theo bản thiết kế mới ngày 18/11 (`demo/mvp` commit `29e5954` — mô hình **3 Batch + 3 Stream + 3 Sự kiện**), đã test chạy thật trên **PostgreSQL 18 + PostGIS 3.6** và đẩy lên nhánh `demo/warehouse` (đồng bộ trực tiếp từ `demo/mvp` `29e5954`).
 
+- **Môi trường thống nhất:** Python 3.13 (tương thích 3.12+), JDK 17 (cho Spark khi tích hợp), PostgreSQL 18 + PostGIS 3.6.
+- **File test End-to-End duy nhất của phần Warehouse:** [`tests/e2e_warehouse.py`](../tests/e2e_warehouse.py) *(đã gọn sạch, không để nhiều file test vụn)*.
+
+---
+
+## 0. Bảng báo cáo tiến độ lần lượt từng Task (Task 01 → Task 07)
+
+| Task | Tên công việc (`docs/guide/warehouse/`) | Trạng thái | Các file triển khai (`.py` & `.sql`) |
+| :---: | :--- | :---: | :--- |
+| **01** | [3.1 · Schema phân tích và vận hành](guide/warehouse/01-schema.md) | **Đã hoàn thành** | [`connection.py`](../src/nyc_taxi_pipeline/warehouse/connection.py), [`sql/schema.sql`](../src/nyc_taxi_pipeline/warehouse/sql/schema.sql) |
+| **02** | [3.2 · Nạp bảng tra và dữ liệu vùng](guide/warehouse/02-zone-lookup.md) | **Đã hoàn thành** | [`zone_loader.py`](../src/nyc_taxi_pipeline/warehouse/zone_loader.py), [`sql/load/zone_lookup.sql`](../src/nyc_taxi_pipeline/warehouse/sql/load/zone_lookup.sql), [`connection.py`](../src/nyc_taxi_pipeline/warehouse/connection.py) |
+| **03** | [3.2 · Công bố sau ba batch](guide/warehouse/03-batch-publication.md) | **Đã hoàn thành** | [`batch_repository.py`](../src/nyc_taxi_pipeline/warehouse/batch_repository.py), [`sql/load/baseline.sql`](../src/nyc_taxi_pipeline/warehouse/sql/load/baseline.sql), [`sql/load/gradients.sql`](../src/nyc_taxi_pipeline/warehouse/sql/load/gradients.sql), [`sql/load/daily_pickups.sql`](../src/nyc_taxi_pipeline/warehouse/sql/load/daily_pickups.sql), [`sql/load/batch_windows.sql`](../src/nyc_taxi_pipeline/warehouse/sql/load/batch_windows.sql) |
+| **04** | [3.2 · Stream counts, phút và serving view](guide/warehouse/04-demand-storage.md) | **Đã hoàn thành** | [`demand_repository.py`](../src/nyc_taxi_pipeline/warehouse/demand_repository.py), [`minute_repository.py`](../src/nyc_taxi_pipeline/warehouse/minute_repository.py), [`batch_repository.py`](../src/nyc_taxi_pipeline/warehouse/batch_repository.py) *(đọc baseline/trend)*, [`sql/load/demand_windows.sql`](../src/nyc_taxi_pipeline/warehouse/sql/load/demand_windows.sql), [`sql/load/minute_counts.sql`](../src/nyc_taxi_pipeline/warehouse/sql/load/minute_counts.sql), [`sql/queries/traffic_dashboard.sql`](../src/nyc_taxi_pipeline/warehouse/sql/queries/traffic_dashboard.sql) |
+| **05** | [3.2 · Giao dịch điều phối và pickup outbox](guide/warehouse/05-matching-transactions.md) | **Đã hoàn thành** | [`matching_repository.py`](../src/nyc_taxi_pipeline/warehouse/matching_repository.py), [`schedule_repository.py`](../src/nyc_taxi_pipeline/warehouse/schedule_repository.py) *(claim/ack pickup outbox)*, [`sql/operations/matching.sql`](../src/nyc_taxi_pipeline/warehouse/sql/operations/matching.sql) |
+| **06** | [Sơ đồ · Outbox, hoàn tất và retention vận hành](guide/warehouse/06-schedule-retention.md) | **Đã hoàn thành** | [`schedule_repository.py`](../src/nyc_taxi_pipeline/warehouse/schedule_repository.py), [`archive_repository.py`](../src/nyc_taxi_pipeline/warehouse/archive_repository.py), [`retention.py`](../src/nyc_taxi_pipeline/warehouse/retention.py), [`matching_repository.py`](../src/nyc_taxi_pipeline/warehouse/matching_repository.py) *(tạo outbox/lịch)*, [`sql/operations/lifecycle.sql`](../src/nyc_taxi_pipeline/warehouse/sql/operations/lifecycle.sql), [`sql/operations/retention.sql`](../src/nyc_taxi_pipeline/warehouse/sql/operations/retention.sql) |
+| **07** | [3.3 · Đối soát batch–stream và dashboard](guide/warehouse/07-reconciliation.md) | **Đã hoàn thành** | [`sql/queries/compare_pickup_demand.sql`](../src/nyc_taxi_pipeline/warehouse/sql/queries/compare_pickup_demand.sql), [`sql/queries/demand_trends.sql`](../src/nyc_taxi_pipeline/warehouse/sql/queries/demand_trends.sql), [`sql/queries/traffic_dashboard.sql`](../src/nyc_taxi_pipeline/warehouse/sql/queries/traffic_dashboard.sql), [`sql/queries/ride_lifecycle.sql`](../src/nyc_taxi_pipeline/warehouse/sql/queries/ride_lifecycle.sql), [`sql/queries/reconcile_views.sql`](../src/nyc_taxi_pipeline/warehouse/sql/queries/reconcile_views.sql), [`demand_repository.py`](../src/nyc_taxi_pipeline/warehouse/demand_repository.py), [`minute_repository.py`](../src/nyc_taxi_pipeline/warehouse/minute_repository.py), [`archive_repository.py`](../src/nyc_taxi_pipeline/warehouse/archive_repository.py) |
+
+*(Tất cả 9 module `.py` đều đã gắn comment danh sách Task ở đầu file và có block `if __name__ == "__main__":` ở cuối file).*
+
 ---
 
 ## 1. Tổng quan phần Warehouse đã triển khai
 
-Toàn bộ 26 file khung `# TODO` trong [`src/nyc_taxi_pipeline/warehouse/`](../src/nyc_taxi_pipeline/warehouse/) (10 module Python + 16 file SQL) và bộ kiểm thử [`tests/test_warehouse_v2.py`](../tests/test_warehouse_v2.py) đã được triển khai theo đúng hợp đồng tại [`docs/guide/contracts.md`](guide/contracts.md):
+Toàn bộ 26 file khung `# TODO` trong [`src/nyc_taxi_pipeline/warehouse/`](../src/nyc_taxi_pipeline/warehouse/) (10 module Python + 16 file SQL) và file kiểm thử End-to-End [`tests/e2e_warehouse.py`](../tests/e2e_warehouse.py) đã được triển khai theo đúng hợp đồng tại [`docs/guide/contracts.md`](guide/contracts.md):
 
 ### 1.1. Kiến trúc 18 bảng PostgreSQL / PostGIS ([`schema.sql`](../src/nyc_taxi_pipeline/warehouse/sql/schema.sql))
 
@@ -73,7 +92,7 @@ Mình đã đọc trực tiếp `pickup_publisher.py`, `dropoff_simulator.py` v�
 
 ### Kết quả chạy kiểm thử thật trên PostgreSQL 18 + PostGIS 3.6
 
-- **Chạy [`tests/test_warehouse_v2.py`](../tests/test_warehouse_v2.py):** `Ran 7 tests in 5.721s — OK` (6 test hợp đồng offline + 1 test tích hợp end-to-end thật trên DB: nạp zone, barrier công bố 3 Batch, dual-writer S1/S2, chống ghi lùi phút `2→3→6→8`, ghép PostGIS 500m khác zone, khóa `claim_dropoff` trước `acknowledge_pickup`, đóng trip ghép khi đủ 2 người và chặn retention khi thiếu HDFS receipt).
+- **Chạy [`tests/e2e_warehouse.py`](../tests/e2e_warehouse.py):** `Ran 7 tests — OK` (6 test hợp đồng offline + 1 test tích hợp end-to-end thật trên DB: nạp zone, barrier công bố 3 Batch, dual-writer S1/S2, chống ghi lùi phút `2→3→6→8`, ghép PostGIS 500m khác zone, khóa `claim_dropoff` trước `acknowledge_pickup`, đóng trip ghép khi đủ 2 người và chặn retention khi thiếu HDFS receipt).
 - **Chạy trực tiếp 5/5 file SQL Bước 3.3 trên database `nyc_taxi`:**
 
 ```text
@@ -96,7 +115,7 @@ PostGIS version: 3.6 USE_GEOS=1 USE_PROJ=1 USE_STATS=1
 
 ```bash
 export POSTGRES_DSN="postgresql://postgres:<password>@localhost:5432/nyc_taxi"
-python -m unittest tests/test_warehouse_v2.py -v
+python -m unittest tests/e2e_warehouse.py -v
 ```
 
 *(Trên Windows PowerShell dùng `$env:POSTGRES_DSN = "postgresql://postgres:<password>@localhost:5432/nyc_taxi"`).*

@@ -1,6 +1,8 @@
 """Bước 3.2 | Bảo | Pickup Outbox, Lịch trả khách (khớp Chính's PickupRepository/DropoffRepository) & Hoàn tất chuyến.
 
-Guide: docs/guide/warehouse/06-schedule-retention.md; docs/guide/contracts.md
+Tasks thực hiện (docs/guide/warehouse/):
+- Task 05 (05-matching-transactions.md): 3.2 · Bàn giao claim_pickup / acknowledge_pickup cho pickup outbox.
+- Task 06 (06-schedule-retention.md): Sơ đồ · Outbox, lịch trả khách (claim_dropoff, acknowledge_dropoff, quarantine_dropoff) và complete_request.
 """
 from __future__ import annotations
 
@@ -353,3 +355,7 @@ class ScheduleRepository:
 
     def quarantine_dropoff(self, scheduled_event_id: str, lease_token: str, reason: str) -> None:
         quarantine_dropoff(self.conn_or_dsn, scheduled_event_id, lease_token, reason)
+
+
+if __name__ == "__main__":
+    print("[warehouse.schedule_repository] Task 05 & 06: ScheduleRepository (claim_pickup, acknowledge_pickup, claim_dropoff, acknowledge_dropoff, quarantine_dropoff) + complete_request.")

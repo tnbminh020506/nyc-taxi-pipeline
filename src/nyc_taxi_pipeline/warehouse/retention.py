@@ -1,6 +1,7 @@
 """Sơ đồ | Bảo | Dọn chi tiết vận hành có điều kiện (tuyệt đối không xóa dữ liệu phân tích & dedup đang bảo vệ).
 
-Guide: docs/guide/warehouse/06-schedule-retention.md; docs/guide/contracts.md
+Tasks thực hiện (docs/guide/warehouse/):
+- Task 06 (06-schedule-retention.md): Sơ đồ · Outbox, hoàn tất và retention vận hành (cleanup_operational_data).
 """
 from __future__ import annotations
 
@@ -132,3 +133,7 @@ def cleanup_operational_data(
         "deleted_proposals": deleted_proposals,
         "deleted_requests": deleted_requests,
     }
+
+
+if __name__ == "__main__":
+    print("[warehouse.retention] Task 06: cleanup_operational_data (chỉ chạy khi có đủ archive_receipts committed).")
