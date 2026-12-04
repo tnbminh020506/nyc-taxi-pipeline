@@ -7,6 +7,8 @@
 # - Chờ chốt G1–G3, G6 (docs/guide/pipeline/decisions.md); hiện làm theo cột Đề xuất.
 """Spark Batch: biến động nhu cầu giữa K cửa sổ 15 phút liên tiếp của ngày hiện tại.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.batch.demand_gradients``
+
 Chuỗi
 -----
 Mỗi lần chạy chỉ tính **một chuỗi mới nhất** (G1): ``K`` cửa sổ liền nhau theo thời gian tuyệt đối,
@@ -259,3 +261,55 @@ def stage_gradients(result: GradientResult, repository: BatchStagingRepository) 
     gradients, statuses = staging_rows(result)
     repository.stage_gradients(result.scope_id, result.batch_version, gradients, statuses)
     return len(gradients), len(statuses)
+
+
+def _demo() -> None:
+    from datetime import datetime, timedelta
+
+    from nyc_taxi_pipeline.pipeline.spark_session import build_spark
+
+    spark = build_spark("demo-gradients", master="local[2]", log_level="ERROR",
+                        conf={"spark.sql.shuffle.partitions": "2", "spark.ui.enabled": "false"})
+    try:
+        start = datetime.fromisoformat("2025-03-31T08:00:00-04:00")
+        rows = [
+            (f"{i}-{n}", (start + timedelta(minutes=15 * i, seconds=30)).isoformat(), 161, None)
+            for i, count in enumerate((20, 35, 65, 50)) for n in range(count)
+        ]
+        requests = spark.createDataFrame(
+            rows, "source_record_id string, t string, pickup_zone_id int, reject_reason string"
+        ).withColumn("requested_at", F.to_timestamp("t"))
+        midnight = int(datetime.fromisoformat("2025-03-31T00:00:00-04:00").timestamp())
+        covered = spark.createDataFrame([(midnight + 900 * i,) for i in range(48)], "e long").select(
+            F.timestamp_seconds("e").alias("window_start")
+        )
+
+        def run(cutoff, **over):
+            config = GradientConfig("demo", "v1", datetime.fromisoformat(cutoff), **over)
+            result = compute_gradients(requests, covered, config, zones=[161])
+            gradients, statuses = staging_rows(result)
+            result.release()
+            return [g["gradient"] for g in gradients], statuses[0]
+
+        values, status = run("2025-03-31T09:00:00-04:00")
+        print(f"20, 35, 65, 50 → {values} request/phút, {status['status']}")
+        assert values == [1.0, 2.0, -1.0] and status["status"] == SERIES_OK
+        shorter, _ = run("2025-03-31T09:00:00-04:00", K=3)
+        print(f"K=3 (35, 65, 50) → {shorter}")
+        assert shorter == [2.0, -1.0]
+        full = covered
+        covered = full.filter(F.hour("window_start") * 60 + F.minute("window_start") != 8 * 60 + 30)
+        values, status = run("2025-03-31T09:00:00-04:00")
+        print(f"thiếu độ phủ 08:30: {values}, {status['status']} ({status['reason']})")
+        assert values == [] and status["reason"] == REASON_COVERAGE_GAP
+        covered = full
+        values, status = run("2025-03-31T00:30:00-04:00")
+        print(f"đầu ngày (cutoff 00:30): {values}, {status['status']} ({status['reason']})")
+        assert values == [] and status["status"] == SERIES_INSUFFICIENT
+        print("OK")
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    _demo()

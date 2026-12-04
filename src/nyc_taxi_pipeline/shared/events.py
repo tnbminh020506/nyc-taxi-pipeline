@@ -3,6 +3,8 @@
 # Mạnh chủ trì; đổi hợp đồng phải trao đổi cả ba người (docs/guide/README.md).
 """Hợp đồng sự kiện Kafka ``schema_version = 2`` (ba loại sự kiện).
 
+Chạy thử: ``python -m nyc_taxi_pipeline.shared.events``
+
 Module chỉ khai báo tên hằng, schema JSON và khóa nghiệp vụ. Việc kiểm tra giá trị nằm ở
 ``pipeline/normalization.py``. Mọi thời gian trao đổi qua Kafka là chuỗi ISO 8601 **có offset**
 (hoặc ``Z``), nên schema khai báo chúng là ``StringType`` để chuẩn hóa còn phát hiện được chuỗi
@@ -118,3 +120,20 @@ BUSINESS_KEY: Dict[str, Tuple[str, ...]] = {
 
 # Khóa khử trùng tầng sự kiện, dùng cho mọi loại.
 EVENT_KEY: Tuple[str, ...] = ("replay_id", "event_id")
+
+
+def _demo() -> None:
+    sample = {"replay_id": "demo-01", "event_id": "e-1", "request_id": "r-1", "trip_id": "t-1"}
+    keys = {kind: tuple(sample[name] for name in BUSINESS_KEY[kind]) for kind in EVENT_TYPES}
+    for kind, key in keys.items():
+        print(f"{kind}: khóa nghiệp vụ {BUSINESS_KEY[kind]} = {key}, event time = {EVENT_TIME_COLUMN[kind]}")
+    assert keys == {
+        RIDE_REQUESTED: ("demo-01", "r-1"), PICKUP_COMPLETED: ("demo-01", "t-1"),
+        DROPOFF_COMPLETED: ("demo-01", "t-1", "r-1"),
+    }
+    assert EVENT_KEY == ("replay_id", "event_id")
+    print("OK")
+
+
+if __name__ == "__main__":
+    _demo()

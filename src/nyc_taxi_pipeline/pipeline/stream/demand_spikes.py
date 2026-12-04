@@ -7,6 +7,8 @@
 # - evaluated_at dùng đồng hồ mô phỏng khi chốt C10.
 """Spark Structured Streaming: cảnh báo khi số request của một vùng tăng đột ngột.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.stream.demand_spikes``
+
 ::
 
     router.route_events(...).requests ─► groupBy(replay_id, scope_id, vùng đón, window 15 giây).count()
@@ -454,3 +456,50 @@ def start_spike_alerts(
     if query_name:
         writer = writer.queryName(query_name)
     return writer.start()
+
+
+def _demo() -> None:
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as D
+    from nyc_taxi_pipeline.pipeline.stream.alert_publisher import InMemoryAlertPublisher
+
+    def bucket(clock, count, zone=161):
+        start = D.at(clock)
+        return {"replay_id": D.REPLAY, "scope_id": D.SCOPE, "zone_id": zone, "bucket_start": start.isoformat(),
+                "bucket_end": (start + timedelta(seconds=15)).isoformat(), "request_count": count}
+
+    def run(previous, current):
+        # Vùng 99 chỉ để đẩy tiến độ qua bucket kế tiếp.
+        rows = [bucket("08:00:00", 1, 99), bucket("08:00:30", current), bucket("08:00:45", 1, 99)]
+        if previous:
+            rows.append(bucket("08:00:15", previous))
+        result = process_spike_batch(rows, 0, InMemorySpikeRepository(), InMemoryAlertPublisher(),
+                                     SpikeConfig(1, k=2, M=5))
+        return [(a["previous_count"], a["current_count"], a["reason"]) for a in result.alerts if a["zone_id"] == 161]
+
+    first = process_spike_batch(
+        [bucket("08:00:00", 10), bucket("08:00:45", 1, 99)], 0, InMemorySpikeRepository(), InMemoryAlertPublisher(),
+        SpikeConfig(1, k=2, M=5))
+    print(f"bucket đầu phiên 10 request: {len(first.alerts)} cảnh báo")
+    assert first.alerts == []
+
+    repository, publisher = InMemorySpikeRepository(), InMemoryAlertPublisher()
+    batches = [
+        [bucket("08:00:00", 1, 99), bucket("08:00:15", 1), bucket("08:00:30", 2), bucket("08:00:45", 1, 99)],
+        [bucket("08:00:30", 7)],  # dữ liệu muộn đẩy tổng lên 7
+        [bucket("08:00:30", 9)],
+    ]
+    fired = [len(process_spike_batch(rows, i, repository, publisher, SpikeConfig(1, k=2, M=5)).alerts)
+             for i, rows in enumerate(batches)]
+    print(f"dữ liệu muộn: số cảnh báo mỗi lô {fired}")
+    assert fired == [0, 1, 0]
+
+    outcomes = {pair: run(*pair) for pair in ((3, 7), (3, 6), (0, 6))}
+    for (previous, current), alerts in outcomes.items():
+        print(f"k=2, M=5: {previous} → {current}: {alerts or 'không cảnh báo'}")
+    assert outcomes[3, 7] == [(3, 7, "ratio_and_minimum")]
+    assert outcomes[3, 6] == [] and outcomes[0, 6] == [(0, 6, "increase_from_zero")]
+    print("OK")
+
+
+if __name__ == "__main__":
+    _demo()

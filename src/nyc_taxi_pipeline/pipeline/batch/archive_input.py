@@ -2,6 +2,8 @@
 # Guide: docs/guide/pipeline/09-batch-summary.md; docs/guide/contracts.md, mục "Archive, độ phủ và đối soát"
 """Đọc archive snapshot (định dạng của ``ingestion/event_archive.py``) thành đầu vào chung của batch.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.batch.archive_input``
+
 Hai bước
 --------
 1. :func:`load_snapshot`: đọc và kiểm tra tệp ``<root>/archive/snapshots/<id>.json``.
@@ -534,3 +536,35 @@ def read_archive(spark: SparkSession, snapshot: Snapshot) -> ArchiveInput:
         quality=quality,
         checkpoints=(requests, pickups, dropoffs),
     )
+
+
+def _demo() -> None:
+    import tempfile
+
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as D
+    from nyc_taxi_pipeline.pipeline.spark_session import build_spark
+
+    spark = build_spark("demo-archive", master="local[2]", log_level="ERROR",
+                        conf={"spark.sql.shuffle.partitions": "2", "spark.ui.enabled": "false"})
+    try:
+        with tempfile.TemporaryDirectory() as root:
+            archive = D.sample_archive(root)
+            # Chỉ lấy offset [0, 9): hai dropoff ở offset 9 và 10 nằm ngoài snapshot.
+            ranges = [{"topic": D.TOPIC, "partition": 0, "offset_start": 0, "offset_end": 9}]
+            inputs = read_archive(spark, load_snapshot(spark, archive.snapshot(ranges=ranges)))
+            counts = (inputs.requests.count(), inputs.pickups.count(), inputs.dropoffs.count())
+            windows = inputs.covered_windows.count()
+            print(f"request, pickup, dropoff = {counts}; cửa sổ đủ độ phủ 08:00–09:00: {windows}")
+            assert counts == (6, 3, 0) and windows == 4, (counts, windows)
+            held = set(spark.sparkContext._jsc.getPersistentRDDs().keySet())
+            inputs.release()
+            left = set(spark.sparkContext._jsc.getPersistentRDDs().keySet())
+            print(f"release giải phóng {len(held - left)} RDD")
+            assert len(held - left) == 3
+            print("OK")
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    _demo()

@@ -2,6 +2,8 @@
 # Guide: docs/guide/pipeline/04-demand-alerts.md; docs/guide/contracts.md ("Hai loại cảnh báo")
 """Publisher cảnh báo. ``publish`` chỉ trả về khi mọi thông điệp đã được xác nhận.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.stream.alert_publisher``
+
 Lỗi thì để exception bay ra: micro-batch thất bại và kho chưa được ghi. Không có exactly-once xuyên
 Kafka/kho: retry có thể gửi lại cùng ``alert_id``, consumer khử trùng theo ID đó.
 """
@@ -102,3 +104,28 @@ class InMemoryAlertPublisher:
             self.failures -= 1
             raise ConnectionError("Kafka không xác nhận (lỗi giả lập)")
         self.published.extend(copies)
+
+
+def _demo() -> None:
+    alert = {"replay_id": "demo-01", "zone_id": 161, "alert_id": "a-1", "request_count": 21}
+    ConsoleAlertPublisher().publish([alert])
+
+    class Store:
+        recorded: List[Alert] = []
+
+        def record_alerts(self, alerts):
+            self.recorded.extend(alerts)
+
+    store = Store()
+    RecordingPublisher(InMemoryAlertPublisher(), store).publish([alert])
+    try:
+        RecordingPublisher(InMemoryAlertPublisher(failures=1), store).publish([alert])
+    except ConnectionError as error:
+        print(f"lỗi Kafka: {error}; kho API không ghi thêm")
+    print(f"RecordingPublisher ghi nhận {len(store.recorded)} cảnh báo đã ack, key={alert_key(alert)}")
+    assert store.recorded == [alert] and alert_key(alert) == "demo-01/161"
+    print("OK")
+
+
+if __name__ == "__main__":
+    _demo()

@@ -1,9 +1,9 @@
-# Bản chép phần logic của ingestion mà kho điều phối phải khớp, vì nhánh này chưa có các module đó.
-# Nguồn: nhánh origin/demo/ingestion, commit 3da82db:
-#   ingestion/pickup_publisher.py (publish_pickup), ingestion/dropoff_simulator.py (publish_dropoff),
-#   ingestion/kafka_publisher.py (event_key), ingestion/common.py (aware_time, json_bytes),
-#   ingestion/trip_rows.py (zone_id),
-#   ingestion/event_archive.py (_raw_record, _write_segment, _event_segment, archive_journal,
+# Bản chép phần logic của ingestion mà kho điều phối và e2e phải khớp, vì nhánh này chưa có các module đó.
+# Nguồn: nhánh origin/demo/ingestion, commit 7aa1cfd, trong src/nyc_taxi_pipeline/ingestion/:
+#   kafka_publisher/__init__.py (event_key, _require_ids, _require_point),
+#   kafka_publisher/pickup.py (KafkaAck, publish_pickup), dropoff_simulator/__init__.py (publish_dropoff),
+#   common.py (aware_time, json_bytes, stable_id, file_sha256), source_api/schema.py (zone_id),
+#   event_archive/__init__.py (_raw_record, _write_segment, _event_segment, archive_journal,
 #   _validate_admission, publish_snapshot, _read_admission). Kho HDFS thay bằng :class:`LocalStore`.
 # Khi ghép nhánh, thay tệp này bằng import module thật.
 from __future__ import annotations
@@ -56,7 +56,6 @@ def _require_point(event, leg, *, zone_optional=False):
 
 
 def event_key(event):
-    """Chỉ giữ phần dành cho pickup và dropoff."""
     _require_ids(event, "event_id", "replay_id", "scope_id", "event_type")
     kind = event["event_type"]
     if (event.get("schema_version") != 2 or kind not in EVENT_TIMES
@@ -64,6 +63,16 @@ def event_key(event):
         raise ValueError("Expected a v2 taxi event with a supported type and source_kind")
     if aware_time(event["event_at"]) != aware_time(event[EVENT_TIMES[kind]]):
         raise ValueError("event_at must equal the business timestamp")
+    if kind == "ride_requested":
+        _require_ids(event, "request_id")
+        _require_point(event, "pickup")
+        _require_point(event, "dropoff", zone_optional=True)
+        duration = event.get("source_duration_seconds")
+        if duration is not None and (type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0):
+            raise ValueError("Invalid source_duration_seconds")
+        if type(event.get("coordinates_simulated")) is not bool:
+            raise ValueError("Request requires coordinates_simulated")
+        return json_bytes([event["replay_id"], event["request_id"]])
     _require_ids(event, "trip_id")
     if kind == "pickup_completed":
         _require_ids(event, "outbox_id")
@@ -77,7 +86,7 @@ def event_key(event):
     else:
         _require_ids(event, "scheduled_event_id", "request_id")
         _require_point(event, "dropoff")
-    return json.dumps([event["replay_id"], event["trip_id"]]).encode("utf-8")
+    return json_bytes([event["replay_id"], event["trip_id"]])
 
 
 class FakePublisher:

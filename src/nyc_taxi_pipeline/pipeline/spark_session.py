@@ -5,7 +5,10 @@
 #
 # Đầu ra
 # - SparkSession có spark.sql.session.timeZone = America/New_York.
-"""Tạo SparkSession với múi giờ nghiệp vụ đã đặt sẵn."""
+"""Tạo SparkSession với múi giờ nghiệp vụ đã đặt sẵn.
+
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.spark_session``
+"""
 from __future__ import annotations
 
 from typing import Dict, Iterable, Mapping, Optional
@@ -18,6 +21,9 @@ DEFAULT_CONF = {
     # Dữ liệu demo nhỏ. 200 partition mặc định làm stream có state chạy chậm.
     # Lưu ý: số partition của một truy vấn stream được chốt trong checkpoint lần đầu chạy.
     "spark.sql.shuffle.partitions": "8",
+    # Spark 4 bật ANSI mặc định: cast chuỗi hỏng sẽ ném lỗi thay vì trả NULL. Normalization và batch dựa
+    # vào NULL để gán reject_reason, nên giữ hành vi cũ.
+    "spark.sql.ansi.enabled": "false",
 }
 
 
@@ -50,3 +56,21 @@ def build_spark(
     configure_session(spark)
     spark.sparkContext.setLogLevel(log_level)
     return spark
+
+
+def _demo() -> None:
+    spark = build_spark("demo-session", master="local[2]", log_level="ERROR", conf={"spark.ui.enabled": "false"})
+    try:
+        zone = spark.conf.get("spark.sql.session.timeZone")
+        ansi = spark.conf.get("spark.sql.ansi.enabled")
+        bad = spark.sql("SELECT CAST('abc' AS INT) AS x").first()["x"]
+        print(f"Spark {spark.version}, múi giờ {zone}, ANSI {ansi}, CAST('abc' AS INT) = {bad}")
+        assert (zone, ansi, bad) == (BUSINESS_TZ, "false", None)
+        assert parse_conf(["a=1", "b = x"]) == {"a": "1", "b": "x"}
+        print("OK")
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    _demo()

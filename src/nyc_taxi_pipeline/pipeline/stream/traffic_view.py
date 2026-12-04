@@ -9,6 +9,8 @@
 # - is_final của stream_window_counts cần Stream 1 chốt cửa sổ (chưa làm).
 """Spark Structured Streaming: số đếm vòng đời theo phút và theo cửa sổ 15 phút.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.stream.traffic_view``
+
 Một truy vấn, một writer (G19)
 ------------------------------
 ::
@@ -734,3 +736,65 @@ def start_lifecycle_counts(
     if query_name:
         writer = writer.queryName(query_name)
     return writer.start()
+
+
+def _demo() -> None:
+    from datetime import timedelta
+
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as D
+
+    def event(kind, clock, zone=161, trip_id=None, request_id=None, request_ids=None):
+        return {"event_type": kind, "replay_id": D.REPLAY, "scope_id": D.SCOPE, "event_time": D.local(clock),
+                "zone_id": zone, "trip_id": trip_id, "request_id": request_id, "request_ids": request_ids}
+
+    repository = InMemoryTrafficRepository()
+    config = LifecycleConfig(1, timedelta(0), ())
+    number, seen = 0, []
+    for batch_id, size in enumerate((2, 1, 3, 2)):
+        rows = [event("ride_requested", f"09:00:{10 * batch_id + i:02d}", request_id=f"r{number + i}")
+                for i in range(size)]
+        number += size
+        process_lifecycle_batch(rows, batch_id, repository, config)
+        seen.append(repository.read_minute_counts(D.REPLAY)[0]["request_count"])
+    print(f"delta 2, 1, 3, 2 → tổng tuyệt đối {seen}")
+    assert seen == [2, 3, 6, 8]
+    process_lifecycle_batch(rows, 3, repository, config)  # retry lô cuối
+    [stored_row] = repository.read_minute_counts(D.REPLAY)
+    stale = {k: v for k, v in stored_row.items() if k in MINUTE_ROW_COLUMNS}
+    repository.upsert_minute_total(D.REPLAY, [{**stale, "request_count": 0}], update_version=1)  # writer cũ
+    after = repository.read_minute_counts(D.REPLAY)[0]["request_count"]
+    print(f"sau retry và một lần ghi version cũ: {after}")
+    assert after == 8
+
+    repository = InMemoryTrafficRepository()
+    rows = [event("pickup_completed", f"{8 + m // 60:02d}:{m % 60:02d}:30", trip_id=f"m{m}", request_ids=["x"])
+            for m in range(61)]
+    process_lifecycle_batch(rows, 0, repository, config)
+    [view] = serving_view(repository.read_minute_counts(D.REPLAY), D.at("09:00"))
+    stored = len(repository.read_minute_counts(D.REPLAY))
+    print(f"61 phút dữ liệu, view lúc 09:00: {view['pickup_trip_count_60m']} pickup trong 60 phút "
+          f"({view['final_minutes']} phút chốt); kho còn {stored} phút")
+    assert (view["pickup_trip_count_60m"], view["final_minutes"], stored) == (60, 60, 61)
+
+    repository = InMemoryTrafficRepository()
+    rows = [event("pickup_completed", "08:05", trip_id="t", request_ids=["a", "b"]),
+            event("dropoff_completed", "08:10", 230, trip_id="t", request_id="a"),
+            event("dropoff_completed", "08:20", 42, trip_id="t", request_id="b")]
+    process_lifecycle_batch(rows, 0, repository, config)
+    totals = [sum(r[name] for r in repository.read_minute_counts(D.REPLAY)) for name in MINUTE_COUNTS]
+    print(f"trip ghép: {dict(zip(MINUTE_COUNTS, totals))}")
+    assert totals == [0, 1, 2, 1, 1], totals
+
+    repository = InMemoryTrafficRepository()
+    patient = LifecycleConfig(1, timedelta(hours=1), ())
+    process_lifecycle_batch(rows[1:], 0, repository, patient)  # hai dropoff đến trước
+    early = sum(r["completed_trip_count"] for r in repository.read_minute_counts(D.REPLAY))
+    process_lifecycle_batch(rows[:1], 1, repository, patient)
+    late = sum(r["completed_trip_count"] for r in repository.read_minute_counts(D.REPLAY))
+    print(f"dropoff đến trước pickup: completed_trip {early} → {late}")
+    assert (early, late) == (0, 1)
+    print("OK")
+
+
+if __name__ == "__main__":
+    _demo()

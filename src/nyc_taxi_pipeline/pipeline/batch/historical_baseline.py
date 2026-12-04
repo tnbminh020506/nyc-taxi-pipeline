@@ -9,6 +9,8 @@
 #   mơ hồ mà ingestion loại. Bỏ phần này nếu coverage của Chính tự loại các khoảng đó.
 """Spark Batch: hai baseline nhu cầu theo vùng và khung 15 phút.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.batch.historical_baseline``
+
 Ba phần
 -------
 1. **Hàm lõi** :func:`compute_baselines`: nhận bảng request đã chuẩn hóa, tập cửa sổ đủ độ phủ,
@@ -681,3 +683,44 @@ def write_baseline(baseline: DataFrame, output_uri: str, fmt: str = "csv") -> No
         baseline.write.mode("overwrite").parquet(output_uri)
     else:
         raise ValueError(f"Định dạng đầu ra không hỗ trợ: {fmt}")
+
+
+def _demo() -> None:
+    from datetime import date
+
+    from nyc_taxi_pipeline.pipeline.spark_session import build_spark
+
+    spark = build_spark("demo-baseline", master="local[2]", log_level="ERROR",
+                        conf={"spark.sql.shuffle.partitions": "2", "spark.ui.enabled": "false"})
+    try:
+        # Ba ngày đủ độ phủ ở khung 08:00: thứ Hai 06/01 (1 request), thứ Hai 13/01 (3), thứ Ba 14/01 (0).
+        times = ["2025-01-06T08:01:00-05:00"] + [f"2025-01-13T08:0{i}:00-05:00" for i in (1, 2, 3)]
+        rows = [(f"r{i}", t, 161, None) for i, t in enumerate(times)]
+        rows.append(rows[0])  # dòng lặp: không tăng mẫu
+        rows.append(("future", "2025-01-27T08:01:00-05:00", 161, None))  # sau ngày áp dụng: không dùng
+        requests = spark.createDataFrame(
+            rows,
+            "source_record_id string, t string, pickup_zone_id int, reject_reason string",
+        ).withColumn("requested_at", F.to_timestamp("t"))
+        covered = spark.createDataFrame(
+            [(f"2025-01-{day}T08:00:00-05:00",) for day in ("06", "13", "14", "27")], "t string"
+        ).select(F.to_timestamp("t").alias("window_start"))
+        day = date(2025, 1, 20)
+        config = BaselineConfig("demo", "v1", parse_timestamp("2025-01-20T00:00:00-05:00", "cutoff"), (day,))
+        result = compute_baselines(requests, covered, config, zones=[161])
+        cells = {(r["baseline_type"], r["slot_15m"]): r for r in result.rows.collect()}
+        for kind in BASELINE_TYPES:
+            row = cells[kind, 32]
+            print(f"{kind} slot 32: {row['request_sum']} request / {row['reference_windows']} = {row['baseline_value']}")
+        print(f"slot 40 không có mẫu: {cells[ALL_DAYS, 40]['baseline_value']}")
+        assert cells[SAME_WEEKDAY, 32]["baseline_value"] == 2.0
+        assert abs(cells[ALL_DAYS, 32]["baseline_value"] - 4 / 3) < 1e-9
+        assert cells[ALL_DAYS, 40]["baseline_value"] is None
+        result.release()
+        print("OK")
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    _demo()

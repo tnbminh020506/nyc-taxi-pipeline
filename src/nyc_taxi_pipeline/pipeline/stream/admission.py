@@ -6,6 +6,8 @@
 # TODO: kho thật của warehouse/ (Bảo) thay InMemoryAdmissionRepository.
 """Ghi admission ledger từ sự kiện **trước** khử trùng.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.stream.admission``
+
 ::
 
     router.prepare_events (giữ metadata Kafka) ─► foreachBatch ─► process_admission_batch ─► journal
@@ -442,3 +444,40 @@ def start_admission(
     if query_name:
         writer = writer.queryName(query_name)
     return writer.start()
+
+
+def _demo() -> None:
+    import json
+
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as D
+
+    def row(offset, event_id, clock, reason=None):
+        raw = D.ride(event_id, D.local(clock), event_id=event_id)
+        return {
+            "kafka_topic": D.TOPIC, "kafka_partition": 0, "kafka_offset": offset,
+            "kafka_timestamp": "2025-03-31T16:00:00.000000+00:00", "raw_value": json.dumps(raw),
+            "replay_id": D.REPLAY, "scope_id": D.SCOPE, "event_id": event_id, "event_type": "ride_requested",
+            "event_time": D.local(clock), "reject_reason": reason, "is_other_replay": False,
+            "request_id": event_id, "trip_id": None, "session": D.REPLAY,
+        }
+
+    repository = InMemoryAdmissionRepository()
+    config = AdmissionConfig(D.POLICY, D.SCOPE)
+    process_admission_batch([row(0, "a", "08:01"), row(1, "b", "09:30")], 0, repository, config)
+    process_admission_batch(
+        [row(2, "a", "08:01"), row(3, "late", "08:10"), row(4, "bad", "09:00", "missing_pickup_zone_id")],
+        1, repository, config,
+    )
+    decisions = {e["offset"]: (e["decision"], e["reason"]) for e in repository.list_admissions(D.REPLAY)}
+    for offset, decision in sorted(decisions.items()):
+        print(f"offset {offset}: {decision}")
+    assert [d[0] for _, d in sorted(decisions.items())] == [
+        "accepted", "accepted", "duplicate", "quarantined", "quarantined"]
+    statement = coverage_statement(repository, D.REPLAY, D.at("08:00"))
+    print(f"coverage: {statement}")  # mốc = 09:30 − 1 giờ
+    assert statement["status"] == "confirmed" and statement["range_end"] == "2025-03-31T12:30:00+00:00"
+    print("OK")
+
+
+if __name__ == "__main__":
+    _demo()

@@ -5,6 +5,8 @@
 # điểm B2, B3, G18; bảng trạng thái chuỗi gradient: G2; cột độ phủ của daily_pickup_averages: B8).
 """Staging kết quả batch và công bố nguyên tử theo ``(scope_id, batch_version)``.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.batch.staging``
+
 Thứ tự của một lượt::
 
     begin_batch_run → stage_baselines / stage_gradients / stage_daily_pickups → publish_batch_run
@@ -272,3 +274,29 @@ class InMemoryStagingRepository:
     def published_daily_pickups(self, scope_id: str, batch_version: str) -> List[Row]:
         self._require_published(scope_id, batch_version)
         return self.staged_daily_pickups(scope_id, batch_version)
+
+
+def _demo() -> None:
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as D
+
+    repository = InMemoryStagingRepository()
+    D.publish_sample(repository, "v1")
+    versions = repository.published_versions(D.SCOPE)
+    print(f"đã công bố: {versions}, baseline: {len(repository.published_baselines(D.SCOPE, 'v1'))} dòng")
+    assert versions == ["v1"] and len(repository.published_baselines(D.SCOPE, "v1")) == 2
+
+    run = {key: repository.batch_run(D.SCOPE, "v1")[key] for key in (
+        "input_snapshot_id", "cutoff", "snapshot_cutoff", "archive_offset_ranges", "admission_policy_version",
+        "coverage")}
+    repository.begin_batch_run(D.SCOPE, "v2", run)
+    repository.stage_daily_pickups(D.SCOPE, "v2", [])
+    repository.mark_batch_failed(D.SCOPE, "v2", "B2", "lỗi giả lập")
+    record = repository.batch_run(D.SCOPE, "v2")
+    print(f"v2: {record['publication_status']} ở {record['failed_branch']}; "
+          f"công bố vẫn là {repository.published_versions(D.SCOPE)}")
+    assert record["publication_status"] == "failed" and repository.published_versions(D.SCOPE) == ["v1"]
+    print("OK")
+
+
+if __name__ == "__main__":
+    _demo()

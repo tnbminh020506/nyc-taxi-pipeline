@@ -1,0 +1,7 @@
+# Phần pipeline (Mạnh): Python 3.13 và JDK 17. Giữ khớp docker/spark/Dockerfile.
+# Cài trực tiếp trên máy hoặc CI Linux:  python -m pip install -r requirements-pipeline.txt
+# Chạy stream với Kafka ngoài image còn cần connector spark-sql-kafka-0-10_2.13:4.0.1 (spark.jars.packages).
+pyspark==4.0.1
+py4j==0.10.9.9
+psycopg2-binary==2.9.10
+pytest==8.3.5

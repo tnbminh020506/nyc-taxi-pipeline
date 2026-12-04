@@ -5,6 +5,8 @@
 # InMemoryStagingRepository; Stream 1 đọc gradient đã công bố (read_latest_trend).
 """Một lượt batch trên một archive snapshot.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.batch.orchestrator``
+
 Các bước của :func:`run_batch_cycle`
 -----------------------------------
 1. Cutoff hiệu lực (G16, :func:`effective_cutoff`): ``confirmed`` lấy
@@ -403,3 +405,47 @@ def run_batch_cycle(
             inputs.release()
     report.publication_status = S.RUN_PUBLISHED
     return report
+
+
+def _demo() -> None:
+    import tempfile
+
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as D
+    from nyc_taxi_pipeline.pipeline.spark_session import build_spark
+
+    spark = build_spark("demo-orchestrator", master="local[2]", log_level="ERROR",
+                        conf={"spark.sql.shuffle.partitions": "2", "spark.ui.enabled": "false"})
+    try:
+        with tempfile.TemporaryDirectory() as root:
+            snapshot = AI.load_snapshot(spark, D.sample_archive(root).snapshot())
+            config = BatchRunConfig(range_start=D.at("08:00"), zones=(161,), include_previous_day=False)
+            repository = S.InMemoryStagingRepository()
+
+            original = HB.compute_baselines
+            HB.compute_baselines = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("hỏng B1 (giả lập)"))
+            try:
+                run_batch_cycle(spark, snapshot, config, repository)
+            except RuntimeError as error:
+                print(f"lượt 1: {error}; công bố: {repository.published_versions(D.SCOPE)}")
+            finally:
+                HB.compute_baselines = original
+            assert repository.published_versions(D.SCOPE) == []
+
+            report = run_batch_cycle(spark, snapshot, config, repository)
+            print(f"lượt 2: {report.publication_status}, {report.rows}")
+            assert report.publication_status == "published"
+            gradients, _ = repository.published_gradients(D.SCOPE, f"run-{D.SNAPSHOT_ID}")
+            daily = repository.published_daily_pickups(D.SCOPE, f"run-{D.SNAPSHOT_ID}")
+            print(f"gradient: {[g['gradient'] for g in gradients]}, pickup TB: {daily[0]['average_pickup_trips']}")
+            assert [g["current_count"] for g in gradients] == [0, 1, 2]
+            assert daily[0]["average_pickup_trips"] == 1.5
+            again = run_batch_cycle(spark, snapshot, config, repository)
+            print(f"chạy lại version đã publish: already_published={again.already_published}")
+            assert again.already_published
+            print("OK")
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    _demo()

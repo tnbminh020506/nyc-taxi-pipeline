@@ -5,6 +5,8 @@
 # timestamp) trên mọi nhánh để ghi ledger; việc ghi ledger và dedupe vĩnh viễn thuộc warehouse.
 """Đọc sự kiện từ Kafka hoặc JSON Lines, kiểm tra, lọc phiên, khử trùng và chia nhánh.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.stream.router``
+
 Luồng xử lý
 -----------
 ::
@@ -237,7 +239,7 @@ def read_jsonl_events(spark: SparkSession, input_dir: str, max_files_per_trigger
 # ---------------------------------------------------------------------------
 def _is_dedupe_operator(op: Dict[str, Any]) -> bool:
     # Tên operator của dropDuplicates là "dedupe"; dropDuplicatesWithinWatermark có thể khác
-    # (xem test_progress_operator_name_of_dedupe_within_watermark), nên so khớp theo tiền tố.
+    # (tùy loại state), nên so khớp theo tiền tố.
     return str(op.get("operatorName") or "").startswith("dedupe")
 
 
@@ -252,6 +254,8 @@ def summarize_progress(progress: Dict[str, Any]) -> Dict[str, Any]:
         "watermark": (progress.get("eventTime") or {}).get("watermark"),
     }
     observed = (progress.get("observedMetrics") or {}).get(QUALITY_METRICS_NAME) or {}
+    if hasattr(observed, "asDict"):  # PySpark 4 trả Row; bản 3.5 trả dict
+        observed = observed.asDict()
     for key, value in observed.items():
         summary[key] = int(value or 0)
     duplicates = 0
@@ -310,3 +314,33 @@ def wait_and_log(
     if query.exception() is not None:
         raise RuntimeError(f"Truy vấn stream dừng vì lỗi: {query.exception()}")
     return summaries
+
+
+def _demo() -> None:
+    import json
+
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as D
+    from nyc_taxi_pipeline.pipeline.spark_session import build_spark
+
+    spark = build_spark("demo-router", master="local[2]", log_level="ERROR",
+                        conf={"spark.sql.shuffle.partitions": "2", "spark.ui.enabled": "false"})
+    try:
+        events = [
+            D.ride("a", D.local("08:01")), D.ride("a", D.local("08:01")),  # gửi lại
+            D.ride("a", D.local("08:01"), event_id="other-id"),  # trùng khóa nghiệp vụ
+            D.ride("b", D.local("08:02")),
+            D.pickup("t", ["a", "b"], D.local("08:05")), D.dropoff("t", "a", D.local("08:15")),
+            D.ride("bad", D.local("08:03"), pickup_zone_id=None),
+        ]
+        raw = spark.createDataFrame([(json.dumps(e),) for e in events], "value string")
+        routed = route_events(raw, D.REPLAY)
+        counts = {name: getattr(routed, name).count() for name in ("requests", "pickups", "dropoffs", "rejected")}
+        print(f"{len(events)} dòng vào → {counts}")
+        assert counts == {"requests": 2, "pickups": 1, "dropoffs": 1, "rejected": 1}, counts
+        print("OK")  # pickup không làm tăng số request
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    _demo()

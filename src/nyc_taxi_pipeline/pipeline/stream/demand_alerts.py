@@ -9,6 +9,8 @@
 # - Thay repository giả bằng repository của warehouse/ (decisions.md B4, B5, B9).
 """Spark Structured Streaming: đếm request 15 phút và cảnh báo vượt baseline.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.stream.demand_alerts``
+
 ::
 
     router.route_events(...).requests ─► groupBy(replay_id, scope_id, vùng đón, window 15 phút).count()
@@ -497,3 +499,84 @@ def start_replay_counts(
     if query_name:
         writer = writer.queryName(query_name)
     return writer.start()
+
+
+def _demo() -> None:
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as D
+    from nyc_taxi_pipeline.pipeline.stream.alert_publisher import InMemoryAlertPublisher
+    from nyc_taxi_pipeline.pipeline.stream.request_repository import InMemoryStreamRepository
+
+    repository = InMemoryStreamRepository()
+    repository.load_baselines([
+        {"scope_id": D.SCOPE, "batch_version": "v1", "baseline_type": kind, "zone_id": 161, "slot_15m": 32,
+         "weekday_key": key, "applies_on": D.D, "reference_windows": 4, "baseline_value": value}
+        for kind, key, value in (("all_days", 0, 20.0), ("same_weekday", 1, 25.0))
+    ])
+
+    def run(count, batch_id, publisher):
+        row = {"replay_id": D.REPLAY, "scope_id": D.SCOPE, "zone_id": 161, "window_start": D.local("08:00"),
+               "window_end": D.local("08:15"), "request_count": count}
+        return process_request_batch([row], batch_id, repository, publisher, AlertConfig(writer_generation=1))
+
+    publisher = InMemoryAlertPublisher()
+    fired = {}
+    for batch_id, count in enumerate((20, 21, 25, 26)):
+        alerts = run(count, batch_id, publisher).alerts
+        fired[count] = [c["baseline_type"] for a in alerts for c in a["conditions"]]
+        print(f"count {count} (baseline 20/25) → cảnh báo {fired[count]}")
+    assert fired == {20: [], 21: ["all_days"], 25: [], 26: ["same_weekday"]}
+
+    assert run(26, 3, publisher).alerts == [] and len(publisher.published) == 2  # retry cùng lô: không báo lặp
+    repository.load_baselines([
+        {"scope_id": D.SCOPE, "batch_version": "v2", "baseline_type": "all_days", "zone_id": 161, "slot_15m": 32,
+         "weekday_key": 0, "applies_on": D.D, "reference_windows": 4, "baseline_value": 100.0}
+    ])
+    run(27, 4, publisher)
+    [window] = repository.written_windows()
+    print(f"publish v2 giữa khung: ô vẫn giữ baseline {window['all_days_baseline_value']} "
+          f"({window['all_days_batch_version']})")
+    assert (window["all_days_baseline_value"], window["all_days_batch_version"]) == (20.0, "v1")
+
+    merged = InMemoryStreamRepository()
+    merged.load_baselines([
+        {"scope_id": D.SCOPE, "batch_version": "v1", "baseline_type": kind, "zone_id": 161, "slot_15m": 32,
+         "weekday_key": key, "applies_on": D.D, "reference_windows": 4, "baseline_value": value}
+        for kind, key, value in (("all_days", 0, 20.0), ("same_weekday", 1, 25.0))
+    ])
+    both = process_request_batch(
+        [{"replay_id": D.REPLAY, "scope_id": D.SCOPE, "zone_id": 161, "window_start": D.local("08:00"),
+          "window_end": D.local("08:15"), "request_count": 26}], 0, merged, InMemoryAlertPublisher(),
+        AlertConfig(writer_generation=1),
+    ).alerts
+    print(f"một lần vượt cả hai ngưỡng → {len(both)} thông điệp, {len(both[0]['conditions'])} điều kiện")
+    assert len(both) == 1 and len(both[0]["conditions"]) == 2
+
+    # Lỗi Kafka khi vượt ngưỡng: ô đã có giữ nguyên tổng; ô mới chỉ có dòng ghi trước với tổng 0.
+    broken = InMemoryStreamRepository()
+    broken.load_baselines([
+        {"scope_id": D.SCOPE, "batch_version": "v1", "baseline_type": "all_days", "zone_id": zone, "slot_15m": 32,
+         "weekday_key": 0, "applies_on": D.D, "reference_windows": 4, "baseline_value": 20.0}
+        for zone in (161, 230)
+    ])
+
+    def batch(batch_id, counts, publisher):
+        rows = [{"replay_id": D.REPLAY, "scope_id": D.SCOPE, "zone_id": zone, "window_start": D.local("08:00"),
+                 "window_end": D.local("08:15"), "request_count": count} for zone, count in counts]
+        process_request_batch(rows, batch_id, broken, publisher, AlertConfig(writer_generation=1))
+
+    def totals():
+        return {r["zone_id"]: r["request_count"] for r in broken.written_windows()}
+
+    batch(0, [(161, 19)], InMemoryAlertPublisher())
+    try:
+        batch(1, [(161, 26), (230, 3)], InMemoryAlertPublisher(failures=1))
+    except ConnectionError as error:
+        print(f"{error}; tổng trong kho sau lỗi: {totals()}")
+    else:
+        raise AssertionError("phải lỗi khi Kafka không ack")
+    assert totals() == {161: 19, 230: 0}
+    print("OK")
+
+
+if __name__ == "__main__":
+    _demo()

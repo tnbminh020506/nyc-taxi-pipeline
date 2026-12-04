@@ -2,6 +2,8 @@
 # Guide: docs/guide/contracts.md, mục "Grain và bảng phân tích"
 """Quy tắc đầu vào chung của Batch 1, 2, 3.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.batch.common``
+
 Mỗi batch đếm sự kiện (request hoặc lượt đón) theo ``(zone_id, cửa sổ 15 phút)``:
 
 1. gắn lý do loại cho từng dòng (:func:`reason_column`);
@@ -280,3 +282,36 @@ def python_rows(
                 item[name] = _EPOCH + timedelta(microseconds=item[name])
         out.append(item)
     return out
+
+
+def _demo() -> None:
+    from nyc_taxi_pipeline.pipeline.spark_session import build_spark
+
+    spark = build_spark("demo-common", master="local[2]", log_level="ERROR",
+                        conf={"spark.sql.shuffle.partitions": "2", "spark.ui.enabled": "false"})
+    try:
+        cutoff = datetime.fromisoformat("2025-03-09T09:07:00-04:00")  # ngày đổi giờ mùa hè: ngày dài 23 giờ
+        validate_run("demo", "v1", cutoff)
+        day = current_day(spark, cutoff)
+        closed = day.closed_window_starts()
+        print(f"ngày {day}: {len(closed)} cửa sổ đã đóng đến 09:07")
+        assert len(closed) == 32  # 00:00–09:00 thiếu một giờ → 8 giờ
+        frame = spark.createDataFrame([("demo",), ("other",)], "scope_id string")
+        try:
+            check_scope(frame, "demo", F.lit(None).cast("string"))
+        except ValueError as error:
+            print(f"scope lạ bị từ chối: {error}")
+        else:
+            raise AssertionError("phải từ chối scope lạ")
+        try:
+            validate_run("demo", " v1", cutoff)
+        except ValueError:
+            print("OK")
+        else:
+            raise AssertionError("phải từ chối batch_version có khoảng trắng")
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    _demo()

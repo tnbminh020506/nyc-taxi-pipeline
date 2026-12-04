@@ -8,6 +8,8 @@
 # chuyển trạng thái trip phải xảy ra dưới cùng khóa/giao dịch với dữ liệu điều phối.
 """Ghép hai request, chốt trip và theo dõi vòng đời.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.stream.ride_matching``
+
 Trạng thái (G25)
 ----------------
 ::
@@ -1224,3 +1226,69 @@ def start_matching(
     if query_name:
         writer = writer.queryName(query_name)
     return writer.start()
+
+
+def _demo() -> None:
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as D
+
+    repository = InMemoryMatchingRepository()
+    config = MatchingConfig(extension_duration=timedelta(seconds=120))
+    clock = FixedClock(D.utc("08:01"))
+    requests = [
+        {"replay_id": D.REPLAY, "request_id": rid, "scope_id": D.SCOPE, "requested_at": D.utc("08:00"),
+         "pickup_zone_id": 161, "pickup_lat": lat, "pickup_lon": -73.98, "dropoff_zone_id": 230,
+         "dropoff_lat": 40.69, "dropoff_lon": -73.95, "source_duration_seconds": 600, "match_eligible": True,
+         "match_ineligible_reason": None}
+        for rid, lat in (("A", 40.75), ("B", 40.751))  # cách nhau khoảng 111 m
+    ]
+    repository.register_requests(requests, config.initial_wait)
+    [proposal_id] = matching_tick(repository, clock, config).proposed
+    print(f"đề xuất {repository.get_proposal(D.REPLAY, proposal_id)['request_ids']}")
+    versions = {rid: repository.get_request(D.REPLAY, rid)["version"] for rid in "AB"}
+
+    def consent(rid):
+        try:
+            repository.submit_consent(D.REPLAY, rid, f"consent-{rid}", clock.now(), versions[rid], f"c-{rid}")
+        except DispatchError as error:  # version đổi do người kia: đọc lại rồi gửi
+            assert error.code == "version_conflict", error
+            version = repository.get_request(D.REPLAY, rid)["version"]
+            repository.submit_consent(D.REPLAY, rid, f"consent-{rid}", clock.now(), version, f"c2-{rid}")
+
+    threads = [threading.Thread(target=consent, args=(rid,)) for rid in "AB"]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    matching_tick(repository, clock, config)
+    matching_tick(repository, clock, config)  # gọi lặp không tạo thêm
+    [trip] = repository.list_trips(D.REPLAY)
+    print(f"trip {trip['trip_mode']} {trip['request_ids']}, outbox pickup: {len(repository.list_outbox())}, "
+          f"lịch trả: {len(repository.list_schedule())}")
+    assert (trip["trip_mode"], trip["request_ids"]) == ("shared", ["A", "B"])
+    assert len(repository.list_outbox()) == 1 and len(repository.list_schedule()) == 2
+    assert repository.record_pickup(D.REPLAY, trip["trip_id"], ["A", "B"], clock.now()) == "applied"
+    assert repository.record_pickup(D.REPLAY, trip["trip_id"], ["A", "B"], clock.now()) == "duplicate"
+    alone = {**requests[0], "request_id": "C", "pickup_lat": 40.9, "requested_at": D.utc("08:00")}
+    repository.register_requests([alone], config.initial_wait)
+    clock.advance(minutes=10)
+    expired = matching_tick(repository, clock, config).expired  # không có sự kiện mới nào
+    print(f"sau 10 phút không có sự kiện: hết hạn {expired}")
+    assert expired == ["C"]
+    other = InMemoryMatchingRepository()
+    other.register_requests([requests[0], {**requests[1], "pickup_lat": 40.756}], config.initial_wait)  # ~670 m
+    assert matching_tick(other, FixedClock(D.utc("08:01")), config).proposed == []
+    print("cách nhau hơn 500 m: không đề xuất")
+
+    early = InMemoryMatchingRepository()
+    early.register_requests(requests, config.initial_wait)
+    for rid in "AB":  # đồng ý trước khi có đề xuất
+        version = early.get_request(D.REPLAY, rid)["version"]
+        early.submit_consent(D.REPLAY, rid, f"consent-{rid}", D.utc("08:01"), version, f"early-{rid}")
+    matching_tick(early, FixedClock(D.utc("08:01")), config)
+    print(f"đồng ý trước đề xuất: {len(early.list_trips(D.REPLAY))} trip, không hỏi lại")
+    assert len(early.list_trips(D.REPLAY)) == 1
+    print("OK")
+
+
+if __name__ == "__main__":
+    _demo()

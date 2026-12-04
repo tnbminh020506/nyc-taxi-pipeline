@@ -5,6 +5,8 @@
 # đồng DispatchService và ReadService (decisions.md G26).
 """API điều phối (nhận quyết định đã có từ phía người dùng) và API đọc cho dashboard.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.service.api``
+
 :class:`DispatchService` và :class:`ReadService` là hợp đồng chính (Python thuần). Mọi quyết định được kho
 kiểm lại dưới khóa; dịch vụ không tự phát pickup và không hỏi lại đồng ý.
 
@@ -523,3 +525,94 @@ def start_server(
     thread = threading.Thread(target=server.serve_forever, name="dispatch-api", daemon=True)
     thread.start()
     return server, thread
+
+
+def _demo() -> None:
+    import json
+    from datetime import timedelta
+    from urllib.error import HTTPError
+    from urllib.request import ProxyHandler, Request, build_opener
+
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as D
+
+    repository = M.InMemoryMatchingRepository()
+    config = M.MatchingConfig(extension_duration=timedelta(seconds=120))
+    clock = M.FixedClock(D.utc("08:01"))
+    repository.register_requests([
+        {"replay_id": D.REPLAY, "request_id": rid, "scope_id": D.SCOPE, "requested_at": D.utc("08:00"),
+         "pickup_zone_id": 161, "pickup_lat": 40.75, "pickup_lon": -73.98, "dropoff_zone_id": 230,
+         "dropoff_lat": 40.69, "dropoff_lon": -73.95, "source_duration_seconds": 600, "match_eligible": True,
+         "match_ineligible_reason": None}
+        for rid in "AB"
+    ], config.initial_wait)
+    repository.register_requests([
+        {"replay_id": D.REPLAY, "request_id": "C", "scope_id": D.SCOPE, "requested_at": D.utc("08:00"),
+         "pickup_zone_id": 161, "pickup_lat": 40.9, "pickup_lon": -73.98, "dropoff_zone_id": 230,
+         "dropoff_lat": 40.69, "dropoff_lon": -73.95, "source_duration_seconds": 600, "match_eligible": True,
+         "match_ineligible_reason": None}
+    ], config.initial_wait)
+    M.matching_tick(repository, clock, config)
+
+    class Store:  # kho đọc tối thiểu cho GET /batch-runs
+        def published_batch_runs(self, scope_id):
+            return [{"scope_id": scope_id, "batch_version": "v1"}]
+
+    server, thread = start_server(DispatchService(repository, clock, config), port=0, reads=ReadService(Store()))
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    opener = build_opener(ProxyHandler({}))
+
+    def rejected(path, body):
+        try:
+            call(path, body)
+        except HTTPError as error:
+            code = json.loads(error.read())["error"]["code"]
+            print(f"POST {path} → HTTP {error.code} {code}")
+            return code
+        raise AssertionError(f"{path} phải bị từ chối")
+
+    def call(path, body=None):
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        request = Request(base + path, data=data, headers={"Content-Type": "application/json"})
+        with opener.open(request, timeout=10) as response:
+            answer = json.loads(response.read())
+        print(f"{'GET' if body is None else 'POST'} {path} → status {answer.get('status', '-')}")
+        return answer
+
+    try:
+        for rid in "AB":
+            current = call(f"/replays/{D.REPLAY}/requests/{rid}")
+            done = call(f"/replays/{D.REPLAY}/requests/{rid}/consent", {
+                "consent_reference": f"ref-{rid}", "expected_version": current["version"],
+                "idempotency_key": f"k-{rid}"})
+        assert done["status"] == "dispatched" and done["trip"]["request_ids"] == ["A", "B"]
+        again = call(f"/replays/{D.REPLAY}/requests/B/consent", {
+            "consent_reference": "ref-B", "expected_version": current["version"], "idempotency_key": "k-B"})
+        assert again["trip"]["trip_id"] == done["trip"]["trip_id"] and len(repository.list_trips(D.REPLAY)) == 1
+
+        path = f"/replays/{D.REPLAY}/requests/C"
+        clock.advance(minutes=5)  # quá hạn chờ 180 giây
+        M.matching_tick(repository, clock, config)
+        current = call(path)
+        version = current["version"]
+        assert current["status"] == "expired"
+        assert rejected(f"{path}/consent", {
+            "consent_reference": " ", "expected_version": version, "idempotency_key": "bad"}) == "invalid_request"
+        assert rejected(f"{path}/extension", {"expected_version": 99, "idempotency_key": "old"}) == "version_conflict"
+        extended = call(f"{path}/extension", {"expected_version": version, "idempotency_key": "ext"})
+        solo = {"consent_reference": "ref-C", "expected_version": extended["version"], "idempotency_key": "solo"}
+        alone = call(f"{path}/solo", solo)
+        assert call(f"{path}/solo", solo)["trip"] == alone["trip"] and alone["trip"]["trip_mode"] == "solo"
+        clock.advance(minutes=10)
+        M.matching_tick(repository, clock, config)  # quá hạn: request đã đi thì không đổi nữa
+        assert call(path)["status"] == "dispatched" and len(repository.list_trips(D.REPLAY)) == 2
+        runs = call(f"/batch-runs?scope_id={D.SCOPE}")
+        assert runs["batch_runs"][0]["batch_version"] == "v1"
+        print("OK")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+if __name__ == "__main__":
+    _demo()

@@ -7,6 +7,8 @@
 # đổi giờ (DST).
 """Quy tắc thời gian dùng chung cho batch và stream.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.shared.windows``
+
 * Phiên Spark luôn đặt ``spark.sql.session.timeZone = America/New_York``. Mọi phép tính
   giờ, phút, thứ trong tuần đều dựa trên múi giờ phiên, nên ``iso_weekday`` và ``slot_15m``
   là giờ New York. :func:`ensure_business_timezone` chặn mọi phiên đặt sai múi giờ.
@@ -152,3 +154,36 @@ def format_iso(col: Column) -> Column:
     múi giờ của máy chạy Python.
     """
     return F.date_format(col, ISO_TIMESTAMP_FORMAT)
+
+
+def _demo() -> None:
+    from datetime import datetime
+
+    from nyc_taxi_pipeline.pipeline.spark_session import build_spark  # chỉ cho chạy thử
+
+    spark = build_spark("demo-windows", master="local[2]", log_level="ERROR",
+                        conf={"spark.sql.shuffle.partitions": "2", "spark.ui.enabled": "false"})
+    try:
+        # Mốc cuối là sau khi lùi giờ ngày 02/11/2025: 01:20 lần thứ hai (EST).
+        instants = ["2025-03-31T08:15:00-04:00", "2025-03-31T08:29:59-04:00", "2025-11-02T01:20:07-05:00"]
+        df = spark.createDataFrame([(t,) for t in instants], "text string").withColumn("ts", F.to_timestamp("text"))
+        df = add_window_columns(df, "ts")
+        df = add_interval_columns(df, "ts", SPIKE_INTERVAL_SECONDS, "bucket15s", "bucket15s_end")
+        df = add_interval_columns(df, "ts", MINUTE_BUCKET_SECONDS, "minute", "minute_end")
+        columns = [WINDOW_START, "bucket15s", "minute"]
+        rows = df.select("text", SLOT_15M, ISO_WEEKDAY, *[format_iso(F.col(c)).alias(c) for c in columns]).collect()
+        for row in rows:
+            print(row.asDict())
+        got = [(r[WINDOW_START], r[SLOT_15M], r["bucket15s"], r["minute"]) for r in rows]
+        assert got == [
+            ("2025-03-31T08:15:00-04:00", 33, "2025-03-31T08:15:00-04:00", "2025-03-31T08:15:00-04:00"),
+            ("2025-03-31T08:15:00-04:00", 33, "2025-03-31T08:29:45-04:00", "2025-03-31T08:29:00-04:00"),
+            ("2025-11-02T01:15:00-05:00", 5, "2025-11-02T01:20:00-05:00", "2025-11-02T01:20:00-05:00"),
+        ], got
+        print("OK")
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    _demo()

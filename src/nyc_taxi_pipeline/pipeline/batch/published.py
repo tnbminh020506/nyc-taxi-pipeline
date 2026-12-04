@@ -5,6 +5,8 @@
 # (decisions.md G30).
 """Ghi và đọc các bảng đã công bố trên ổ cục bộ hoặc HDFS.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.batch.published``
+
 Hai cách bố trí thư mục
 -----------------------
 * **Một lượt** (``run_batch.py cycle``): ``<output>/<tên bảng>/``, bị ghi đè mỗi lượt. ``batch_runs`` được
@@ -283,3 +285,38 @@ class BatchOutputLoader:
             "Đã nạp bản công bố %s/%s: %d dòng baseline, %d dòng gradient", run.scope_id, run.batch_version,
             len(run.baselines), len(run.gradients),
         )
+
+
+def _demo() -> None:
+    import tempfile
+
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as D
+    from nyc_taxi_pipeline.pipeline.spark_session import build_spark
+    from nyc_taxi_pipeline.pipeline.stream.request_repository import InMemoryStreamRepository
+
+    spark = build_spark("demo-published", master="local[2]", log_level="ERROR",
+                        conf={"spark.sql.shuffle.partitions": "2", "spark.ui.enabled": "false"})
+    try:
+        with tempfile.TemporaryDirectory() as root:
+            staging = S.InMemoryStagingRepository()
+            target = InMemoryStreamRepository()
+            loader = BatchOutputLoader(spark, root, target)
+            loaded = []
+            for version in ("v1", "v2"):
+                D.publish_sample(staging, version)
+                write_published(spark, published_tables(staging, D.SCOPE, version), root, "csv")
+                loaded.append((loader.refresh(), loader.refresh()))
+                print(f"ghi {version}: nạp {loaded[-1][0]} bản, gọi lại nạp {loaded[-1][1]}")
+            run = read_published(spark, Files(spark), root, 1)
+            print(f"đọc lại: {run.batch_version}, {len(run.baselines)} baseline, {len(run.gradients)} gradient")
+            assert loaded == [(1, 0), (1, 0)] and run.batch_version == "v2"
+            assert (len(run.baselines), len(run.gradients)) == (2, 1)
+            versions = [r["batch_version"] for r in target.published_batch_runs(D.SCOPE)]
+            assert versions == ["v1", "v2"], versions
+            print("OK")
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    _demo()

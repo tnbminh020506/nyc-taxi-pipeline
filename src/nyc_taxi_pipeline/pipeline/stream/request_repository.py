@@ -5,6 +5,8 @@
 # (docs/guide/pipeline/decisions.md).
 """Phần kho mà Stream 1 cần: đọc trạng thái cửa sổ, đọc baseline, ghi tổng request.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.stream.request_repository``
+
 Dữ liệu truyền qua repository
 -----------------------------
 * Khóa cửa sổ là ``(zone_id, window_start)``; ``window_start``/``window_end`` là ``datetime`` có
@@ -338,3 +340,30 @@ def load_baseline_rows(spark: SparkSession, path: str) -> List[Row]:
     if missing:
         raise ValueError(f"Baseline tại {path} thiếu cột {missing}")
     return [r.asDict() for r in frame.select(*columns).collect()]
+
+
+def _demo() -> None:
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as D
+    from nyc_taxi_pipeline.pipeline.stream import traffic_view as TV
+
+    repository = TV.InMemoryTrafficRepository()
+    start, key = D.at("08:00"), [(161, D.at("08:00"))]
+    request = {**dict.fromkeys(REQUEST_WRITER_COLUMNS), "zone_id": 161, "window_start": start,
+               "window_end": D.at("08:15"), "request_count": 3, "request_is_final": True}
+    repository.upsert_stream_request_total(D.SCOPE, [request], update_version=1)
+    row = repository.read_request_windows(D.SCOPE, key)[161, start]
+    print(f"writer request đã chốt: is_final={row['is_final']}, cột lifecycle: {'pickup_trip_count' in row}")
+    assert row["is_final"] is False and "pickup_trip_count" not in row
+
+    lifecycle = {**dict.fromkeys(TV.WINDOW_ROW_COLUMNS), "zone_id": 161, "window_start": start,
+                 "window_end": D.at("08:15"), "pickup_trip_count": 2, "lifecycle_is_final": True}
+    repository.upsert_stream_lifecycle_totals(D.SCOPE, [lifecycle], update_version=1)
+    row = repository.read_request_windows(D.SCOPE, key)[161, start]
+    print(f"cả hai writer chốt: is_final={row['is_final']}, request_count={row['request_count']}, "
+          f"pickup_trip_count={row['pickup_trip_count']}")
+    assert row["is_final"] is True and (row["request_count"], row["pickup_trip_count"]) == (3, 2)
+    print("OK")
+
+
+if __name__ == "__main__":
+    _demo()

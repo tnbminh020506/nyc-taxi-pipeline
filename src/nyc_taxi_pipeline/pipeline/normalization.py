@@ -3,8 +3,10 @@
 #
 # TODO (DST, chờ Chính và Mạnh chốt): chuỗi thời gian không offset trong batch (Parquet history)
 # đang hiểu theo giờ New York. Giờ không tồn tại (2025-03-09 02:30) và giờ mơ hồ (2025-11-02 01:30)
-# hiện do Spark quyết định; chưa có chính sách chính thức. Xem test_history_dst_local_strings_*.
+# hiện do Spark quyết định; chưa có chính sách chính thức. Hành vi hiện tại: Spark tự quyết định.
 """Chuẩn hóa và kiểm tra bản ghi theo hợp đồng schema_version = 2. Batch và stream dùng chung.
+
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.normalization``
 
 Hai đầu vào
 -----------
@@ -637,3 +639,37 @@ def collect_quality(prepared: DataFrame, reasons: Sequence[str] = HISTORY_REJECT
     """Đếm chất lượng trên DataFrame batch đã qua :func:`prepare_history_requests`."""
     row = prepared.agg(*quality_metric_columns(reasons)).first()
     return {k: int(v or 0) for k, v in row.asDict().items()}
+
+
+def _demo() -> None:
+    import json
+
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as D
+    from nyc_taxi_pipeline.pipeline.spark_session import build_spark
+
+    spark = build_spark("demo-normalization", master="local[2]", log_level="ERROR",
+                        conf={"spark.sql.shuffle.partitions": "2", "spark.ui.enabled": "false"})
+    try:
+        events = [
+            D.ride("ok", D.local("08:01")),
+            D.ride("bad", D.local("08:02"), pickup_zone_id="abc"),
+            D.ride("no-coords", D.local("08:03"), pickup_lat="x", pickup_lon=None),
+        ]
+        parsed = spark.createDataFrame([(json.dumps(e),) for e in events], "value string").select(
+            F.from_json("value", E.EVENT_SCHEMA).alias("e")
+        ).select("e.*")
+        columns = ("request_id", REJECT_REASON, DEMAND_VALID, MATCH_ELIGIBLE, MATCH_INELIGIBLE_REASON)
+        rows = {r["request_id"]: r.asDict() for r in normalize_events(parsed).select(*columns).collect()}
+        for row in rows.values():
+            print(row)
+        assert (rows["ok"][REJECT_REASON], rows["ok"][DEMAND_VALID], rows["ok"][MATCH_ELIGIBLE]) == (None, True, True)
+        assert rows["bad"][REJECT_REASON] == REJECT_INVALID_ZONE_ID and not rows["bad"][DEMAND_VALID]
+        broken = rows["no-coords"]
+        assert (broken[DEMAND_VALID], broken[MATCH_ELIGIBLE]) == (True, False) and broken[MATCH_INELIGIBLE_REASON]
+        print("OK")
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    _demo()

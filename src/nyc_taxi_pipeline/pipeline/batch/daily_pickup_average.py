@@ -7,6 +7,8 @@
 # - Chờ chốt B8 (cột độ phủ) và G5 (is_day_final); hiện làm theo cột Đề xuất.
 """Spark Batch: trung bình số trip đón trên các cửa sổ có hoạt động của ngày hiện tại.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.batch.daily_pickup_average``
+
 Đầu vào là nhánh ``pickups`` của ``router.route_events`` chạy trên DataFrame tĩnh (một trip một
 ``pickup_completed``, trip ghép cũng đếm một lần). Chỉ phục vụ dashboard, không kích hoạt cảnh báo.
 
@@ -206,3 +208,43 @@ def stage_daily_pickups(result: DailyPickupResult, repository: BatchStagingRepos
     rows = staging_rows(result)
     repository.stage_daily_pickups(result.scope_id, result.batch_version, rows)
     return len(rows)
+
+
+def _demo() -> None:
+    from datetime import datetime
+
+    from nyc_taxi_pipeline.pipeline.spark_session import build_spark
+
+    spark = build_spark("demo-daily", master="local[2]", log_level="ERROR",
+                        conf={"spark.sql.shuffle.partitions": "2", "spark.ui.enabled": "false"})
+    try:
+        # Bốn cửa sổ 00:00–01:00 của vùng 161 có 2, 0, 6, 4 trip; vùng 230 không có trip.
+        rows = [
+            ("demo-01", f"{clock}-{n}", f"2025-03-31T{clock}:00-04:00", 161, "demo")
+            for clock, count in (("00:01", 2), ("00:31", 6), ("00:46", 4)) for n in range(count)
+        ]
+        rows += [("demo-01", f"yesterday-{n}", "2025-03-30T00:01:00-04:00", 161, "demo") for n in range(5)]
+        pickups = spark.createDataFrame(
+            rows, "replay_id string, trip_id string, t string, pickup_zone_id int, scope_id string"
+        ).withColumn(PICKED_UP_AT, F.to_timestamp("t"))
+        midnight = int(datetime.fromisoformat("2025-03-31T00:00:00-04:00").timestamp())
+        covered = spark.createDataFrame([(midnight + 900 * i,) for i in range(96)], "e long").select(
+            F.timestamp_seconds("e").alias("window_start")
+        )
+        config = DailyPickupConfig("demo", "v1", datetime.fromisoformat("2025-03-31T01:00:00-04:00"))
+        result = compute_daily_pickups(pickups, covered, config, zones=[161, 230])
+        out = {r["zone_id"]: r for r in staging_rows(result)}
+        assert str(out[161]["business_date"]) == "2025-03-31" and out[161]["pickup_trip_sum"] == 12  # reset theo ngày
+        for zone, row in sorted(out.items()):
+            print(f"vùng {zone}: {row['pickup_trip_sum']} trip / {row['active_window_count']} cửa sổ có trip "
+                  f"= {row['average_pickup_trips']}")
+        assert out[161]["average_pickup_trips"] == 4.0 and out[161]["active_window_count"] == 3
+        assert out[230]["average_pickup_trips"] is None
+        result.release()
+        print("OK")
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    _demo()

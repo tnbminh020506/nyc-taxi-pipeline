@@ -2,6 +2,9 @@
 # Guide: docs/guide/pipeline/06-service-api.md
 #
 """Client HTTP, cùng tên hàm và kết quả với :class:`~.api.DispatchService` và :class:`~.api.ReadService`.
+
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.service.client``
+
 Hàm đọc nhận mốc thời gian là ``datetime`` có múi giờ hoặc chuỗi ISO có offset.
 
 Lỗi nghiệp vụ ném :class:`~nyc_taxi_pipeline.pipeline.stream.ride_matching.DispatchError` với ``code`` của
@@ -112,3 +115,47 @@ class DispatchClient:
             "consent_reference": consent_reference, "expected_version": expected_version,
             "idempotency_key": idempotency_key,
         })
+
+
+def _demo() -> None:
+    from datetime import timedelta
+
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as D
+    from nyc_taxi_pipeline.pipeline.service import api as A
+    from nyc_taxi_pipeline.pipeline.stream import ride_matching as M
+
+    repository = M.InMemoryMatchingRepository()
+    config = M.MatchingConfig(extension_duration=timedelta(seconds=120))
+    clock = M.FixedClock(D.utc("08:01"))
+    repository.register_requests([
+        {"replay_id": D.REPLAY, "request_id": rid, "scope_id": D.SCOPE, "requested_at": D.utc("08:00"),
+         "pickup_zone_id": 161, "pickup_lat": 40.75, "pickup_lon": -73.98, "dropoff_zone_id": 230,
+         "dropoff_lat": 40.69, "dropoff_lon": -73.95, "source_duration_seconds": 600, "match_eligible": True,
+         "match_ineligible_reason": None}
+        for rid in "AB"
+    ], config.initial_wait)
+    M.matching_tick(repository, clock, config)
+
+    class Store:
+        def published_batch_runs(self, scope_id):
+            return [{"scope_id": scope_id, "batch_version": "v1"}]
+
+    server, thread = A.start_server(A.DispatchService(repository, clock, config), reads=A.ReadService(Store()))
+    client = DispatchClient(f"http://127.0.0.1:{server.server_address[1]}")
+    try:
+        for rid in "AB":
+            mine = client.get_request(D.REPLAY, rid)
+            print(f"{rid}: {mine['status']} v{mine['version']}")
+            done = client.submit_consent(D.REPLAY, rid, f"ref-{rid}", mine["version"], f"k-{rid}")
+        trip = client.get_trip(D.REPLAY, done["trip"]["trip_id"])["trip"]
+        print(f"trip {trip['trip_mode']} {trip['request_ids']}; batch-runs: {client.get_batch_runs(D.SCOPE)}")
+        assert (trip["trip_mode"], trip["request_ids"]) == ("shared", ["A", "B"])
+        print("OK")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+if __name__ == "__main__":
+    _demo()

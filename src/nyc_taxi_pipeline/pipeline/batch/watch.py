@@ -4,6 +4,8 @@
 # TODO: kho thật của warehouse/ (Bảo) thay bằng chứng "đã công bố" dựa trên thư mục đầu ra.
 """Một vòng quét snapshot.
 
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.batch.watch``
+
 Quy tắc
 -------
 * Snapshot là mọi tệp ``*.json`` ngay trong thư mục snapshot. Xử lý theo thứ tự ``(cutoff,
@@ -116,3 +118,39 @@ def watch_once(
             files.write_text(f"{output}/{PB.LATEST}", json.dumps(newest, sort_keys=True))
         result.latest = newest["batch_version"]
     return result
+
+
+def _demo() -> None:
+    import tempfile
+
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as D
+    from nyc_taxi_pipeline.pipeline.spark_session import build_spark
+
+    spark = build_spark("demo-watch", master="local[2]", log_level="ERROR",
+                        conf={"spark.sql.shuffle.partitions": "2", "spark.ui.enabled": "false"})
+    try:
+        with tempfile.TemporaryDirectory() as root:
+            archive = D.sample_archive(f"{root}/data")
+            for snapshot_id, end in (("snap-a", "08:45"), ("snap-b", "09:00")):
+                archive.snapshot(f"{root}/snapshots", range_end=end, cutoff=end, snapshot_id=snapshot_id)
+            config = O.BatchRunConfig(range_start=D.at("08:00"), zones=(161,), include_previous_day=False)
+            repository = S.InMemoryStagingRepository()
+            # Lượt batch thật chậm và đã có trong demo orchestrator, e2e: ở đây chỉ công bố mẫu để thử vòng quét.
+            original = O.run_batch_cycle
+            O.run_batch_cycle = lambda spark, snapshot, config, repository, history=None: D.publish_sample(
+                repository, config.batch_version, scope=snapshot.scope_id)
+            try:
+                first = watch_once(spark, f"{root}/snapshots", f"{root}/out", config, repository)
+                second = watch_once(spark, f"{root}/snapshots", f"{root}/out", config, repository)
+            finally:
+                O.run_batch_cycle = original
+            print(f"vòng 1: xử lý {first.processed}; vòng 2: bỏ qua {second.skipped}, latest {second.latest}")
+            assert first.processed == ["run-snap-a", "run-snap-b"] and not first.failed
+            assert second.processed == [] and second.skipped == first.processed and second.latest == "run-snap-b"
+            print("OK")
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    _demo()
