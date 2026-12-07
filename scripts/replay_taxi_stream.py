@@ -1,4 +1,4 @@
-"""Command for ingestion/replay; see README.md."""
+"""Command for ingestion/replay; see docs/ingestion-report.md."""
 import sys
 from pathlib import Path
 

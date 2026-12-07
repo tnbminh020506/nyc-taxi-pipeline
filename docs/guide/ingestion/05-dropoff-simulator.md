@@ -1,6 +1,6 @@
 # Sơ đồ · Simulator trả khách sau pickup
 
-**Phụ trách:** Chính. **Trạng thái:** xem bảng 6 module và kết quả kiểm tra trong [README](../../../README.md).
+**Phụ trách:** Chính. **Trạng thái:** xem bảng 6 module và kết quả kiểm tra trong [báo cáo ingestion](../../ingestion-report.md).
 
 ## Công việc và phạm vi phụ trách
 

@@ -1,4 +1,4 @@
-"""Command for ingestion/hdfs_store.handoff; see README.md."""
+"""Command for ingestion/hdfs_store.handoff; see docs/ingestion-report.md."""
 import sys
 from pathlib import Path
 

@@ -450,7 +450,7 @@ def archive_and_readback(consumer, store, root, topic, events):
 
 def check_environment(local):
     if sys.version_info[:2] != (3, 13):
-        raise RuntimeError("Use Python 3.13; see README.md")
+        raise RuntimeError("Use Python 3.13; see docs/ingestion-report.md")
     result = {"python": sys.version.split()[0], "services": "contract doubles" if local else "real HDFS/Kafka"}
     java = shutil.which("java")
     if not java and os.environ.get("JAVA_HOME"):
@@ -460,7 +460,7 @@ def check_environment(local):
         result["java"] = (version.stdout + version.stderr).strip().splitlines()[0]
     if not local:
         if not re.search(r'version "17\.', result.get("java", "")):
-            raise RuntimeError("Set JAVA_HOME/PATH to JDK 17; see README.md")
+            raise RuntimeError("Set JAVA_HOME/PATH to JDK 17; see docs/ingestion-report.md")
         if not shutil.which("docker"):
             raise RuntimeError("Docker with Compose v2 is missing; real HDFS/Kafka cannot run. See README.md")
         subprocess.run(["docker", "info"], check=True, capture_output=True, timeout=30)
