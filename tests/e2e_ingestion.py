@@ -462,7 +462,7 @@ def check_environment(local):
         if not re.search(r'version "17\.', result.get("java", "")):
             raise RuntimeError("Set JAVA_HOME/PATH to JDK 17; see docs/ingestion-report.md")
         if not shutil.which("docker"):
-            raise RuntimeError("Docker with Compose v2 is missing; real HDFS/Kafka cannot run. See README.md")
+            raise RuntimeError("Docker with Compose v2 is missing; real HDFS/Kafka cannot run. See docs/ingestion-report.md")
         subprocess.run(["docker", "info"], check=True, capture_output=True, timeout=30)
         subprocess.run(["docker", "compose", "version"], check=True, capture_output=True, timeout=10)
     return result
