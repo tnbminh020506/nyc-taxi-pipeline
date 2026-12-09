@@ -1,6 +1,6 @@
 # 1.2 · HDFS, Parquet và manifest
 
-**Phụ trách:** Chính. **Trạng thái:** khung giao việc, chưa triển khai.
+**Phụ trách:** Chính. **Trạng thái:** xem bảng 6 module và kết quả kiểm tra trong [báo cáo ingestion](../../ingestion-report.md).
 
 ## Công việc và phạm vi phụ trách
 
@@ -18,8 +18,8 @@ Lưu raw trước, tạo Parquet dẫn xuất, kiểm tra schema/số dòng rồ
 
 ## Khu vực code
 
-- [ingestion/hdfs_store.py](../../../src/nyc_taxi_pipeline/ingestion/hdfs_store.py)
-- [ingestion/manifest.py](../../../src/nyc_taxi_pipeline/ingestion/manifest.py)
+- [ingestion/hdfs_store/__init__.py](../../../src/nyc_taxi_pipeline/ingestion/hdfs_store/__init__.py)
+- [ingestion/hdfs_store/manifest.py](../../../src/nyc_taxi_pipeline/ingestion/hdfs_store/manifest.py)
 
 ## Tiêu chí hoàn thành
 

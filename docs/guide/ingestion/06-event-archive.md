@@ -1,6 +1,6 @@
 # Sơ đồ · Archive sự kiện và snapshot cho batch
 
-**Phụ trách:** Chính. **Trạng thái:** khung giao việc, chưa triển khai logic.
+**Phụ trách:** Chính. **Trạng thái:** xem bảng 6 module và kết quả kiểm tra trong [báo cáo ingestion](../../ingestion-report.md).
 
 ## Công việc và phạm vi phụ trách
 
@@ -18,7 +18,7 @@ Ghi lô immutable rồi công bố receipt/checkpoint; raw có thể trùng. Sna
 
 ## Khu vực code
 
-- [ingestion/event_archive.py](../../../src/nyc_taxi_pipeline/ingestion/event_archive.py)
+- [ingestion/event_archive/__init__.py](../../../src/nyc_taxi_pipeline/ingestion/event_archive/__init__.py)
 
 ## Tiêu chí hoàn thành
 

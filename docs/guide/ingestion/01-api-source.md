@@ -1,6 +1,6 @@
 # 1.1 · Thu thập NYC và nguồn vùng
 
-**Phụ trách:** Chính. **Trạng thái:** khung giao việc, chưa triển khai.
+**Phụ trách:** Chính. **Trạng thái:** xem bảng 6 module và kết quả kiểm tra trong [báo cáo ingestion](../../ingestion-report.md).
 
 ## Công việc và phạm vi phụ trách
 
@@ -18,8 +18,8 @@ Phân trang theo thứ tự ổn định; retry có giới hạn, ghi lại truy
 
 ## Khu vực code
 
-- [ingestion/source_api.py](../../../src/nyc_taxi_pipeline/ingestion/source_api.py)
-- [ingestion/zone_sources.py](../../../src/nyc_taxi_pipeline/ingestion/zone_sources.py)
+- [ingestion/source_api/__init__.py](../../../src/nyc_taxi_pipeline/ingestion/source_api/__init__.py)
+- [ingestion/source_api/zones.py](../../../src/nyc_taxi_pipeline/ingestion/source_api/zones.py)
 
 ## Tiêu chí hoàn thành
 

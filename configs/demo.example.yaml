@@ -1,19 +1,36 @@
-# TODO: Cấu hình nguồn và hạ tầng; kiểm tra tham số trước chạy.
-# Guide: docs/guide/giao-viec-demo-taxi.md, mục 4.3; docs/guide/contracts.md
-business_timezone: America/New_York
-batch_interval_minutes: 15
-business_window_minutes: 15
-stream_trigger_seconds: 15
-spike_interval_seconds: 15
-minute_bucket_seconds: 60
-serving_horizon_minutes: 60
-schema_version: 2
-trend_window_count: 4
-spike_multiplier: null  # Bắt buộc k > 1.
-spike_min_requests: null  # Bắt buộc M >= 0.
-matching_pickup_radius_meters: 500
-matching_dropoff_radius_meters: 500
-initial_wait_seconds: 180
-extension_duration_seconds: null
-watermark_delay_seconds: null
-retain_all_analytics_history: true
+# Chính - TLC monthly Parquet via DuckDB; no Socrata token required.
+# Cached TLC verification: 8,461 history / 5,651 replay rows (~60/40).
+# Same Monday hours and complete 15-minute windows; do not randomly split rows.
+workspace_root: ..
+source_timezone: America/New_York
+datasets:
+  history:
+    range_start: '2025-01-06T08:00:00-05:00'
+    range_end: '2025-01-06T10:00:00-05:00'
+  replay:
+    range_start: '2025-01-20T08:00:00-05:00'
+    range_end: '2025-01-20T10:00:00-05:00'
+zone_lookup:
+  source_id: taxi-zone-lookup
+  source: https://d37ci6vzurychx.cloudfront.net/misc/taxi_zone_lookup.csv
+paths:
+  raw: data/raw
+  parquet: data/processed
+  manifest: data/tlc-manifest.json
+kafka:
+  bootstrap_servers: localhost:9092
+  topic: taxi-events
+  partitions: 1
+replay:
+  replay_id: tlc-demo-3-2-001
+  events_per_second: 100  # About 57 seconds for the example replay, plus broker overhead.
+source:
+  kind: tlc_parquet
+  source_id: tlc-yellow-taxi
+  url_template: https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_{month}.parquet
+duckdb:
+  memory_limit: 512MB
+  threads: 2
+  temp_directory: output/duckdb-temp
+  max_temp_directory_size: 8GB
+  extension_directory: output/duckdb-extensions

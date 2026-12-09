@@ -1,6 +1,6 @@
 # Sơ đồ · Simulator trả khách sau pickup
 
-**Phụ trách:** Chính. **Trạng thái:** khung giao việc, chưa triển khai logic.
+**Phụ trách:** Chính. **Trạng thái:** xem bảng 6 module và kết quả kiểm tra trong [báo cáo ingestion](../../ingestion-report.md).
 
 ## Công việc và phạm vi phụ trách
 
@@ -18,7 +18,7 @@ Dùng clock chung vẫn tiến lúc vắng dữ liệu; claim lịch có hạn, 
 
 ## Khu vực code
 
-- [ingestion/dropoff_simulator.py](../../../src/nyc_taxi_pipeline/ingestion/dropoff_simulator.py)
+- [ingestion/dropoff_simulator/__init__.py](../../../src/nyc_taxi_pipeline/ingestion/dropoff_simulator/__init__.py)
 
 ## Tiêu chí hoàn thành
 
