@@ -7,6 +7,8 @@ Tasks thực hiện (docs/guide/warehouse/):
 from __future__ import annotations
 
 import json
+from datetime import date
+from nyc_taxi_pipeline.warehouse.replay_state import execute, rows
 import logging
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Union
@@ -37,6 +39,17 @@ def _to_json_str(value: Any) -> str:
         json.loads(value)
         return value
     return json.dumps(value, ensure_ascii=False)
+
+
+def _can_stage(cursor, scope_id, batch_version):
+    cursor.execute(
+        "SELECT publication_status FROM batch_runs WHERE scope_id = %s AND batch_version = %s FOR UPDATE",
+        (scope_id.strip(), batch_version.strip()),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        raise ValueError(f"Không tìm thấy batch_runs cho ({scope_id!r}, {batch_version!r})")
+    return row[0] != "published"
 
 
 def begin_batch_run(
@@ -167,14 +180,16 @@ def stage_baselines(
                 "request_sum": req_sum,
                 "reference_windows": ref_windows,
                 "baseline_value": bval,
-                "history_start": parse_iso_timestamp(r["history_start"]).isoformat(),
-                "history_end": parse_iso_timestamp(r["history_end"]).isoformat(),
+                "history_start": parse_iso_timestamp(r["history_start"]).isoformat() if r["history_start"] else None,
+                "history_end": parse_iso_timestamp(r["history_end"]).isoformat() if r["history_end"] else None,
                 "cutoff": parse_iso_timestamp(r["cutoff"]).isoformat(),
             }
         )
 
     with transaction(conn_or_dsn) as conn:
         with conn.cursor() as cur:
+            if not _can_stage(cur, scope_id, batch_version):
+                return {"branch": "B1", "status": "published", "staged_rows": 0}
             for rec in normalized:
                 cur.execute(upsert_sql, rec)
             cur.execute(
@@ -246,6 +261,8 @@ def stage_gradients(
 
     with transaction(conn_or_dsn) as conn:
         with conn.cursor() as cur:
+            if not _can_stage(cur, scope_id, batch_version):
+                return {"branch": "B2", "status": "published", "staged_rows": 0}
             for rec in normalized:
                 cur.execute(upsert_sql, rec)
             cur.execute(
@@ -310,6 +327,8 @@ def stage_daily_pickups(
 
     with transaction(conn_or_dsn) as conn:
         with conn.cursor() as cur:
+            if not _can_stage(cur, scope_id, batch_version):
+                return {"branch": "B3", "status": "published", "staged_rows": 0}
             for rec in normalized:
                 cur.execute(upsert_sql, rec)
             cur.execute(
@@ -350,11 +369,10 @@ def publish_batch_run(
                 "zone_id": int(r["zone_id"]),
                 "window_start": ws.isoformat(),
                 "window_end": we.isoformat(),
-                "request_count": int(r.get("request_count", 0)),
-                "pickup_trip_count": int(r.get("pickup_trip_count", 0)),
-                "dropoff_request_count": int(r.get("dropoff_request_count", 0)),
-                "completed_trip_count": int(r.get("completed_trip_count", 0)),
-                "shared_trip_count": int(r.get("shared_trip_count", 0)),
+                **{key: None if r.get(key, 0) is None else int(r.get(key, 0)) for key in (
+                    "request_count", "pickup_trip_count", "dropoff_request_count",
+                    "completed_trip_count", "shared_trip_count",
+                )},
                 "coverage_status": str(r.get("coverage_status", "confirmed")),
                 "coverage": _to_json_str(r.get("coverage") or {}),
                 "is_final": bool(r.get("is_final", True)),
@@ -592,6 +610,186 @@ def read_latest_trend(
         "gradients": gradients,
         "trend_unavailable_reason": None,
     }
+
+
+class PostgresBatchRepository:
+    def __init__(self, store, history_scope):
+        self.store = store
+        self.history_scope = history_scope
+        self.staged = {}
+
+    def begin_batch_run(self, scope, version, run):
+        with self.store.locked("batch") as conn:
+            result = begin_batch_run(
+                conn, scope_id=scope, batch_version=version, input_snapshot_id=run["input_snapshot_id"],
+                cutoff=run["cutoff"], archive_offset_ranges=run["archive_offset_ranges"],
+                admission_policy_version=run["admission_policy_version"], coverage=run["coverage"],
+                replay_id=self.store.replay_id if scope == self.store.scope_id else None,
+            )
+            if result["publication_status"] == "published":
+                return "published"
+            execute(conn, """
+                UPDATE batch_runs SET snapshot_cutoff = %s, publication_status = 'staging',
+                    b1_status = 'pending', b2_status = 'pending', b3_status = 'pending', failed_branch = NULL, error = NULL
+                WHERE scope_id = %s AND batch_version = %s
+            """, (run["snapshot_cutoff"], scope, version))
+        self.staged[(scope, version)] = {}
+        return "new" if result["created"] else ("failed" if result["publication_status"] == "failed" else "running")
+
+    def stage_baselines(self, scope, version, data):
+        self.staged[(scope, version)]["B1"] = data
+
+    def stage_gradients(self, scope, version, data, statuses):
+        self.staged[(scope, version)].update(B2=data, series=statuses)
+
+    def stage_daily_pickups(self, scope, version, data):
+        self.staged[(scope, version)]["B3"] = data
+
+    def mark_batch_failed(self, scope, version, branch, error):
+        self.staged.pop((scope, version), None)
+        with self.store.locked("batch") as conn:
+            execute(conn, """
+                UPDATE batch_runs SET publication_status = 'failed', failed_branch = %s, error = %s
+                WHERE scope_id = %s AND batch_version = %s AND publication_status <> 'published'
+            """, (branch, error, scope, version))
+
+    def batch_run(self, scope, version):
+        with transaction(self.store.dsn) as conn:
+            run = rows(conn, "SELECT * FROM batch_runs WHERE scope_id = %s AND batch_version = %s", (scope, version))
+        if not run:
+            raise KeyError((scope, version))
+        run = run[0]
+        run["snapshot_cutoff"] = run["snapshot_cutoff"] or run["cutoff"]
+        return run
+
+    def publish_batch_run(self, scope, version, statuses, window_counts):
+        staged = self.staged.pop((scope, version))
+        with self.store.locked("batch") as conn:
+            run = rows(conn, "SELECT publication_status FROM batch_runs WHERE scope_id = %s AND batch_version = %s",
+                       (scope, version))[0]
+            if run["publication_status"] == "published":
+                return True
+            for table in ("historical_baseline", "demand_gradients", "batch_series_status", "daily_pickup_averages"):
+                execute(conn, f"DELETE FROM {table} WHERE scope_id = %s AND batch_version = %s", (scope, version))
+            for branch, save in (("B1", stage_baselines), ("B2", stage_gradients),
+                                 ("B3", stage_daily_pickups)):
+                status = "insufficient_data" if statuses[branch] == "insufficient_data" else "staged"
+                save(conn, scope_id=scope, batch_version=version, rows=staged[branch], status=status)
+            with conn.cursor() as cursor:
+                cursor.executemany("""
+                    INSERT INTO batch_series_status
+                    (scope_id, batch_version, zone_id, series_end, trend_window_count, status, reason)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                """, [(scope, version, r["zone_id"], r["series_end"], r["K"], r["status"], r["reason"])
+                      for r in staged["series"]])
+                cursor.executemany("""
+                    UPDATE daily_pickup_averages SET covered_window_count = %s, expected_window_count = %s,
+                        coverage_status = %s
+                    WHERE scope_id = %s AND batch_version = %s AND zone_id = %s AND business_date = %s
+                """, [(r["covered_window_count"], r["expected_window_count"], r["coverage_status"],
+                       scope, version, r["zone_id"], r["business_date"]) for r in staged["B3"]])
+            publish_batch_run(
+                conn, scope_id=scope, batch_version=version,
+                window_counts=[{**r, "replay_id": self.store.replay_id,
+                                "coverage_status": r["coverage"], "coverage": {}, "is_final": True}
+                               for r in window_counts],
+            )
+        return False
+
+    def read_baseline_pair(self, scope, keys):
+        if not keys:
+            return {}
+        scopes = [scope, self.history_scope] if scope == self.store.scope_id else [scope]
+        with transaction(self.store.dsn) as conn:
+            candidates = rows(conn, """
+                SELECT h.*, b.cutoff AS version_cutoff
+                FROM historical_baseline h JOIN batch_runs b USING (scope_id, batch_version)
+                WHERE h.scope_id = ANY(%s) AND b.publication_status = 'published'
+                  AND h.zone_id = ANY(%s) AND h.applies_on = ANY(%s)
+                ORDER BY b.cutoff DESC, b.published_at ASC, b.batch_version ASC
+            """, (scopes, list({z for z, _ in keys}), list({at.date() for _, at in keys})))
+        by_slot = {}
+        for row in candidates:
+            key = (row["scope_id"], row["zone_id"], row["applies_on"], row["slot_15m"])
+            versions = by_slot.setdefault(key, {})
+            versions.setdefault((row["version_cutoff"], row["batch_version"]), []).append(row)
+        found = {}
+        for zone, start in keys:
+            slot = start.hour * 4 + start.minute // 15
+            for owner in scopes:
+                versions = by_slot.get((owner, zone, start.date(), slot), {})
+                eligible = next((data for (cutoff, _), data in versions.items()
+                                 if cutoff <= start and any(row["baseline_value"] is not None for row in data)), None)
+                if eligible is not None:
+                    found[(zone, start)] = {
+                        f"{r['baseline_type']}_{field}": (
+                            float(r[field]) if field == "baseline_value" and r[field] is not None else r[field]
+                        )
+                        for r in eligible for field in ("baseline_value", "reference_windows", "batch_version")
+                    }
+                    break
+        return found
+
+    def read_latest_trend(self, scope, zone, as_of):
+        with transaction(self.store.dsn) as conn:
+            status = rows(conn, """
+                WITH chosen AS (
+                    SELECT b.scope_id, b.batch_version
+                    FROM batch_runs b WHERE b.scope_id = %s AND b.publication_status = 'published'
+                      AND b.cutoff <= %s
+                      AND EXISTS (SELECT 1 FROM batch_series_status s
+                                  WHERE s.scope_id = b.scope_id AND s.batch_version = b.batch_version)
+                    ORDER BY b.cutoff DESC, b.published_at ASC, b.batch_version ASC LIMIT 1
+                )
+                SELECT s.* FROM chosen JOIN batch_series_status s USING (scope_id, batch_version)
+                WHERE s.zone_id = %s
+            """, (scope, as_of, zone))
+            if not status:
+                return None
+            state = status[0]
+            trend = {"K": state["trend_window_count"], "batch_version": state["batch_version"],
+                     "series_end": state["series_end"].isoformat()}
+            if state["status"] != "ok":
+                return {**trend, "status": state["status"], "reason": state["reason"]}
+            pairs = rows(conn, """
+                SELECT previous_window_start, previous_count, current_window_start, current_count, gradient
+                FROM demand_gradients
+                WHERE scope_id = %s AND batch_version = %s AND zone_id = %s ORDER BY pair_index
+            """, (scope, state["batch_version"], zone))
+        return {**trend, "pairs": [
+            {**r, "previous_window_start": r["previous_window_start"].isoformat(),
+             "current_window_start": r["current_window_start"].isoformat(), "gradient": float(r["gradient"])}
+            for r in pairs
+        ]}
+
+    def published_batch_runs(self, scope):
+        with transaction(self.store.dsn) as conn:
+            return rows(conn, """
+                SELECT * FROM batch_runs WHERE scope_id = %s AND publication_status = 'published'
+                ORDER BY cutoff, published_at
+            """, (scope,))
+
+    def published_scopes(self):
+        with transaction(self.store.dsn) as conn:
+            return [r["scope_id"] for r in rows(conn, """
+                SELECT DISTINCT scope_id FROM batch_runs WHERE publication_status = 'published'
+            """)]
+
+    def latest_daily_pickups(self, scope, day: date):
+        with transaction(self.store.dsn) as conn:
+            runs = rows(conn, """
+                SELECT b.* FROM batch_runs b WHERE b.scope_id = %s AND b.publication_status = 'published'
+                AND EXISTS (SELECT 1 FROM daily_pickup_averages d WHERE d.scope_id = b.scope_id
+                            AND d.batch_version = b.batch_version AND d.business_date = %s)
+                ORDER BY b.cutoff DESC, b.published_at ASC, b.batch_version ASC LIMIT 1
+            """, (scope, day))
+            if not runs:
+                return None
+            run = runs[0]
+            return run, rows(conn, """
+                SELECT * FROM daily_pickup_averages
+                WHERE scope_id = %s AND batch_version = %s AND business_date = %s ORDER BY zone_id
+            """, (scope, run["batch_version"], day))
 
 
 if __name__ == "__main__":

@@ -7,12 +7,21 @@ WITH candidate AS (
     INNER JOIN pickup_outbox po
         ON po.trip_id = se.trip_id
        AND po.status = 'acked'
+    JOIN trip_requests member ON member.trip_id = se.trip_id AND member.request_id = se.request_id
     WHERE se.due_at <= %(now)s::TIMESTAMPTZ
       AND (
           se.status = 'pending'
           OR (se.status = 'claimed' AND se.lease_expires_at <= %(now)s::TIMESTAMPTZ)
       )
-    ORDER BY se.due_at ASC, se.scheduled_event_id ASC
+      AND NOT EXISTS (
+          SELECT 1
+          FROM trip_requests previous
+          JOIN scheduled_events earlier
+            ON earlier.trip_id = previous.trip_id AND earlier.request_id = previous.request_id
+          WHERE previous.trip_id = member.trip_id AND previous.member_order < member.member_order
+            AND earlier.status NOT IN ('acked', 'quarantined')
+      )
+    ORDER BY se.due_at ASC, se.trip_id ASC, member.member_order ASC
     FOR UPDATE OF se SKIP LOCKED
     LIMIT 1
 )

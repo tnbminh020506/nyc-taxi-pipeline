@@ -1,21 +1,10 @@
-# Sơ đồ · Điểm chạy API đọc độc lập.
-# Guide: docs/guide/pipeline/06-service-api.md
-#
-# Đầu vào
-# - Thư mục bản công bố do run_batch.py cycle hoặc watch ghi ra.
-#
-# Đầu ra
-# - API HTTP chỉ đọc dữ liệu batch.
-#
-# TODO: bản demo trên kho giả trong bộ nhớ. Kho thật thuộc warehouse/ (Bảo); khi đó API đọc thẳng PostgreSQL
-# và mở được cả phần điều phối. Hiện muốn gửi đồng ý, gia hạn, đi riêng thì dùng run_stream.py --api-port.
-"""Chạy API **chỉ đọc** trên dữ liệu batch đã công bố.
+"""Chạy API PostgreSQL với --config, hoặc mở bản xuất Batch với --batch-output.
 
 Ví dụ::
 
     python scripts/run_api.py --batch-output hdfs://namenode:9000/taxi/processed/published --api-port 8080
 
-Phục vụ ``baselines``, ``trend``, ``daily-pickups`` và ``batch-runs`` (bảng endpoint ở
+Chế độ file phục vụ ``baselines``, ``trend``, ``daily-pickups`` và ``batch-runs`` (bảng endpoint ở
 ``pipeline/service/api.py``). ``traffic``, ``alerts`` và phần điều phối cần tiến trình stream nên trả
 ``not_available``. Phiên bản mới trong thư mục được nạp khi có lời gọi đọc. Mặc định chỉ nghe ``127.0.0.1``;
 **chưa có xác thực**.
@@ -36,8 +25,11 @@ from nyc_taxi_pipeline.pipeline.stream.request_repository import InMemoryStreamR
 
 
 def parse_args(argv=None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="API chỉ đọc trên bản công bố của batch (demo)")
-    p.add_argument("--batch-output", required=True, help="Thư mục run_batch.py cycle/watch ghi ra")
+    p = argparse.ArgumentParser(description="API đọc Batch/Stream và điều phối taxi")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--config", type=Path, help="Cấu hình replay và PostgreSQL")
+    source.add_argument("--batch-output", help="Thư mục bản công bố Batch cho chế độ file")
+    p.add_argument("--dispatch", action="store_true", help="Mở API điều phối với đồng hồ replay đã cấu hình")
     p.add_argument("--replay-id", help="Chỉ phục vụ phiên này. Bỏ trống = nhận mọi replay_id trong đường dẫn")
     p.add_argument("--scope-id", help="Scope của phiên. Bỏ trống = scope duy nhất trong các bản đã công bố")
     p.add_argument("--baseline-scope-id", help="Scope của baseline, nếu khác scope của phiên")
@@ -45,7 +37,12 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--api-host", default="127.0.0.1", help="Địa chỉ nghe. API chưa có xác thực")
     p.add_argument("--master", help="Spark master, ví dụ local[*]")
     p.add_argument("--conf", action="append", default=[], metavar="KEY=VALUE", help="Cấu hình Spark bổ sung")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.dispatch and not args.config:
+        p.error("--dispatch cần --config")
+    if args.config and any((args.replay_id, args.scope_id, args.baseline_scope_id, args.master, args.conf)):
+        p.error("Chế độ PostgreSQL lấy scope và replay từ cấu hình chung")
+    return args
 
 
 def create_server(args: argparse.Namespace, spark):
@@ -62,21 +59,48 @@ def create_server(args: argparse.Namespace, spark):
     return API.make_server(None, args.api_host, args.api_port, reads=reads)
 
 
+def create_postgres_server(config, store, *, host, port, repository=None, matching=None, clock=None, zones=()):
+    from nyc_taxi_pipeline.pipeline.stream.ride_matching import MatchingConfig
+    from nyc_taxi_pipeline.warehouse.batch_repository import PostgresBatchRepository
+    from nyc_taxi_pipeline.warehouse.dispatch_repository import DispatchRepository
+    from nyc_taxi_pipeline.warehouse.stream_repository import StreamRepository
+
+    if repository is None:
+        repository = StreamRepository(store, PostgresBatchRepository(store, config["baseline_scope_id"]))
+    reads = API.ReadService(repository, replay_id=store.replay_id, scope_id=store.scope_id, zones=zones)
+    dispatch = None
+    if clock is not None:
+        dispatch = API.DispatchService(matching or DispatchRepository(store), clock, MatchingConfig.from_replay_config(config))
+    return API.make_server(dispatch, host, port, reads=reads)
+
+
+def serve(server, log):
+    log.info("API listening on %s:%s", *server.server_address)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        log.info("Nhận Ctrl+C, đóng API")
+    finally:
+        server.server_close()
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("py4j").setLevel(logging.WARNING)
     log = logging.getLogger("run_api")
+    if args.config:
+        from nyc_taxi_pipeline.ingestion.config import load_config
+        from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore
+
+        config = load_config(args.config)
+        store = ReplayStateStore.from_config(config)
+        clock = store.replay_clock(config) if args.dispatch else None
+        serve(create_postgres_server(config, store, host=args.api_host, port=args.api_port, clock=clock), log)
+        return 0
     spark = build_spark("nyc-taxi-read-api", master=args.master, conf=parse_conf(args.conf))
     try:
-        server = create_server(args, spark)
-        log.info("API chỉ đọc: http://%s:%d", args.api_host, server.server_address[1])
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            log.info("Nhận Ctrl+C, đóng API")
-        finally:
-            server.server_close()
+        serve(create_server(args, spark), log)
     finally:
         spark.stop()
     return 0

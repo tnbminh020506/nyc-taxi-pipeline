@@ -61,6 +61,7 @@ Lỗi trả ``{"error": {"code", "message"}}`` với mã HTTP theo :data:`HTTP_S
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 import logging
 import threading
 from datetime import date, datetime
@@ -360,6 +361,13 @@ class ReadService:
         self._fresh()
         return {"scope_id": scope_id, "batch_runs": self.repository.published_batch_runs(scope_id)}
 
+    def get_reconciliation(self, replay_id: str, window_start: str) -> Row:
+        at = _instant("window_start", window_start)
+        if at.timestamp() % WINDOW_SECONDS:
+            raise _invalid("window_start phải đúng mốc 15 phút")
+        read = self._stream("read_reconciliation")
+        return {"replay_id": replay_id, **read(self._scope(replay_id), at)}
+
 
 # ---------------------------------------------------------------------------
 # HTTP
@@ -387,6 +395,7 @@ _ZONE_READS = {"baselines": ("get_baselines", "window_start"), "trend": ("get_tr
 _REPLAY_READS = {
     "traffic": ("get_traffic", "as_of"), "daily-pickups": ("get_daily_pickups", "date"),
     "alerts": ("get_alerts", "since"),
+    "reconciliation": ("get_reconciliation", "window_start"),
 }
 
 
@@ -429,7 +438,7 @@ def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -
             except Exception:
                 log.exception("Lỗi xử lý %s %s", self.command, self.path)
                 status, body = 500, {"error": {"code": "internal_error", "message": "lỗi máy chủ"}}
-            data = json.dumps(body, ensure_ascii=False, default=lambda value: value.isoformat()).encode("utf-8")
+            data = json.dumps(body, ensure_ascii=False, default=serialize).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
@@ -503,6 +512,10 @@ def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -
             return body
 
     return Handler
+
+
+def serialize(value):
+    return float(value) if isinstance(value, Decimal) else value.isoformat()
 
 
 def make_server(

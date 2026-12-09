@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator, Optional, Union
@@ -17,6 +18,7 @@ log = logging.getLogger(__name__)
 
 DEFAULT_DSN_ENV = "POSTGRES_DSN"
 DEFAULT_DSN = "postgresql://postgres:postgres@localhost:5432/nyc_taxi"
+_active_transaction = ContextVar("warehouse_transaction", default=None)
 
 WAREHOUSE_DIR = Path(__file__).resolve().parent
 SQL_DIR = WAREHOUSE_DIR / "sql"
@@ -69,13 +71,19 @@ def managed_connection(conn_or_dsn: Optional[Union[str, Any]] = None) -> Iterato
 @contextmanager
 def transaction(conn_or_dsn: Optional[Union[str, Any]] = None) -> Iterator[Any]:
     """Mở một transaction nguyên tử (commit khi thành công, rollback khi có lỗi)."""
+    if conn_or_dsn is not None and conn_or_dsn is _active_transaction.get():
+        yield conn_or_dsn
+        return
     with managed_connection(conn_or_dsn) as conn:
+        token = _active_transaction.set(conn)
         try:
             yield conn
             conn.commit()
         except Exception:
             conn.rollback()
             raise
+        finally:
+            _active_transaction.reset(token)
 
 
 def read_sql(relative_path: Union[str, Path]) -> str:

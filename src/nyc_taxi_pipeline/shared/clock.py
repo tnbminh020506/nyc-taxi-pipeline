@@ -29,14 +29,20 @@ class SimulationClock:
         elapsed = self._wall_offset + self._monotonic() - self._started
         return self.simulation_start + timedelta(seconds=elapsed * self.speed)
 
-    def wait_until(self, instant):
+    def wait_until(self, instant, *, stop=None):
         target = _instant(instant)
         remaining = (target - self.now()).total_seconds() / self.speed
         while remaining > 0:
-            self._sleep(min(remaining, 60))
+            if stop is None:
+                self._sleep(min(remaining, 60))
+            elif stop.wait(min(remaining, 60)):
+                return
             remaining = (target - self.now()).total_seconds() / self.speed
 
     @classmethod
-    def from_config(cls, config):
+    def from_config(cls, config, *, wall_start=None):
         settings = config["clock"]
-        return cls(settings["simulation_start"], settings["wall_start"], settings.get("speed", 1))
+        anchor = wall_start or settings.get("wall_start")
+        if anchor is None:
+            raise ValueError("Set clock.wall_start or use the replay clock saved by run_mvp.py")
+        return cls(settings["simulation_start"], anchor, settings.get("speed", 1))

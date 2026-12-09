@@ -971,6 +971,12 @@ class MatchingConfig:
     extension_duration: timedelta
     initial_wait: timedelta = timedelta(seconds=180)
 
+    @classmethod
+    def from_replay_config(cls, config):
+        settings = config["hyperparameters"]
+        return cls(extension_duration=timedelta(seconds=settings["extension_duration_seconds"]),
+                   initial_wait=timedelta(seconds=settings["initial_wait_seconds"]))
+
     def __post_init__(self) -> None:
         for name in ("initial_wait", "extension_duration"):
             value = getattr(self, name)

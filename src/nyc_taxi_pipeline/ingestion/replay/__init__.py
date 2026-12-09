@@ -76,10 +76,15 @@ def iter_requests(store, manifest_uri, replay_id, scope_id, *, seed=0):
     LOG.info("Replay prepared=%d rejected_pickup=%d incomplete_matching=%d", emitted, rejected, matching_errors)
 
 
-def publish_replay(events, publisher, clock):
+def publish_replay(events, publisher, clock, *, stop=None):
     count = 0
     for event in events:
-        clock.wait_until(event["event_at"])
+        if stop is None:
+            clock.wait_until(event["event_at"])
+        else:
+            clock.wait_until(event["event_at"], stop=stop)
+            if stop.is_set():
+                break
         publisher.publish(event)
         count += 1
     return count

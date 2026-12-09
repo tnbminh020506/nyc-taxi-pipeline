@@ -1,8 +1,6 @@
 # 2.2 · Điều phối một lượt batch định kỳ: ba batch, số đếm 15 phút rồi công bố nguyên tử.
 # Guide: docs/guide/pipeline/09-batch-summary.md; docs/guide/contracts.md (batch_runs)
 #
-# TODO (task sau): lịch chạy mỗi 15 phút (cron hoặc vòng lặp); kho thật của warehouse/ (Bảo) thay
-# InMemoryStagingRepository; Stream 1 đọc gradient đã công bố (read_latest_trend).
 """Một lượt batch trên một archive snapshot.
 
 Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.batch.orchestrator``
@@ -62,6 +60,31 @@ _SOURCE_HISTORY = "history"
 _SOURCE_ARCHIVE = "archive"
 
 _MAX_ERROR_CHARS = 2000  # Lỗi Spark có thể dài hàng chục nghìn ký tự.
+
+
+def publish_initial_baseline(spark, manifest, settings, repository, *, coverage=(), zones=None):
+    """Publish history before replay. B2 and B3 begin with insufficient data."""
+    scope, version, cutoff = settings.scope_id, settings.batch_version, settings.cutoff
+    seed = {
+        "input_snapshot_id": version, "cutoff": cutoff, "snapshot_cutoff": cutoff,
+        "archive_offset_ranges": [], "admission_policy_version": "history", "coverage": {"status": "confirmed"},
+    }
+    if repository.begin_batch_run(scope, version, seed) == S.RUN_PUBLISHED:
+        return repository.batch_run(scope, version)
+    try:
+        result = HB.compute_history_baselines(spark, manifest, settings, coverage=coverage, zones=zones)
+        try:
+            HB.stage_baselines(result, repository)
+            repository.stage_gradients(scope, version, [], [])
+            repository.stage_daily_pickups(scope, version, [])
+            repository.publish_batch_run(scope, version, {"B1": result.status, "B2": C.STATUS_INSUFFICIENT_DATA,
+                                                          "B3": C.STATUS_INSUFFICIENT_DATA}, [])
+        finally:
+            result.release()
+    except Exception as error:
+        repository.mark_batch_failed(scope, version, "bootstrap", str(error)[:_MAX_ERROR_CHARS])
+        raise
+    return repository.batch_run(scope, version)
 
 
 @dataclass(frozen=True)

@@ -1,2 +1,50 @@
-# TODO: Môi trường Kafka, PostgreSQL/PostGIS và kết nối HDFS dùng chung.
-# Guide: docs/guide/ingestion/04-kafka-publisher.md; docs/guide/warehouse/01-schema.md
+include:
+  - docker-compose.ingestion.yml
+  - docker-compose.hdfs.yml
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.7
+    environment:
+      POSTGRES_DB: nyc_taxi
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - '127.0.0.1:5432:5432'
+    volumes:
+      - mvp-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d nyc_taxi"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  mvp:
+    build:
+      context: docker/spark
+      additional_contexts:
+        dependencies: .
+      target: mvp
+    depends_on:
+      kafka:
+        condition: service_healthy
+      namenode:
+        condition: service_healthy
+      datanode-1:
+        condition: service_started
+      datanode-2:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_DSN: postgresql://postgres:postgres@postgres:5432/nyc_taxi
+      SPARK_LOCAL_IP: 127.0.0.1
+      HADOOP_USER_NAME: root
+    volumes:
+      - .:/workspace
+    ports:
+      - '127.0.0.1:8080:8080'
+    command: ["python", "scripts/run_mvp.py", "--config", "configs/replay.example.yaml"]
+
+volumes:
+  mvp-postgres-data:

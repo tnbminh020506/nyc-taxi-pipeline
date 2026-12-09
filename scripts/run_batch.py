@@ -10,9 +10,10 @@
 # - cycle: các bảng đã công bố của một lượt (ba batch và số đếm 15 phút) và RunReport.
 # - watch: mỗi phiên bản một thư mục, tệp dấu và con trỏ latest cho stream và API nạp.
 #
-# TODO: kho thật thuộc warehouse/ (Bảo). Hiện stage và công bố vào bộ nhớ của tiến trình, nên mỗi lần
-# chạy bắt đầu từ kho rỗng; riêng watch dựa vào thư mục đầu ra để không chạy lại.
 """Chạy Spark Batch.
+
+Truyền ``--config configs/replay.example.yaml`` để công bố vào PostgreSQL.
+Các ví dụ bên dưới dùng chế độ xuất file.
 
 ``baseline``: khởi tạo hai baseline (``all_days``, ``same_weekday``) từ manifest history::
 
@@ -61,6 +62,7 @@ import sys
 import time
 from datetime import date
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -75,7 +77,8 @@ from nyc_taxi_pipeline.pipeline.spark_session import build_spark, parse_conf  # 
 
 def parse_args(argv=None) -> argparse.Namespace:
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--output", required=True, help="Thư mục đầu ra, bị ghi đè mỗi lần chạy")
+    common.add_argument("--output", help="Thư mục đầu ra của bản chạy demo bằng file")
+    common.add_argument("--config", type=Path, help="Cấu hình replay để công bố trực tiếp vào PostgreSQL")
     common.add_argument("--format", choices=("csv", "parquet"), default="csv", help="Định dạng đầu ra (mặc định csv)")
     common.add_argument(
         "--zones",
@@ -98,10 +101,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     commands = p.add_subparsers(dest="command", required=True)
 
     b = commands.add_parser("baseline", parents=[common], help="Khởi tạo Batch 1 từ manifest history")
-    b.add_argument("--manifest", required=True, help="URI file manifest v2 (hdfs://... hoặc đường dẫn cục bộ)")
-    b.add_argument("--scope-id", required=True, help="Phạm vi dữ liệu được tính")
-    b.add_argument("--batch-version", required=True, help="Phiên bản của lần chạy; stage lại cùng version thì thay thế")
-    b.add_argument("--cutoff", required=True, help="Mốc chốt dữ liệu, ISO 8601 có offset")
+    b.add_argument("--manifest", help="URI file manifest v2 (hdfs://... hoặc đường dẫn cục bộ)")
+    b.add_argument("--scope-id", help="Phạm vi dữ liệu được tính")
+    b.add_argument("--batch-version", help="Phiên bản của lần chạy")
+    b.add_argument("--cutoff", help="Mốc chốt dữ liệu, ISO 8601 có offset")
     b.add_argument(
         "--applies-on",
         action="append",
@@ -120,10 +123,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     b.add_argument("--show", type=int, default=0, help="In N dòng kết quả đầu tiên")
 
     rounds = argparse.ArgumentParser(add_help=False)  # tham số của một lượt, dùng cho cycle và watch
-    rounds.add_argument("--range-start", required=True, help="Mốc đầu phiên replay, ISO 8601 có offset, đúng mốc 15 phút")
+    rounds.add_argument("--range-start", help="Mốc đầu phiên replay, ISO 8601 có offset, đúng mốc 15 phút")
     rounds.add_argument("--history-manifest", help="Manifest v2 có mục history để cộng vào Batch 1 (G7)")
     rounds.add_argument(
-        "--k", type=int, default=DG.DEFAULT_K, help=f"Số cửa sổ của chuỗi gradient (mặc định {DG.DEFAULT_K})"
+        "--k", type=int, help=f"Số cửa sổ của chuỗi gradient (mặc định {DG.DEFAULT_K} trong chế độ file)"
     )
     rounds.add_argument("--no-previous-day", action="store_true", help="Batch 3 không tính thêm ngày hôm trước")
 
@@ -132,10 +135,20 @@ def parse_args(argv=None) -> argparse.Namespace:
     c.add_argument("--batch-version", help="Bỏ trống = run-<input_snapshot_id>")
 
     w = commands.add_parser("watch", parents=[common, rounds], help="Quét thư mục snapshot và chạy các lượt mới")
-    w.add_argument("--snapshot-dir", required=True, help="Thư mục chứa tệp snapshot *.json")
+    w.add_argument("--snapshot-dir", help="Thư mục snapshot *.json, dùng trong chế độ file")
     w.add_argument("--interval-seconds", type=float, default=900, help="Nhịp quét (mặc định 900)")
     w.add_argument("--once", action="store_true", help="Chạy một vòng rồi thoát")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.config:
+        if args.output or getattr(args, "snapshot_dir", None):
+            p.error("--config dùng PostgreSQL và danh sách cutoff trong kho")
+    else:
+        required = {"baseline": ("manifest", "scope_id", "batch_version", "cutoff"),
+                    "cycle": ("range_start",), "watch": ("range_start", "snapshot_dir")}
+        for name in ("output", *required[args.command]):
+            if not getattr(args, name):
+                p.error(f"Chế độ file cần --{name.replace('_', '-')}")
+    return args
 
 
 def _zones(text):
@@ -193,7 +206,7 @@ def _round_config(args: argparse.Namespace, batch_version=None) -> O.BatchRunCon
     return O.BatchRunConfig(
         range_start=HB.parse_timestamp(args.range_start, "--range-start"),
         batch_version=batch_version,
-        K=args.k,
+        K=DG.DEFAULT_K if args.k is None else args.k,
         zones=_zones(args.zones),
         history_days=args.history_days,
         history_weeks=args.history_weeks,
@@ -261,10 +274,102 @@ def run_cycle(args: argparse.Namespace, log: logging.Logger) -> int:
     return 0
 
 
+def bootstrap_baseline(spark, repository, history, start, zones, *, args=None):
+    cutoff = HB.parse_timestamp(args.cutoff, "--cutoff") if args and args.cutoff else start
+    applies_on = tuple(args.applies_on) if args and args.applies_on else (cutoff.astimezone(ZoneInfo("America/New_York")).date(),)
+    seed_version = f"seed-{history.publication_id}" if history.publication_id else "seed"
+    settings = HB.BaselineConfig(
+        scope_id=(args.scope_id if args else None) or repository.history_scope,
+        batch_version=(args.batch_version if args else None) or seed_version,
+        cutoff=cutoff, applies_on=applies_on, history_days=args.history_days if args else None,
+        history_weeks=args.history_weeks if args else None,
+    )
+    coverage = [HB.parse_time_range(item) for item in args.coverage] if args else ()
+    return O.publish_initial_baseline(spark, history, settings, repository, coverage=coverage, zones=zones)
+
+
+def publish_snapshot_batch(spark, uri, settings, repository, history):
+    snapshot = AI.load_snapshot(spark, uri)
+    if (snapshot.scope_id, snapshot.replay_id) != (repository.store.scope_id, repository.store.replay_id):
+        raise ValueError("Archive snapshot belongs to another scope or replay")
+    return O.run_batch_cycle(spark, snapshot, settings, repository, history=history)
+
+
+def publish_pending_cutoffs(spark, cutoffs, settings, repository, history):
+    failures = {}
+    for row in cutoffs.pending():
+        try:
+            session = spark.newSession()
+            report = publish_snapshot_batch(session, cutoffs.pin_snapshot(row), settings, repository, history)
+            logging.getLogger("run_batch").info("Published %s at %s", report.batch_version, report.cutoff)
+        except Exception as error:
+            failures[row["cutoff"].isoformat()] = str(error)[:2000]
+            logging.getLogger("run_batch").exception("Batch attempt failed for cutoff %s", row["cutoff"])
+    return failures
+
+
+def run_postgres(args):
+    from nyc_taxi_pipeline.ingestion.config import dataset_ranges, load_config
+    from nyc_taxi_pipeline.replay_coordinator import ReplayCutoffs
+    from nyc_taxi_pipeline.warehouse.batch_repository import PostgresBatchRepository
+    from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore
+    from nyc_taxi_pipeline.warehouse.zone_loader import load_manifest_zones, replay_zones
+
+    config = load_config(args.config)
+    store = ReplayStateStore.from_config(config)
+    store.initialize()
+    launch = store.get("run", "launch") or {}
+    repository = PostgresBatchRepository(store, config["baseline_scope_id"])
+    spark_settings = config.get("spark", {})
+    start = dataset_ranges(config)["replay"][0]
+    baseline_manifest = (args.manifest or launch.get("manifest")) if args.command == "baseline" else None
+    if args.command == "baseline" and not baseline_manifest:
+        raise SystemExit("baseline cần --manifest hoặc manifest đã ghim cho replay")
+    if baseline_manifest and baseline_manifest.startswith("hdfs://"):
+        load_manifest_zones(store.dsn, config, baseline_manifest)
+    zones = _zones(args.zones) or replay_zones(store.dsn, config)
+    spark = build_spark("nyc-taxi-postgres-batch", master=args.master or spark_settings.get("master"),
+                        conf={**spark_settings.get("conf", {}), **parse_conf(args.conf)})
+    try:
+        if args.command == "baseline":
+            history = HB.load_manifest(spark, baseline_manifest)
+            _emit(bootstrap_baseline(spark, repository, history, start, zones, args=args), args.report)
+            return 0
+        if args.range_start:
+            start = HB.parse_timestamp(args.range_start, "--range-start")
+        settings = O.BatchRunConfig(
+            start, batch_version=getattr(args, "batch_version", None), zones=zones,
+            K=config["hyperparameters"]["gradient_windows"] if args.k is None else args.k,
+            history_days=args.history_days, history_weeks=args.history_weeks,
+            include_previous_day=not args.no_previous_day,
+        )
+        manifest_uri = args.history_manifest or launch.get("manifest")
+        history = HB.load_manifest(spark, manifest_uri) if manifest_uri else None
+        if args.command == "cycle":
+            report = publish_snapshot_batch(spark, args.snapshot, settings, repository, history)
+            _emit(report.to_dict(), args.report)
+            return 0
+        if args.interval_seconds <= 0:
+            raise SystemExit("--interval-seconds phải dương")
+        cutoffs = ReplayCutoffs(config, store, start)
+        while True:
+            failures = publish_pending_cutoffs(spark, cutoffs, settings, repository, history)
+            _emit({"failures": failures}, args.report)
+            if args.once:
+                return int(bool(failures))
+            time.sleep(args.interval_seconds)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        spark.stop()
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("py4j").setLevel(logging.WARNING)
+    if args.config:
+        return run_postgres(args)
     log = logging.getLogger("run_batch")
     runners = {"baseline": run_baseline, "cycle": run_cycle, "watch": run_watch}
     return runners[args.command](args, log)

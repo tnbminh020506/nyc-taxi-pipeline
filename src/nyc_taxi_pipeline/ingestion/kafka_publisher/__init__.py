@@ -64,6 +64,20 @@ def event_key(event):
     return json_bytes([event["replay_id"], event["trip_id"]])
 
 
+def prepare_topics(settings):
+    from contextlib import closing
+    from kafka.admin import KafkaAdminClient, NewTopic
+    from kafka.errors import TopicAlreadyExistsError
+
+    with closing(KafkaAdminClient(bootstrap_servers=settings["bootstrap_servers"])) as admin:
+        desired = {settings["topic"], settings["alerts_topic"]} - set(admin.list_topics())
+        for name in sorted(desired):
+            try:
+                admin.create_topics([NewTopic(name, settings["partitions"], 1)])
+            except TopicAlreadyExistsError:
+                pass
+
+
 class TaxiPublisher:
     def __init__(self, producer, topic, ack_timeout_seconds=30):
         self.producer, self.topic, self.ack_timeout_seconds = producer, topic, ack_timeout_seconds

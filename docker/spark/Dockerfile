@@ -11,7 +11,7 @@
 # Cách dùng (chạy tại thư mục gốc repo)
 #   docker build -t nyc-taxi-spark:py313 docker/spark
 #   docker run --rm -v "$PWD":/workspace nyc-taxi-spark:py313 python tests/e2e_pipeline.py
-FROM python:3.13-slim-bookworm
+FROM python:3.13-slim-bookworm AS spark
 
 COPY --from=eclipse-temurin:17-jre /opt/java/openjdk /opt/java/openjdk
 ENV JAVA_HOME=/opt/java/openjdk
@@ -39,3 +39,13 @@ ENV PYTHONPATH=/workspace/src \
 RUN useradd --create-home --uid 185 spark
 WORKDIR /workspace
 USER spark
+
+# Compose provides the requirements file through this named build context.
+FROM spark AS mvp
+USER root
+COPY --from=dependencies requirements-ingestion.txt /tmp/requirements-ingestion.txt
+RUN pip install --no-cache-dir -r /tmp/requirements-ingestion.txt
+USER spark
+
+# Preserve "docker build docker/spark" as the standalone Spark demo.
+FROM spark AS standalone

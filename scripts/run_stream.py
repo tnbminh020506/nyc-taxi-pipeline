@@ -11,14 +11,10 @@
 # - admission: ledger quyết định nhận/loại từng offset Kafka cho batch.
 # - Log chất lượng của từng truy vấn.
 #
-# Yêu cầu
-# - Gọi pipeline/stream/router.py, demand_alerts.py, traffic_view.py, demand_spikes.py và ride_matching.py.
-#   Kho thật chưa có nên ghi vào bộ nhớ.
-#
-# TODO: chờ repository của warehouse/ (Bảo) để ghi stream_window_counts, stream_minute_counts, bucket spike
-# và dữ liệu điều phối. Publisher pickup và simulator dropoff chạy ở tiến trình của ingestion (Chính), nên
-# chỉ dùng được outbox khi có kho thật.
-"""Chạy các truy vấn stream. Mặc định chỉ Stream 1: đếm request, cảnh báo vượt baseline, ghi tổng sau
+"""Chạy các truy vấn Stream.
+
+``--config configs/replay.example.yaml`` nối Kafka, HDFS và PostgreSQL theo cùng phiên replay.
+Các ví dụ dưới đây là chế độ demo trong bộ nhớ, mặc định chỉ chạy Stream 1: đếm request, cảnh báo vượt baseline, ghi tổng sau
 khi cảnh báo được ack. ``--queries alerts,lifecycle,spikes,matching`` chạy thêm truy vấn vòng đời, cảnh báo
 spike của Stream 2 và ghép chuyến của Stream 3.
 
@@ -72,11 +68,14 @@ import logging
 import os
 import re
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import timedelta
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "src")]
 
 from nyc_taxi_pipeline.pipeline.batch import historical_baseline as HB  # noqa: E402
 from nyc_taxi_pipeline.pipeline.batch import published as PB  # noqa: E402
@@ -103,7 +102,9 @@ QUERIES = (ALERTS, LIFECYCLE, SPIKES, MATCHING, ADMISSION)
 
 def parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Bước 2.3: các truy vấn Spark Structured Streaming")
-    p.add_argument("--replay-id", required=True, help="Mã phiên replay đã chốt với Chính")
+    p.add_argument("--replay-id", help="Mã phiên replay cho chế độ chạy riêng không có cấu hình chung")
+    p.add_argument("--config", type=Path, help="Cấu hình replay, Kafka, HDFS và PostgreSQL")
+    p.add_argument("--until", help="Chốt đến mốc 15 phút này trong chế độ --config")
     p.add_argument("--source", choices=("kafka", "files"), default="kafka")
     p.add_argument("--kafka-bootstrap", default=os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"))
     p.add_argument("--topic", default="taxi-events")
@@ -120,7 +121,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--alerts", choices=("kafka", "console"), default="console", help="Đích cảnh báo")
     p.add_argument("--alerts-topic", default=AP.DEFAULT_ALERTS_TOPIC)
     p.add_argument(
-        "--queries", default=ALERTS,
+        "--queries",
         help="Truy vấn cần chạy, cách nhau bằng dấu phẩy: alerts, lifecycle, spikes, matching, admission",
     )
     p.add_argument("--admission-policy-version", help="admission (bắt buộc): phiên bản chính sách ghi vào ledger")
@@ -152,7 +153,17 @@ def parse_args(argv=None) -> argparse.Namespace:
         metavar="KEY=VALUE",
         help="Cấu hình Spark bổ sung, ví dụ spark.hadoop.dfs.replication=2 cho cụm HDFS hai DataNode",
     )
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.config:
+        if args.source != "kafka" or args.baseline_path or args.batch_output or args.queries:
+            p.error("--config dùng Kafka, PostgreSQL và toàn bộ nhánh Stream")
+        if args.available_now and args.until:
+            p.error("--available-now xử lý backlog, --until chạy theo lịch chốt")
+    elif not args.replay_id or args.until:
+        p.error("Chế độ chạy riêng cần --replay-id, --until dùng với --config")
+    else:
+        args.queries = args.queries or ALERTS
+    return args
 
 
 def compact_quality(summary: dict) -> dict:
@@ -229,10 +240,106 @@ def print_rows(title: str, rows: list) -> None:
         print(json.dumps(row, ensure_ascii=False, default=lambda value: value.isoformat()))
 
 
+def create_postgres_consumer(spark, config, store, start, zones, *, batch=None):
+    from nyc_taxi_pipeline.pipeline.stream.kafka_replay_consumer import KafkaReplayConsumer
+    from nyc_taxi_pipeline.warehouse.batch_repository import PostgresBatchRepository
+    from nyc_taxi_pipeline.warehouse.dispatch_repository import DispatchRepository
+
+    batch = batch or PostgresBatchRepository(store, config["baseline_scope_id"])
+    return KafkaReplayConsumer(spark, config, store, batch, DispatchRepository(store), start, zones)
+
+
+def run_scheduled_workers(config, store, matching, match_config, clock, stop):
+    from nyc_taxi_pipeline.ingestion.dropoff_simulator import publish_dropoff
+    from nyc_taxi_pipeline.ingestion.kafka_publisher import TaxiPublisher
+    from nyc_taxi_pipeline.ingestion.kafka_publisher.pickup import publish_pickup
+    from nyc_taxi_pipeline.warehouse.schedule_repository import ScheduleRepository
+
+    schedule = ScheduleRepository(store.dsn)
+    next_tick = 0.0
+    with TaxiPublisher.from_config(config) as publisher:
+        while not stop.is_set():
+            now = time.monotonic()
+            if now >= next_tick:
+                RM.matching_tick(matching, clock, match_config)
+                next_tick = now + 1
+            worked = publish_pickup(schedule, publisher, clock)
+            worked = publish_dropoff(schedule, publisher, clock) or worked
+            if not worked:
+                stop.wait(0.5)
+
+
+def run_postgres_stream(args):
+    from scripts.run_api import create_postgres_server
+    from nyc_taxi_pipeline.ingestion.config import dataset_ranges, load_config
+    from nyc_taxi_pipeline.ingestion.kafka_publisher import prepare_topics
+    from nyc_taxi_pipeline.replay_coordinator import ReplayCutoffs, follow_cutoffs
+    from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore
+    from nyc_taxi_pipeline.warehouse.zone_loader import replay_zones
+
+    config = load_config(args.config)
+    store = ReplayStateStore.from_config(config)
+    if args.replay_id and args.replay_id != store.replay_id:
+        raise SystemExit("--replay-id khác phiên trong cấu hình")
+    start = dataset_ranges(config)["replay"][0]
+    until = HB.parse_timestamp(args.until, "--until") if args.until else None
+    if until and (until <= start or until.timestamp() % 900):
+        raise SystemExit("--until phải là mốc 15 phút sau đầu replay")
+    store.initialize()
+    config_spark = config.get("spark", {})
+    zones = replay_zones(store.dsn, config)
+    clock = None if args.available_now else store.replay_clock(config)
+    stop = threading.Event()
+    with store.stream_owner():
+        prepare_topics(config["kafka"])
+        spark = build_spark("nyc-taxi-postgres-stream", master=args.master or config_spark.get("master"),
+                            conf={**config_spark.get("conf", {}), **parse_conf(args.conf)})
+        query = server = None
+        try:
+            stream = create_postgres_consumer(spark, config, store, start, zones)
+            query = stream.start(available_now=args.available_now)
+            if args.api_port is not None:
+                server = create_postgres_server(
+                    config, store, host=args.api_host, port=args.api_port, repository=stream.repository,
+                    matching=stream.matching, clock=clock, zones=zones,
+                )
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+            if args.available_now:
+                query.awaitTermination() if args.timeout is None else query.awaitTermination(args.timeout)
+                return 0
+            with ThreadPoolExecutor(1) as workers:
+                worker = workers.submit(run_scheduled_workers, config, store, stream.matching,
+                                        RM.MatchingConfig.from_replay_config(config), clock, stop)
+
+                def check_workers(_sealed):
+                    if worker.done():
+                        worker.result()
+                        raise RuntimeError("Scheduled workers stopped")
+
+                try:
+                    follow_cutoffs(ReplayCutoffs(config, store, start), stream, clock, query,
+                                   until=until, on_tick=check_workers, timeout=args.timeout)
+                finally:
+                    stop.set()
+        except KeyboardInterrupt:
+            return 0
+        finally:
+            if server:
+                server.shutdown()
+                server.server_close()
+            if query and query.isActive:
+                query.stop()
+            spark.stop()
+    return 0
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("py4j").setLevel(logging.WARNING)
+    if args.config:
+        logging.getLogger("kafka").setLevel(logging.WARNING)
+        return run_postgres_stream(args)
     log = logging.getLogger("run_stream")
 
     if not REPLAY_ID_PATTERN.match(args.replay_id):

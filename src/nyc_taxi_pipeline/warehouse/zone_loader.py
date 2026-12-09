@@ -321,6 +321,36 @@ def load_zone_lookup(
     return summary
 
 
+def replay_zones(dsn, config):
+    from .replay_state import rows
+
+    with transaction(dsn) as conn:
+        known = {r["zone_id"] for r in rows(conn, "SELECT zone_id FROM taxi_zones")}
+    configured = set(config.get("zones_for_demo") or known)
+    if not configured or configured - known:
+        raise ValueError("zones_for_demo must contain IDs from the zone lookup")
+    return tuple(sorted(configured))
+
+
+def load_manifest_zones(dsn, config, manifest_uri):
+    from tempfile import TemporaryDirectory
+
+    from ..ingestion.hdfs_store import WebHDFS
+    from ..ingestion.hdfs_store.manifest import ready_entry
+
+    with WebHDFS(config) as hdfs, TemporaryDirectory() as directory:
+        manifest = hdfs.json(manifest_uri)
+        files = {}
+        for role in ("zone_lookup", "zone_boundaries"):
+            entry = ready_entry(manifest, role)
+            target = Path(directory) / role
+            hdfs.download(entry["raw_path"], target, entry["raw_sha256"])
+            files[role] = target
+        load_zone_lookup(dsn, source=files["zone_lookup"], boundaries_source=files["zone_boundaries"],
+                         source_version=ready_entry(manifest, "zone_lookup")["source_version"])
+    return replay_zones(dsn, config)
+
+
 if __name__ == "__main__":
     import argparse
 

@@ -436,7 +436,9 @@ def archive_and_readback(consumer, store, root, topic, events):
                             for line in response.content.splitlines())
     assert archived == events
     spec = {"scope_id": "scope", "replay_id": "demo", "admission_policy_version": "e2e-v1",
-            "cutoff": "2025-01-20T18:00:00Z", "coverage": {"status": "confirmed"},
+            "cutoff": "2025-01-20T18:00:00Z", "coverage": {
+                "status": "confirmed", "range_start": "2025-01-20T13:00:00Z", "range_end": "2025-01-20T18:00:00Z",
+            },
             "archive_offset_ranges": [{"topic": topic, "partition": 0, "offset_start": 0, "offset_end": len(events)}],
             "receipt_uris": [receipt["receipt_uri"] for receipt in receipts]}
     expect_failure(ValueError, lambda: publish_snapshot(store, root, spec))

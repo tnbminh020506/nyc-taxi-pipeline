@@ -28,7 +28,7 @@ Một micro-batch (:func:`process_lifecycle_batch`), cho từng ``replay_id``
 1. Sự kiện đã lưu (theo khóa nghiệp vụ) thì bỏ qua. Sự kiện mới rơi vào **bucket phút đã chốt từ
    trước** thì bỏ (``late_dropped``). Còn lại thì lưu; đã lưu thì không bao giờ gỡ.
 2. Trip của lô: có pickup và đủ dropoff của mọi ``request_ids`` thì lưu trip hoàn tất, tại
-   ``max(completed_at)``, vùng của dropoff có ``(completed_at, request_id)`` lớn nhất (G14, cùng nghĩa
+   thời điểm và vùng của thành viên xếp cuối trong pickup (G14, cùng nghĩa
    với ``batch/window_summary.py``).
 3. Watermark mới = thời điểm sự kiện lớn nhất đã lưu trừ ``watermark_delay`` (G20), không bao giờ lùi.
 4. Tính lại **tổng tuyệt đối** từ kho cho mọi bucket bị ảnh hưởng và mọi bucket vừa được chốt. Bucket
@@ -70,6 +70,7 @@ Sink = Callable[[List[Row], int], None]
 # Schema chung của ba nhánh.
 LIFECYCLE_COLUMNS = (
     "event_type", "replay_id", "scope_id", "event_time", "zone_id", "trip_id", "request_id", "request_ids",
+    "dropoff_ordered",
 )
 _EVENT_TIME_FORMAT = "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX"  # giữ micro giây để chọn lượt trả cuối như batch
 
@@ -404,7 +405,8 @@ def _completion(trip: Row) -> Optional[Row]:
     returned = [d for d in trip["dropoffs"] if d["request_id"] in members]
     if {d["request_id"] for d in returned} != members:
         return None
-    last = max(returned, key=lambda d: (d["event_time"], d["request_id"], d["zone_id"]))
+    last_member = pickup["request_ids"][-1] if pickup.get("dropoff_ordered") else None
+    last = max(returned, key=lambda d: (d["request_id"] == last_member, d["event_time"], d["request_id"]))
     return {
         "trip_id": pickup["trip_id"], "scope_id": pickup["scope_id"],
         "completed_at": last["event_time"], "zone_id": last["zone_id"],
@@ -675,6 +677,7 @@ def build_lifecycle_events(
             "trip_id": trip,
             "request_id": request,
             "request_ids": members,
+            "dropoff_ordered": F.col("dropoff_ordered") if event_type == E.PICKUP_COMPLETED else F.lit(None),
         }
         return branch.select(*[values[name].alias(name) for name in LIFECYCLE_COLUMNS])
 

@@ -3,7 +3,7 @@
 --
 -- Quy tắc:
 -- - FULL OUTER JOIN để lộ rõ dòng thiếu ở một phía (không mặc định thiếu thành 0).
--- - Chỉ đánh equal / mismatch khi cả hai phía đều final và coverage đã confirmed.
+-- - Trạng thái chỉ dựa vào số đếm. Cờ final và coverage phục vụ truy nguyên.
 -- - Hiện đủ 5 chỉ số (request, pickup_trip, dropoff_request, completed_trip, shared_trip) và 5 delta riêng.
 
 WITH batch_side AS (
@@ -82,11 +82,6 @@ SELECT
     s.is_final AS stream_is_final,
     s.baseline_publication_version,
     CASE
-        WHEN b.zone_id IS NULL OR s.zone_id IS NULL THEN 'pending'
-        WHEN b.is_final IS NOT TRUE OR s.is_final IS NOT TRUE THEN 'pending'
-        WHEN b.coverage_status <> 'confirmed'
-             OR s.request_coverage_status <> 'confirmed'
-             OR s.lifecycle_coverage_status <> 'confirmed' THEN 'pending'
         WHEN s.request_count = b.request_count
              AND s.pickup_trip_count = b.pickup_trip_count
              AND s.dropoff_request_count = b.dropoff_request_count
@@ -97,11 +92,8 @@ SELECT
     CASE
         WHEN b.zone_id IS NULL THEN 'missing_batch_row'
         WHEN s.zone_id IS NULL THEN 'missing_stream_row'
-        WHEN b.is_final IS NOT TRUE THEN 'batch_not_final'
-        WHEN s.is_final IS NOT TRUE THEN 'stream_not_final'
-        WHEN b.coverage_status <> 'confirmed' THEN 'batch_coverage_not_confirmed'
-        WHEN s.request_coverage_status <> 'confirmed' OR s.lifecycle_coverage_status <> 'confirmed'
-            THEN 'stream_coverage_not_confirmed'
+        WHEN b.request_count IS NULL OR b.pickup_trip_count IS NULL OR b.dropoff_request_count IS NULL
+             OR b.completed_trip_count IS NULL OR b.shared_trip_count IS NULL THEN 'missing_batch_counts'
         WHEN s.request_count = b.request_count
              AND s.pickup_trip_count = b.pickup_trip_count
              AND s.dropoff_request_count = b.dropoff_request_count

@@ -7,6 +7,10 @@ Tasks thực hiện (docs/guide/warehouse/):
 from __future__ import annotations
 
 import json
+from datetime import timedelta
+from uuid import uuid4
+from nyc_taxi_pipeline.warehouse.connection import parse_iso_timestamp
+from nyc_taxi_pipeline.warehouse.replay_state import execute, item_key, rows
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Union
 
 from nyc_taxi_pipeline.warehouse.connection import managed_connection, transaction
@@ -138,6 +142,112 @@ def mark_journal_archived(
                 (archive_id.strip(), replay_id.strip(), ids),
             )
             return int(cur.rowcount)
+
+
+class PostgresArchiveRepository:
+    def __init__(self, store):
+        self.store = store
+
+    def read_admission_watermark(self, replay):
+        data = self.store.get("progress", "admission") or {}
+        return tuple(parse_iso_timestamp(data[key]) if data.get(key) else None for key in ("watermark", "latest"))
+
+    def find_decided(self, replay, offsets):
+        found = self.store.select("admission", " AND item_key = ANY(%s)",
+                                  ([item_key(offset) for offset in offsets],))
+        return {(e["topic"], e["partition"], e["offset"]): e for e in (r["payload"] for r in found)}
+
+    def find_accepted(self, replay, keys):
+        found = self.store.select("accepted", " AND item_key = ANY(%s)", ([item_key(key) for key in keys],))
+        return [tuple(row["payload"]) for row in found]
+
+    def record_admissions(self, replay, entries, accepted_keys, latest_accepted):
+        with self.store.locked("admission") as conn:
+            self.store.put("admission", [
+                ((e["topic"], e["partition"], e["offset"]), e, e["event_at"], e["entry_id"]) for e in entries
+            ], conn=conn)
+            self.store.put("accepted", [(key, key, None, None) for key in set(accepted_keys)], conn=conn)
+            if latest_accepted is not None:
+                self._advance(conn, "latest", latest_accepted)
+
+    def commit_admission_watermark(self, replay, watermark):
+        with self.store.locked("admission") as conn:
+            self._advance(conn, "watermark", watermark)
+
+    def _advance(self, conn, field, instant):
+        data = self.store.get("progress", "admission", conn=conn) or {}
+        if not data.get(field) or instant > parse_iso_timestamp(data[field]):
+            self.store.put("progress", [("admission", {**data, field: instant}, None, None)], conn=conn, replace=True)
+
+    def record_event_archive(self, receipt, *, conn=None):
+        record_archive_receipt(conn or self.store.dsn, {
+            **receipt, "scope_id": self.store.scope_id, "replay_id": self.store.replay_id,
+            "archive_id": f"{self.store.scope_id}:{receipt['archive_id']}",
+        })
+
+    def claim_journal(self, *, limit, lease_seconds):
+        from nyc_taxi_pipeline.ingestion.event_archive import JournalLease
+
+        token = uuid4().hex
+        lease = timedelta(seconds=lease_seconds)
+        with transaction(self.store.dsn) as conn:
+            admission = rows(conn, """
+                WITH claimed AS (
+                    SELECT item_key FROM mvp_state WHERE scope_id = %s AND kind = 'admission'
+                      AND NOT archived AND (lease_until IS NULL OR lease_until <= now())
+                    ORDER BY event_at NULLS LAST, item_key LIMIT %s FOR UPDATE SKIP LOCKED
+                )
+                UPDATE mvp_state s SET lease_token = %s, lease_until = now() + %s
+                FROM claimed c WHERE s.scope_id = %s AND s.kind = 'admission' AND s.item_key = c.item_key
+                RETURNING s.payload
+            """, (self.store.scope_id, limit, token, lease, self.store.scope_id))
+            journal = rows(conn, """
+                WITH claimed AS (
+                    SELECT journal_id FROM transition_journal WHERE replay_id = %s
+                    AND archived_receipt_id IS NULL AND (archive_lease_until IS NULL OR archive_lease_until <= now())
+                    ORDER BY journal_id LIMIT %s FOR UPDATE SKIP LOCKED
+                )
+                UPDATE transition_journal j SET archive_lease_token = %s, archive_lease_until = now() + %s
+                FROM claimed c WHERE j.journal_id = c.journal_id
+                RETURNING j.journal_id, j.entity_type, j.entity_id, j.action, j.from_status, j.to_status,
+                    j.idempotency_key, j.details, j.occurred_at
+            """, (self.store.replay_id, limit - len(admission), token, lease))
+        entries = [r["payload"] for r in admission]
+        entries.extend({
+            **r, "kind": "journal", "entry_id": f"transition:{r['journal_id']}",
+            "occurred_at": r["occurred_at"].isoformat(), "replay_id": self.store.replay_id,
+            "scope_id": self.store.scope_id,
+        } for r in journal)
+        return [JournalLease(token, entry) for entry in entries]
+
+    def acknowledge_journal(self, entries, receipt):
+        with transaction(self.store.dsn) as conn:
+            result = record_archive_receipt(conn, receipt)
+            for key, token in entries:
+                if receipt["kind"] == "admission":
+                    changed = execute(conn, """
+                        UPDATE mvp_state SET archived = TRUE
+                        WHERE scope_id = %s AND kind = 'admission' AND entity_id = %s AND lease_token = %s
+                    """, (self.store.scope_id, key, token))
+                else:
+                    journal_id = int(key.removeprefix("transition:"))
+                    checked = rows(conn, """
+                        SELECT journal_id FROM transition_journal WHERE replay_id = %s AND journal_id = %s
+                          AND archive_lease_token = %s FOR UPDATE
+                    """, (self.store.replay_id, journal_id, token))
+                    changed = mark_journal_archived(
+                        conn, replay_id=self.store.replay_id, archive_id=result["archive_id"], journal_ids=[journal_id],
+                    ) if checked else 0
+                if changed != 1:
+                    raise ValueError(f"Archive lease lost for journal entry {key}")
+
+    def receipts(self, *, conn=None):
+        with transaction(conn or self.store.dsn) as tx:
+            return rows(tx, """
+                SELECT kind, receipt_uri, topic, partition_id, offset_start, offset_end
+                FROM archive_receipts WHERE scope_id = %s AND replay_id = %s AND status = 'committed'
+                ORDER BY topic, partition_id, offset_start, receipt_uri
+            """, (self.store.scope_id, self.store.replay_id))
 
 
 if __name__ == "__main__":

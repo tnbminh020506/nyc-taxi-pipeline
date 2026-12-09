@@ -20,7 +20,7 @@ Năm số đếm
 * ``dropoff_request_count``: dropoff theo ``(replay_id, trip_id, request_id)``, tại ``completed_at`` và
   vùng trả;
 * ``completed_trip_count``: trip đã có dropoff cho **mọi** ``request_ids`` của pickup, tại
-  ``max(completed_at)``, vùng của dropoff có ``(completed_at, request_id)`` lớn nhất (G14). Dùng mọi
+  lượt trả của thành viên xếp cuối trong pickup (G14). Dùng mọi
   pickup và dropoff của snapshot, kể cả pickup trước ``range_start``.
 
 Độ phủ (G15)
@@ -155,8 +155,11 @@ def compute_window_counts(
     requests = _unique(
         inputs.requests, E.BUSINESS_KEY[E.RIDE_REQUESTED], ("requested_at", "pickup_zone_id")
     ).cache()
+    pickup_input = inputs.pickups
+    if "dropoff_ordered" not in pickup_input.columns:
+        pickup_input = pickup_input.withColumn("dropoff_ordered", F.lit(False))
     pickups = _unique(
-        inputs.pickups, trip_key, ("picked_up_at", "pickup_zone_id", "request_ids", "trip_mode")
+        pickup_input, trip_key, ("picked_up_at", "pickup_zone_id", "request_ids", "trip_mode", "dropoff_ordered")
     ).cache()
     dropoffs = _unique(
         inputs.dropoffs, E.BUSINESS_KEY[E.DROPOFF_COMPLETED], ("completed_at", "dropoff_zone_id")
@@ -164,7 +167,10 @@ def compute_window_counts(
     cached = [requests, pickups, dropoffs]
 
     # Trip hoàn tất: số request_id của pickup là chuẩn, không dựa vào trip_mode.
-    members = pickups.select(*trip_key, F.array_distinct("request_ids").alias("members"))
+    members = pickups.select(
+        *trip_key, F.array_distinct("request_ids").alias("members"),
+        F.when(F.col("dropoff_ordered"), F.element_at("request_ids", -1)).alias("last_member"),
+    )
     drops = dropoffs.join(members, list(trip_key), "left")
     has_pickup = F.col("members").isNotNull()
     is_member = F.coalesce(F.expr("array_contains(members, request_id)"), F.lit(False))
@@ -174,7 +180,10 @@ def compute_window_counts(
         .agg(
             F.count(F.lit(1)).alias("returned"),
             F.first(F.size("members")).alias("size"),
-            F.max(F.struct("completed_at", "request_id", "dropoff_zone_id")).alias("last"),
+            F.max(F.struct(
+                F.coalesce(F.col("request_id") == F.col("last_member"), F.lit(False)).alias("scheduled_last"),
+                "completed_at", "request_id", "dropoff_zone_id",
+            )).alias("last"),
         )
         .filter(F.col("returned") == F.col("size"))
         .select("last.completed_at", "last.dropoff_zone_id")

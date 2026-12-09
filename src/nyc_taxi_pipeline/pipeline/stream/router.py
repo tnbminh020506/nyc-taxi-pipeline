@@ -91,7 +91,7 @@ REQUEST_COLUMNS = _COMMON_OUT + (
 ) + KAFKA_COLUMNS
 
 PICKUP_COLUMNS = _COMMON_OUT + (
-    "trip_id", "request_ids", "picked_up_at", "pickup_zone_id", "pickup_lat", "pickup_lon",
+    "trip_id", "request_ids", "dropoff_ordered", "picked_up_at", "pickup_zone_id", "pickup_lat", "pickup_lon",
     "trip_mode", "outbox_id",
 ) + KAFKA_COLUMNS
 
@@ -213,6 +213,8 @@ def read_kafka_events(
     topic: str,
     starting_offsets: str = "earliest",
     max_offsets_per_trigger: Optional[int] = None,
+    *,
+    raw_records: bool = False,
 ) -> DataFrame:
     """Đọc Kafka. Giữ ``value`` và ``topic, partition, offset, timestamp`` làm metadata."""
     reader = (
@@ -220,10 +222,12 @@ def read_kafka_events(
         .option("kafka.bootstrap.servers", bootstrap_servers)
         .option("subscribe", topic)
         .option("startingOffsets", starting_offsets)
-        .option("failOnDataLoss", "false")
+        .option("failOnDataLoss", str(raw_records).lower())
     )
     if max_offsets_per_trigger:
         reader = reader.option("maxOffsetsPerTrigger", str(max_offsets_per_trigger))
+    if raw_records:
+        return reader.option("includeHeaders", "true").load()
     return reader.load().select(
         F.col("value").cast("string").alias("value"), "topic", "partition", "offset", "timestamp"
     )

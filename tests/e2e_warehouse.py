@@ -421,10 +421,11 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
 
         # Sau khi pickup ack, mới claim được 2 dropoff
         dl1 = claim_dropoff(self.dsn, now=t_due)
-        dl2 = claim_dropoff(self.dsn, now=t_due)
         self.assertIsNotNone(dl1)
-        self.assertIsNotNone(dl2)
+        self.assertIsNone(claim_dropoff(self.dsn, now=t_due))
         acknowledge_dropoff(self.dsn, dl1.event["scheduled_event_id"], dl1.lease_token, {"topic": "taxi-events", "partition": 0, "offset": 2})
+        dl2 = claim_dropoff(self.dsn, now=t_due)
+        self.assertIsNotNone(dl2)
         acknowledge_dropoff(self.dsn, dl2.event["scheduled_event_id"], dl2.lease_token, {"topic": "taxi-events", "partition": 0, "offset": 3})
 
         # Trả 1 người chưa đóng trip ghép; trả người thứ 2 mới đóng
@@ -438,12 +439,13 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
         self.assertFalse(blocked["executed"])
         self.assertEqual(blocked["blocked_reason"], "missing_committed_events_archive_receipt")
 
-        # Ghi đủ 2 receipt committed -> retention dọn được
+        # Receipt ở cấp phiên chưa chứng minh trip cụ thể đã archive và tổng hợp.
         record_archive_receipt(self.dsn, {"archive_id": f"arc-evt-{run_tag}", "kind": "events", "status": "committed", "scope_id": scope, "replay_id": replay, "hdfs_path": "hdfs:///events.jsonl"})
         record_archive_receipt(self.dsn, {"archive_id": f"arc-jrn-{run_tag}", "kind": "journal", "status": "committed", "scope_id": scope, "replay_id": replay, "hdfs_path": "hdfs:///journal.jsonl"})
-        cleaned = cleanup_operational_data(self.dsn, scope_id=scope, replay_id=replay, cutoff="2025-01-20T09:00:00-05:00")
-        self.assertTrue(cleaned["executed"])
-        self.assertGreaterEqual(cleaned["deleted_trips"], 1)
+        preview = cleanup_operational_data(
+            self.dsn, scope_id=scope, replay_id=replay, cutoff="2025-01-20T09:00:00-05:00", dry_run=True,
+        )
+        self.assertNotIn(disp["trip_id"], preview["eligible_trip_ids"])
 
 
 if __name__ == "__main__":

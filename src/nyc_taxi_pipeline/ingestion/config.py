@@ -11,11 +11,26 @@ from .common import aware_time
 
 
 def load_config(path):
+    """Load a worker config or the shared replay config over its ingestion defaults."""
+    return _load_config(Path(path).resolve(), set())
+
+
+def _load_config(path, parents):
+    if path in parents:
+        raise ValueError(f"Circular ingestion_config: {path}")
     path = Path(path).resolve()
     with path.open(encoding="utf-8") as handle:
         config = yaml.safe_load(handle)
     if not isinstance(config, dict):
         raise ValueError("Config must be a YAML mapping")
+    base = config.pop("ingestion_config", None)
+    if base:
+        inherited = _load_config((path.parent / base).resolve(), parents | {path})
+        inherited.pop("_root")
+        for key, value in config.items():
+            previous = inherited.get(key)
+            inherited[key] = {**previous, **value} if isinstance(previous, dict) and isinstance(value, dict) else value
+        config = inherited
     config["_root"] = (path.parent / config.get("workspace_root", "..")).resolve()
     config.setdefault("business_timezone", "America/New_York")
     ZoneInfo(config["business_timezone"])

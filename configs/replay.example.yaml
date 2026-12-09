@@ -1,0 +1,39 @@
+# Shared settings for the Compose service and the standalone replay entry points.
+ingestion_config: hdfs-v2.example.yaml
+replay:
+  replay_id: tlc-mvp-001
+  scope_id: replay-tlc-mvp-001
+baseline_scope_id: history-tlc-mvp-001
+admission_policy_version: mvp-v1
+startup_lead_seconds: 20
+
+hyperparameters:
+  spike_k: 2.0
+  spike_m: 5
+  gradient_windows: 4
+  initial_wait_seconds: 180
+  extension_duration_seconds: 120
+  watermark_delay_seconds: 3600
+
+kafka:
+  bootstrap_servers: ["kafka:29092"]
+  alerts_topic: taxi-alerts
+  partitions: 1
+  trigger: "5 seconds"
+  max_offsets_per_trigger: 1000
+storage:
+  webhdfs_url: http://namenode:9870
+  data_node_map:
+    "datanode-1:9864": http://datanode-1:9864
+    "datanode-2:9865": http://datanode-2:9865
+warehouse:
+  dsn: null # Resolved from POSTGRES_DSN.
+api:
+  host: 0.0.0.0
+  port: 8080
+spark:
+  master: local[4]
+  conf:
+    spark.ui.enabled: "false"
+    spark.hadoop.dfs.client.use.datanode.hostname: "true"
+# Omit zones_for_demo to publish all zones in the lookup, including zero-count windows.

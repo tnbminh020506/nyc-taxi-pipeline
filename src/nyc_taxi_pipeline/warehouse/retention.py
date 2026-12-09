@@ -70,7 +70,8 @@ def cleanup_operational_data(
             # 2. Lấy danh sách trips thỏa toàn bộ điều kiện dọn
             cur.execute(
                 eligible_sql,
-                {"replay_id": rid, "eligible_before": eligible_before.isoformat()},
+                {"scope_id": sid, "replay_id": rid, "eligible_before": eligible_before.isoformat(),
+                 "require_journal_receipt": require_journal_receipt},
             )
             trip_ids: List[str] = [r[0] for r in cur.fetchall()]
             if not trip_ids or dry_run:

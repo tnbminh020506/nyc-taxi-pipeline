@@ -2,7 +2,44 @@
 
 Workspace chia việc cho hệ thống nhu cầu đặt xe và ghép xe NYC: **ba batch** (hai baseline lịch sử, gradient trong ngày, trung bình lượt đón trong ngày) và **ba stream** (cảnh báo baseline, lưu lượng/spike, ghép/điều phối). Đơn vị nhu cầu là yêu cầu đặt xe; ghép hai yêu cầu vẫn tính hai yêu cầu.
 
-Bắt đầu từ [bản đồ giao việc](docs/guide/README.md), [sơ đồ tổng thể](docs/guide/giao-viec-demo-taxi.md) và [hợp đồng chung](docs/guide/contracts.md). Hướng dẫn chi tiết nằm trong Markdown; các file Python, SQL, YAML hiện là **khung giao việc, chưa có chương trình chạy hoàn chỉnh**.
+Bắt đầu từ [bản đồ giao việc](docs/guide/README.md), [sơ đồ tổng thể](docs/guide/giao-viec-demo-taxi.md) và [hợp đồng chung](docs/guide/contracts.md).
+
+## Chạy MVP tích hợp
+
+```sh
+docker compose up --build mvp
+```
+
+[Cấu hình replay](configs/replay.example.yaml) có phần `hyperparameters`. Ngưỡng spike thử nghiệm là `spike_k: 2.0` và `spike_m: 5`. Cảnh báo phát khi số request trong 15 giây **lớn hơn cả** (2 lần bucket trước) và (5 request). Hạn chờ ban đầu 180 giây, mỗi lần gia hạn 120 giây mô phỏng.
+
+[run_mvp.py](scripts/run_mvp.py) kết hợp các điểm chạy Stream, Batch và API, khởi tạo baseline, phát replay và điều phối các cutoff 15 phút. Khởi động lại cùng scope sẽ đọc lại manifest đã ghim, checkpoint và các cutoff trong kho. Đổi cả `replay_id` lẫn `scope_id` để chạy phiên mới. Dùng `--manifest` để tái sử dụng một manifest HDFS đã có, hoặc `--until` để dừng sau khi Batch công bố cho một cutoff cụ thể.
+
+API demo nghe trên loopback cổng 8080. Đọc đối soát cửa sổ đầu với lệnh sau.
+
+```sh
+curl "http://127.0.0.1:8080/replays/tlc-mvp-001/reconciliation?window_start=2025-01-20T08%3A00%3A00-05%3A00"
+```
+
+Response có năm số đếm mỗi phía, chênh lệch Stream trừ Batch và trạng thái `equal` hoặc `mismatch`. API điều phối nhận consent, từ chối, gia hạn và đi riêng theo [hợp đồng API](docs/guide/pipeline/06-service-api.md). Có thể tra request đang chờ trong PostgreSQL để lấy ID và version cho client.
+
+```sh
+docker compose exec postgres psql -U postgres -d nyc_taxi -c "SELECT request_id, status, version FROM ride_requests WHERE replay_id = 'tlc-mvp-001' ORDER BY requested_at DESC LIMIT 10"
+docker compose run --rm mvp python scripts/run_retention.py --config configs/replay.example.yaml --cutoff 2025-01-20T10:00:00-05:00
+```
+
+Lệnh retention mặc định xem trước danh sách đủ điều kiện. Chạy bài kiểm thử fixture với `docker compose run --rm mvp python tests/e2e_replay.py`.
+
+### Chạy từng phần với PostgreSQL
+
+| Điểm chạy | Lệnh trong container |
+| --- | --- |
+| Stream theo lịch replay | `python scripts/run_stream.py --config configs/replay.example.yaml` |
+| Nạp phần Kafka còn tồn | `python scripts/run_stream.py --config configs/replay.example.yaml --available-now` |
+| Công bố baseline từ manifest | `python scripts/run_batch.py baseline --config configs/replay.example.yaml --manifest <hdfs-uri>` |
+| Công bố Batch cho các cutoff đã ghi | `python scripts/run_batch.py watch --config configs/replay.example.yaml --once` |
+| API đọc PostgreSQL | `python scripts/run_api.py --config configs/replay.example.yaml` |
+
+Stream theo lịch và API điều phối dùng `clock.wall_start` hoặc đồng hồ đã lưu của phiên. Thêm `--dispatch` vào API để mở điều phối. Mỗi phiên có một tiến trình sở hữu checkpoint Stream, kể cả khi dùng điểm chạy tổng. Các lệnh demo dùng dữ liệu trong bộ nhớ hoặc file tiếp tục nhận những tham số cũ.
 
 ## Phân công và khu vực code
 

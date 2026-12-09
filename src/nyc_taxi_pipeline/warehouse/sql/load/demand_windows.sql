@@ -2,7 +2,7 @@
 -- Guide: docs/guide/warehouse/04-demand-storage.md; docs/guide/contracts.md
 --
 -- Quy tắc:
--- - Chỉ cập nhật khi request_update_version mới lớn hơn version hiện tại và cửa sổ request chưa chốt.
+-- - Cho phép prewrite snapshot và ghi tổng sau Kafka ack cùng một version.
 -- - Giữ nguyên snapshot hai baseline đã ghi lúc mở cửa sổ (không ghi đè khi retry hoặc batch công bố bản mới).
 -- - Không đụng vào 4 cột lifecycle của Stream 2 (pickup/dropoff/completed/shared).
 
@@ -58,4 +58,4 @@ DO UPDATE SET
     coverage                        = stream_window_counts.coverage || EXCLUDED.coverage,
     updated_at                      = NOW()
 WHERE stream_window_counts.request_is_final = FALSE
-  AND EXCLUDED.request_update_version > stream_window_counts.request_update_version;
+  AND EXCLUDED.request_update_version >= stream_window_counts.request_update_version;

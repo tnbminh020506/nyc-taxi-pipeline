@@ -10,6 +10,7 @@
 WITH anchor AS (
     SELECT
         replay_id,
+        scope_id,
         request_id,
         pickup_point,
         dropoff_point
@@ -21,6 +22,7 @@ WITH anchor AS (
       AND pickup_point IS NOT NULL
       AND dropoff_point IS NOT NULL
       AND expires_at > %(now)s::TIMESTAMPTZ
+      AND requested_at <= %(now)s::TIMESTAMPTZ
 )
 SELECT
     c.request_id AS candidate_request_id,
@@ -29,19 +31,21 @@ SELECT
     c.pickup_zone_id AS candidate_pickup_zone_id,
     c.dropoff_zone_id AS candidate_dropoff_zone_id,
     c.version AS candidate_version,
-    ST_Distance(a.pickup_point, c.pickup_point) AS pickup_distance_m,
-    ST_Distance(a.dropoff_point, c.dropoff_point) AS dropoff_distance_m
+    ST_Distance(a.pickup_point, c.pickup_point, false) AS pickup_distance_m,
+    ST_Distance(a.dropoff_point, c.dropoff_point, false) AS dropoff_distance_m
 FROM anchor a
 INNER JOIN ride_requests c
     ON c.replay_id = a.replay_id
+   AND c.scope_id IS NOT DISTINCT FROM a.scope_id
    AND c.request_id <> a.request_id
    AND c.status = 'waiting'
    AND c.match_eligible = TRUE
    AND c.pickup_point IS NOT NULL
    AND c.dropoff_point IS NOT NULL
    AND c.expires_at > %(now)s::TIMESTAMPTZ
-   AND ST_DWithin(a.pickup_point, c.pickup_point, %(pickup_radius_m)s)
-   AND ST_DWithin(a.dropoff_point, c.dropoff_point, %(dropoff_radius_m)s)
+   AND c.requested_at <= %(now)s::TIMESTAMPTZ
+   AND ST_DWithin(a.pickup_point, c.pickup_point, %(pickup_radius_m)s, false)
+   AND ST_DWithin(a.dropoff_point, c.dropoff_point, %(dropoff_radius_m)s, false)
 WHERE NOT EXISTS (
     SELECT 1
     FROM rejected_pairs rp

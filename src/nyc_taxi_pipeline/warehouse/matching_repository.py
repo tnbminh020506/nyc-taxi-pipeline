@@ -7,6 +7,7 @@ Tasks thực hiện (docs/guide/warehouse/):
 from __future__ import annotations
 
 import json
+import math
 import logging
 import uuid
 from datetime import timedelta
@@ -133,7 +134,10 @@ def register_ride_request(
         "has_dropoff_pt": has_dropoff_pt,
         "coordinates_simulated": bool(coordinates_simulated),
         "source_duration_seconds": float(source_duration_seconds) if source_duration_seconds is not None else None,
-        "match_eligible": bool(match_eligible and has_pickup_pt and has_dropoff_pt),
+        "match_eligible": bool(match_eligible and has_pickup_pt and has_dropoff_pt
+                               and source_duration_seconds is not None
+                               and math.isfinite(float(source_duration_seconds))
+                               and float(source_duration_seconds) >= 0),
         "ineligible_reason": ineligible_reason,
         "expires_at": exp_dt.isoformat(),
         "consent_reference": consent_reference,
@@ -268,14 +272,16 @@ def reserve_pair(
             cur.execute(
                 """
                 SELECT
-                    ST_Distance(a.pickup_point, b.pickup_point),
-                    ST_Distance(a.dropoff_point, b.dropoff_point)
+                    ST_Distance(a.pickup_point, b.pickup_point, false),
+                    ST_Distance(a.dropoff_point, b.dropoff_point, false)
                 FROM ride_requests a
                 INNER JOIN ride_requests b
                     ON b.replay_id = a.replay_id AND b.request_id = %s
                 WHERE a.replay_id = %s AND a.request_id = %s
+                  AND a.scope_id IS NOT DISTINCT FROM b.scope_id
+                  AND GREATEST(a.requested_at, b.requested_at) <= %s
                 """,
-                (rb, rid, ra),
+                (rb, rid, ra, now_dt),
             )
             dist_row = cur.fetchone()
             if dist_row is None or dist_row[0] is None or dist_row[1] is None:
@@ -351,8 +357,12 @@ def _create_trip_outbox_and_schedules(
     start_iso = start_dt.isoformat()
 
     # Thứ tự phục vụ ổn định: requested_at ASC, request_id ASC
-    ordered = sorted(members, key=lambda m: (m["requested_at"], m["request_id"]))
-    first = ordered[0]
+    first = min(members, key=lambda m: (m["requested_at"], m["request_id"]))
+    for member in members:
+        duration = member["source_duration_seconds"]
+        if duration is None or not math.isfinite(float(duration)) or float(duration) < 0:
+            raise ValueError(f"source_duration_seconds không hợp lệ cho request {member['request_id']}")
+    ordered = sorted(members, key=lambda m: (m["source_duration_seconds"], m["request_id"]))
     has_pt = first["pickup_lat"] is not None and first["pickup_lon"] is not None
 
     cur.execute(
@@ -387,9 +397,7 @@ def _create_trip_outbox_and_schedules(
     request_ids: List[str] = []
     scheduled_ids: List[str] = []
     for idx, mem in enumerate(ordered, start=1):
-        duration = float(mem["source_duration_seconds"] if mem["source_duration_seconds"] is not None else 0.0)
-        if duration < 0:
-            raise ValueError(f"source_duration_seconds không hợp lệ cho request {mem['request_id']}: {duration}")
+        duration = float(mem["source_duration_seconds"])
         due_dt = start_dt + timedelta(seconds=duration)
         due_iso = due_dt.isoformat()
         sched_id = f"sched-{trip_id}-{idx}"
@@ -467,6 +475,7 @@ def _create_trip_outbox_and_schedules(
         "source_kind": "dispatch",
         "trip_id": trip_id,
         "request_ids": request_ids,
+        "dropoff_ordered": True,
         "trip_mode": trip_mode,
         "pickup_zone_id": first["pickup_zone_id"],
         "pickup_lat": first["pickup_lat"],
@@ -649,6 +658,7 @@ def start_solo(
     now: Any,
     idempotency_key: str,
     expected_version: Optional[int] = None,
+    consent_reference: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Khách chốt đi riêng: giải phóng đề xuất đang pending (nếu có) và tạo trip solo + outbox + 1 lịch trả."""
     rid = replay_id.strip()
@@ -724,7 +734,7 @@ def start_solo(
                 "dropoff_lat": r[7],
                 "dropoff_lon": r[8],
                 "source_duration_seconds": r[9],
-                "consent_reference": r[13],
+                "consent_reference": consent_reference or r[13],
             }
             created = _create_trip_outbox_and_schedules(
                 cur,
@@ -761,7 +771,7 @@ def reject_pair(
     *,
     replay_id: str,
     proposal_id: str,
-    rejected_by_request_id: str,
+    rejected_by_request_id: Optional[str],
     now: Any,
     expected_version: Optional[int] = None,
 ) -> Dict[str, Any]:
@@ -796,7 +806,7 @@ def reject_pair(
                 VALUES (%s, %s, %s, %s, %s, %s::TIMESTAMPTZ)
                 ON CONFLICT (replay_id, request_low_id, request_high_id) DO NOTHING
                 """,
-                (rid, low_id, high_id, pid, rejected_by_request_id.strip(), now_iso),
+                (rid, low_id, high_id, pid, rejected_by_request_id.strip() if rejected_by_request_id else None, now_iso),
             )
             cur.execute(
                 """
@@ -815,7 +825,7 @@ def reject_pair(
                 action="rejected",
                 from_status="pending",
                 to_status="rejected",
-                details={"rejected_by": rejected_by_request_id.strip(), "pair": [low_id, high_id]},
+                details={"rejected_by": rejected_by_request_id, "pair": [low_id, high_id]},
                 occurred_at=now_iso,
             )
 

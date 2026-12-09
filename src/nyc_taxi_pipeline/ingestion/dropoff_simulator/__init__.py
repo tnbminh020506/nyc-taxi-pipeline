@@ -29,7 +29,7 @@ class DropoffRepository(Protocol):
 
     def acknowledge_dropoff(self, scheduled_event_id: str, lease_token: str, ack: KafkaAck) -> None: ...
 
-    def quarantine_dropoff(self, scheduled_event_id: str, lease_token: str, reason: str) -> None: ...
+    def quarantine_dropoff(self, scheduled_event_id: str | None, lease_token: str, reason: str) -> None: ...
 
 
 def publish_dropoff(repository: DropoffRepository, publisher, clock, *, lease_seconds=90):
@@ -39,8 +39,10 @@ def publish_dropoff(repository: DropoffRepository, publisher, clock, *, lease_se
         return False
     if work.pickup_acked is not True or aware_time(work.due_at) > now:
         raise ValueError("Dropoff repository claimed work before pickup ack or due time")
-    scheduled_id = work.event["scheduled_event_id"]
+    scheduled_id = work.event.get("scheduled_event_id")
     try:
+        if not scheduled_id:
+            raise ValueError("missing_scheduled_event_id")
         duration = work.source_duration_seconds
         if type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
             raise ValueError("invalid_source_duration")

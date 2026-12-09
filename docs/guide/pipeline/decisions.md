@@ -2,6 +2,16 @@
 
 Hợp đồng gốc: [contracts.md](../contracts.md). Cột **Kết quả** điền sau khi nhóm chốt.
 
+## Quy tắc tích hợp MVP
+
+- **C2, G7–G11**. Mỗi replay dùng một scope phân tích. Stream lấy baseline từ scope history cho tới khi có bản replay áp dụng được. Cặp baseline đã gắn vào cửa sổ được giữ qua các lượt công bố sau.
+- **B4, G27, T36, T38**. Phiên bản phục vụ tiến theo cutoff trong từng scope. Snapshot cũ retry thành công được lưu vào lịch sử. Trạng thái thiếu mẫu của bản đang phục vụ được trả theo từng vùng.
+- **G14**. Khách được xếp theo `(source_duration_seconds, request_id)` tăng dần. Matching yêu cầu cả hai thời lượng hợp lệ. Pickup gửi danh sách theo thứ tự trả, simulator phát lần lượt từng khách. Khi đủ lượt trả, ghi một chuyến hoàn tất tại vùng và thời điểm của khách xếp cuối.
+- **G4, G12, G16, G20, G28, G29**. Lịch 15 phút định thời điểm chốt chung của Batch và Stream, gồm cả cửa sổ rỗng. Snapshot ghim dải offset đã xử lý cho từng cutoff. Watermark dùng cho Admission và xử lý dữ liệu muộn.
+- **G3, G15**. Batch và Stream dùng cùng danh sách vùng demo. Đối soát trả `equal` hoặc `mismatch` cùng năm cặp số đếm và năm chênh lệch. Thiếu một phía được hiển thị bằng `NULL` và trạng thái `mismatch`.
+
+Các bảng dưới đây lưu câu hỏi, đề xuất và giả định từ giai đoạn phát triển từng nhánh.
+
 ## Với Chính
 
 | # | Câu hỏi | Đề xuất | Kết quả |

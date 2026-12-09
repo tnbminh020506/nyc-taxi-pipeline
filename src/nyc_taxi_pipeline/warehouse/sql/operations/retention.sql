@@ -10,19 +10,28 @@
 SELECT t.trip_id
 FROM trips t
 WHERE t.replay_id = %(replay_id)s
+  AND COALESCE(t.scope_id, %(scope_id)s) = %(scope_id)s
   AND t.status IN ('completed', 'cancelled')
   AND COALESCE(t.completed_at, t.updated_at) <= %(eligible_before)s::TIMESTAMPTZ
   AND NOT EXISTS (
       SELECT 1
       FROM pickup_outbox po
       WHERE po.trip_id = t.trip_id
-        AND po.status <> 'acked'
+        AND (po.status <> 'acked' OR NOT EXISTS (
+            SELECT 1 FROM archive_receipts ar
+            WHERE ar.scope_id = %(scope_id)s AND ar.replay_id = t.replay_id
+              AND ar.kind = 'events' AND ar.status = 'committed' AND ar.covered_ids ? po.event_id
+        ))
   )
   AND NOT EXISTS (
       SELECT 1
       FROM scheduled_events se
       WHERE se.trip_id = t.trip_id
-        AND se.status NOT IN ('acked', 'quarantined')
+        AND (se.status <> 'acked' OR NOT EXISTS (
+            SELECT 1 FROM archive_receipts ar
+            WHERE ar.scope_id = %(scope_id)s AND ar.replay_id = t.replay_id
+              AND ar.kind = 'events' AND ar.status = 'committed' AND ar.covered_ids ? se.event_id
+        ))
   )
   AND NOT EXISTS (
       SELECT 1
@@ -31,4 +40,29 @@ WHERE t.replay_id = %(replay_id)s
           ON rr.replay_id = tr.replay_id AND rr.request_id = tr.request_id
       WHERE tr.trip_id = t.trip_id
         AND rr.status IN ('waiting', 'reserved', 'awaiting_extension')
+  )
+  AND (
+      NOT %(require_journal_receipt)s OR NOT EXISTS (
+          SELECT 1 FROM transition_journal j
+          WHERE j.replay_id = t.replay_id
+            AND (j.entity_id IN (t.trip_id, t.proposal_id)
+                OR EXISTS (SELECT 1 FROM trip_requests tr WHERE tr.trip_id = t.trip_id AND tr.request_id = j.entity_id))
+            AND NOT EXISTS (
+                SELECT 1 FROM archive_receipts ar WHERE ar.archive_id = j.archived_receipt_id
+                  AND ar.kind = 'journal' AND ar.status = 'committed'
+                  AND ar.scope_id = %(scope_id)s AND ar.replay_id = t.replay_id
+            )
+      )
+  )
+  AND EXISTS (
+      SELECT 1 FROM batch_window_counts b JOIN batch_runs r USING (scope_id, batch_version)
+      WHERE b.scope_id = %(scope_id)s AND b.zone_id = t.completed_zone_id
+        AND b.window_start <= t.completed_at AND t.completed_at < b.window_end
+        AND r.publication_status = 'published' AND b.completed_trip_count > 0 AND b.is_final
+  )
+  AND EXISTS (
+      SELECT 1 FROM stream_window_counts s
+      WHERE s.scope_id = %(scope_id)s AND s.zone_id = t.completed_zone_id
+        AND s.window_start <= t.completed_at AND t.completed_at < s.window_end
+        AND s.completed_trip_count > 0 AND s.is_final
   );

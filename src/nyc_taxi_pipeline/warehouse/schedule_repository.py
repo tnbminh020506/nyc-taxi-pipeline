@@ -199,7 +199,7 @@ def acknowledge_dropoff(
 
 def quarantine_dropoff(
     conn_or_dsn: Optional[Union[str, Any]],
-    scheduled_event_id: str,
+    scheduled_event_id: Optional[str],
     lease_token: str,
     reason: str,
 ) -> None:
@@ -211,11 +211,11 @@ def quarantine_dropoff(
                 UPDATE scheduled_events
                 SET status            = 'quarantined',
                     quarantine_reason = %(reason)s
-                WHERE scheduled_event_id = %(scheduled_event_id)s
-                  AND lease_token = %(lease_token)s
+                WHERE lease_token = %(lease_token)s
+                  AND (%(scheduled_event_id)s IS NULL OR scheduled_event_id = %(scheduled_event_id)s)
                 """,
                 {
-                    "scheduled_event_id": scheduled_event_id.strip(),
+                    "scheduled_event_id": scheduled_event_id.strip() if scheduled_event_id else None,
                     "lease_token": lease_token.strip(),
                     "reason": str(reason),
                 },
@@ -244,6 +244,22 @@ def complete_request(
         with conn.cursor() as cur:
             cur.execute(
                 """
+                SELECT t.status, member.status
+                FROM trips t
+                JOIN trip_requests member ON member.trip_id = t.trip_id AND member.replay_id = t.replay_id
+                WHERE t.replay_id = %s AND t.trip_id = %s AND member.request_id = %s
+                FOR UPDATE OF t
+                """,
+                (rid, tid, req_id),
+            )
+            membership = cur.fetchone()
+            if membership is None:
+                return {"idempotent_replay": False, "trip_id": tid, "request_id": req_id, "trip_found": False}
+            if membership[1] == "completed":
+                return {"idempotent_replay": True, "trip_id": tid, "request_id": req_id,
+                        "trip_status": membership[0], "trip_completed": membership[0] == "completed"}
+            cur.execute(
+                """
                 INSERT INTO dedup_ledger (replay_id, dedup_kind, dedup_key, result_ref)
                 VALUES (%s, 'dropoff', %s, %s)
                 ON CONFLICT (replay_id, dedup_kind, dedup_key) DO NOTHING
@@ -261,10 +277,6 @@ def complete_request(
                     "trip_status": trow[0] if trow else "completed",
                     "trip_completed": (trow[0] == "completed") if trow else True,
                 }
-
-            cur.execute("SELECT status FROM trips WHERE trip_id = %s FOR UPDATE", (tid,))
-            if cur.fetchone() is None:
-                return {"idempotent_replay": False, "trip_id": tid, "request_id": req_id, "trip_found": False}
 
             cur.execute(
                 """
@@ -289,30 +301,29 @@ def complete_request(
             cur.execute(
                 """
                 SELECT
-                    COUNT(*) FILTER (WHERE status <> 'completed') AS remaining,
-                    MAX(dropoff_completed_at) AS max_completed_at
+                    COUNT(*) FILTER (WHERE status <> 'completed') AS remaining
                 FROM trip_requests
                 WHERE trip_id = %s
                 """,
                 (tid,),
             )
-            remaining, max_comp = cur.fetchone()
+            (remaining,) = cur.fetchone()
             trip_completed = int(remaining) == 0
 
             if trip_completed:
-                # Quy ước zone hoàn tất: zone của lượt trả cuối, tie-break bằng request_id ASC
                 cur.execute(
                     """
-                    SELECT dropoff_zone_id
-                    FROM trip_requests
-                    WHERE trip_id = %s
-                    ORDER BY dropoff_completed_at DESC, request_id ASC
+                    SELECT dropoff_zone_id, dropoff_completed_at
+                    FROM trip_requests tr
+                    JOIN pickup_outbox po USING (trip_id)
+                    WHERE tr.trip_id = %s
+                    ORDER BY CASE WHEN po.payload->>'dropoff_ordered' = 'true' THEN tr.member_order END DESC,
+                             tr.dropoff_completed_at DESC, tr.request_id ASC
                     LIMIT 1
                     """,
                     (tid,),
                 )
-                last_zone_row = cur.fetchone()
-                last_zone = last_zone_row[0] if last_zone_row else dropoff_zone_id
+                last_zone, last_at = cur.fetchone()
                 cur.execute(
                     """
                     UPDATE trips
@@ -322,7 +333,7 @@ def complete_request(
                         updated_at = NOW()
                     WHERE trip_id = %s
                     """,
-                    (max_comp, last_zone, tid),
+                    (last_at, last_zone, tid),
                 )
 
     return {
@@ -353,7 +364,7 @@ class ScheduleRepository:
     def acknowledge_dropoff(self, scheduled_event_id: str, lease_token: str, ack: Any) -> None:
         acknowledge_dropoff(self.conn_or_dsn, scheduled_event_id, lease_token, ack)
 
-    def quarantine_dropoff(self, scheduled_event_id: str, lease_token: str, reason: str) -> None:
+    def quarantine_dropoff(self, scheduled_event_id: Optional[str], lease_token: str, reason: str) -> None:
         quarantine_dropoff(self.conn_or_dsn, scheduled_event_id, lease_token, reason)
 
 

@@ -27,7 +27,7 @@ Hợp đồng đích schema_version=2 cho mô hình ba sự kiện. Bản schema
 
 Tất cả loại có event_at bằng thời gian nghiệp vụ tương ứng. Lat/lon WGS84; đưa vào PostGIS theo (lon,lat). Thiếu/lỗi dữ liệu ghép không loại nhu cầu nếu thời gian/vùng đón hợp lệ. source_duration_seconds không âm. Trip không đồng nghĩa xe phân biệt; một pickup cho cả trip ghép. Số khách trả đếm theo request, không đếm theo trip.
 
-Trip hoàn tất là kết quả dẫn xuất khi có dropoff của đủ request_ids. completed_trip_count tăng một lần tại max(completed_at); quy ước zone là zone của lượt trả cuối, nếu cùng timestamp chọn request_id theo thứ tự từ điển làm tie-break ổn định. shared_trip_count đếm tại pickup, không tại dropoff. Batch cần đọc thành viên/trạng thái từ sự kiện trước cutoff kể cả pickup thuộc cửa sổ/ngày trước. Stream buffer sự kiện chưa đủ quan hệ, không tự tạo trip từ dropoff đến sớm.
+Trip hoàn tất khi có dropoff của đủ `request_ids`. Trip mới lưu thứ tự trả tăng dần theo `(source_duration_seconds, request_id)`; pickup đặt `dropoff_ordered=true` và mang thứ tự này trong `request_ids`. `completed_trip_count` tăng một lần tại thời điểm và vùng của khách xếp cuối. `shared_trip_count` đếm tại pickup. Batch đọc cả pickup trước cửa sổ hiện tại. Stream giữ các lượt trả đến trước pickup để ghép đủ thành viên.
 
 ## Grain và bảng phân tích — Mạnh ↔ Bảo
 
@@ -76,7 +76,7 @@ Từ chối cặp chuẩn hóa ID không thứ tự; hết hạn không ghi cặ
 
 Archive receipt gồm archive_id, HDFS path, scope/replay, event/journal IDs hoặc topic-partition-offset ranges, status committed. HDFS giữ đủ ba loại, journal và manifest coverage. Batch run khóa snapshot immutable để không thấy file đang ghi. Event sau chốt cần admission ledger/policy metadata (event ID, event time, ingest offset/time, watermark decision, reason) để batch áp dụng cùng tập được chấp nhận với stream; ledger chỉ xác định đầu vào, không cung cấp số đếm đối chứng.
 
-Đối soát bằng full outer join batch/stream trên scope, zone, window_start/end của phiên bản/cutoff đã chọn; count thiếu khi coverage chưa đủ là pending, không mặc định 0. Chỉ equal/mismatch khi cả hai final và archive/consumer offsets xác nhận đủ. Hiển thị delta riêng của năm count, baseline snapshot/version, status và lý do. Baseline phần trăm NULL nếu thiếu/0; không mất zone chưa có lookup.
+Batch và Stream chốt chung theo lịch 15 phút. Đối soát nối đầy đủ hai phía theo scope, zone và cửa sổ của phiên bản đã chọn. Kết quả là `equal` khi đủ năm cặp số đếm trùng nhau; các trường hợp lệch hoặc thiếu số liệu là `mismatch`. Hiển thị số đếm mỗi phía, delta riêng cho từng chỉ số và lý do. Giá trị thiếu hiển thị `NULL`; độ phủ, offset và phiên bản baseline phục vụ truy nguyên.
 
 Ví dụ 5 request, một cặp ghép và ba trip riêng, tất cả đón/trả trong một zone/window: request=5, pickup_trip=4, dropoff_request=5, completed_trip=4, shared_trip=1 ở cả hai view. Pickup ở khung trước/dropoff ở khung sau cần state xuyên khung, không buộc mọi loại cùng tăng một lúc. Baseline là trung bình lịch sử, không yêu cầu bằng số request hiện tại.
 

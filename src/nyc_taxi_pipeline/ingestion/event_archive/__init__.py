@@ -198,6 +198,13 @@ def publish_snapshot(store, root, spec):
     coverage = spec["coverage"]
     if not isinstance(coverage, dict) or coverage.get("status") not in ("pending", "confirmed"):
         raise ValueError("Snapshot requires a coverage statement from processing")
+    if coverage["status"] == "confirmed":
+        try:
+            start, end = (aware_time(coverage[field]) for field in ("range_start", "range_end"))
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError("Confirmed coverage requires range_start and range_end with offsets") from error
+        if start >= end or start.timestamp() % 900 or end.timestamp() % 900:
+            raise ValueError("Confirmed coverage needs an increasing range on 15-minute boundaries")
     required = _indexed_intervals(spec["archive_offset_ranges"])
     receipts, expected, decisions = [], {}, {}
     for uri in sorted(set(spec["receipt_uris"])):
@@ -239,7 +246,13 @@ def publish_snapshot(store, root, spec):
     if coverage["status"] == "confirmed":
         for key, entry in expected.items():
             decision = decisions.get(key)
-            if decision is None or any(decision[field] != entry[field] for field in ("event_id", "event_at")):
+            event_at = entry["event_at"]
+            if decision and decision["decision"] == "quarantined" and decision["event_at"] is None:
+                try:
+                    aware_time(event_at)
+                except (ValueError, TypeError):
+                    event_at = None
+            if decision is None or decision["event_id"] != entry["event_id"] or decision["event_at"] != event_at:
                 raise ValueError(f"Confirmed coverage needs matching admission metadata at {key}")
     snapshot = {
         "version": 1, "scope_id": scope_id, "replay_id": replay_id, "cutoff": cutoff,

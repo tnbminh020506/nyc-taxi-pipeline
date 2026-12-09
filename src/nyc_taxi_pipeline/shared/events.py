@@ -72,6 +72,7 @@ RIDE_REQUESTED_FIELDS = (
 PICKUP_COMPLETED_FIELDS = (
     T.StructField("trip_id", _S),
     T.StructField("request_ids", T.ArrayType(_S)),
+    T.StructField("dropoff_ordered", T.BooleanType()),
     T.StructField("picked_up_at", _S),
     # pickup_zone_id, pickup_lat, pickup_lon: đã khai báo ở nhóm ride_requested (cùng tên, cùng kiểu).
     T.StructField("trip_mode", _S),
