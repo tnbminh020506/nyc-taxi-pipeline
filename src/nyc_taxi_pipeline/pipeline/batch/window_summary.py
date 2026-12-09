@@ -1,2 +1,341 @@
-# TODO: 2.2 · Tổng hợp cuối sau ba batch.
-# Guide: docs/guide/pipeline/09-batch-summary.md
+# 2.2 · Tổng hợp cuối sau ba batch — phần số đếm 15 phút (batch_window_counts).
+# Guide: docs/guide/pipeline/09-batch-summary.md; docs/guide/contracts.md (batch_window_counts)
+#
+# pipeline/batch/orchestrator.py gọi sau ba batch và truyền kết quả vào publish_batch_run.
+"""Spark Batch: năm số đếm theo vùng và cửa sổ 15 phút, tính từ sự kiện của archive snapshot.
+
+Chạy thử: ``python -m nyc_taxi_pipeline.pipeline.batch.window_summary``
+
+Lưới đầu ra
+-----------
+Một dòng cho mỗi ``(zone_id, window_start)`` với mọi cửa sổ **đã chốt** trong
+``[range_start, W_last.window_end)``. Vùng là danh sách truyền vào hợp với vùng đếm được quan sát trong
+dữ liệu (vùng đón của request và pickup, vùng trả của dropoff).
+
+Năm số đếm
+----------
+* ``request_count``: request theo ``(replay_id, request_id)``, tại ``requested_at`` và vùng đón;
+* ``pickup_trip_count``: pickup theo ``(replay_id, trip_id)``, tại ``picked_up_at`` và vùng đón;
+* ``shared_trip_count``: pickup có hai ``request_id`` khác nhau, cùng thời điểm và vùng với pickup;
+* ``dropoff_request_count``: dropoff theo ``(replay_id, trip_id, request_id)``, tại ``completed_at`` và
+  vùng trả;
+* ``completed_trip_count``: trip đã có dropoff cho **mọi** ``request_ids`` của pickup, tại
+  ``max(completed_at)``, vùng của dropoff có ``(completed_at, request_id)`` lớn nhất (G14). Dùng mọi
+  pickup và dropoff của snapshot, kể cả pickup trước ``range_start``.
+
+Độ phủ (G15)
+------------
+Cửa sổ thuộc ``covered_windows``: ``coverage = confirmed``, không có sự kiện thì 0, ``is_final``. Cửa sổ
+đã chốt còn lại: ``coverage = pending``, năm số đếm NULL. Số đếm tính độc lập từ sự kiện, không suy từ
+Batch 1–3 hay số đếm của stream.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from functools import reduce
+from typing import Any, Dict, List, Optional, Sequence
+
+from pyspark.sql import Column, DataFrame
+from pyspark.sql import functions as F
+from pyspark.sql import types as T
+
+from nyc_taxi_pipeline.pipeline import normalization as P
+from nyc_taxi_pipeline.pipeline.batch import common as C
+from nyc_taxi_pipeline.pipeline.batch.archive_input import ArchiveInput
+from nyc_taxi_pipeline.shared import events as E
+
+REQUEST_COUNT = "request_count"
+PICKUP_TRIP_COUNT = "pickup_trip_count"
+DROPOFF_REQUEST_COUNT = "dropoff_request_count"
+COMPLETED_TRIP_COUNT = "completed_trip_count"
+SHARED_TRIP_COUNT = "shared_trip_count"
+COUNT_COLUMNS = (
+    REQUEST_COUNT, PICKUP_TRIP_COUNT, DROPOFF_REQUEST_COUNT, COMPLETED_TRIP_COUNT, SHARED_TRIP_COUNT,
+)
+
+COVERAGE_CONFIRMED = "confirmed"
+COVERAGE_PENDING = "pending"
+
+# Nhóm của một lượt đếm, theo cửa sổ nó rơi vào.
+COUNTED = "counted"
+BEFORE_RANGE = "before_range"
+NOT_CLOSED = "not_closed"
+IN_PENDING_WINDOW = "pending"
+PLACEMENTS = (COUNTED, BEFORE_RANGE, NOT_CLOSED, IN_PENDING_WINDOW)
+
+WINDOW_COUNT_SCHEMA = T.StructType(
+    [
+        T.StructField("scope_id", T.StringType()),
+        T.StructField("batch_version", T.StringType()),
+        T.StructField("zone_id", T.IntegerType()),
+        T.StructField("window_start", T.TimestampType()),
+        T.StructField("replay_id", T.StringType()),
+        T.StructField("window_end", T.TimestampType()),
+        *[T.StructField(name, T.LongType()) for name in COUNT_COLUMNS],
+        T.StructField("coverage", T.StringType()),
+        T.StructField("is_final", T.BooleanType()),
+        T.StructField("cutoff", T.TimestampType()),
+    ]
+)
+WINDOW_COUNT_COLUMNS = tuple(WINDOW_COUNT_SCHEMA.fieldNames())
+_TIMESTAMP_COLUMNS = ("window_start", "window_end", "cutoff")
+
+
+@dataclass(frozen=True)
+class WindowCountConfig:
+    """Tham số của một lần tổng hợp. ``range_start`` là mốc cửa sổ đầu tiên của đầu ra."""
+
+    scope_id: str
+    batch_version: str
+    cutoff: datetime
+    range_start: datetime
+
+    def __post_init__(self) -> None:
+        C.validate_run(self.scope_id, self.batch_version, self.cutoff)
+        start = self.range_start
+        if not isinstance(start, datetime) or start.utcoffset() is None:
+            raise ValueError(f"range_start phải là datetime có múi giờ, nhận {start!r}")
+        if start.timestamp() % P.WINDOW_SECONDS:
+            raise ValueError(f"range_start phải đúng mốc 15 phút, nhận {start.isoformat()}")
+
+
+@dataclass
+class WindowCountResult:
+    """``rows`` có các cột :data:`WINDOW_COUNT_COLUMNS`; ``status`` là ``succeeded`` khi có ít nhất một
+    cửa sổ ``confirmed``.
+
+    ``rows`` trả về **đã được cache**. Nơi gọi (orchestrator) gọi :meth:`release` sau khi công bố xong.
+    """
+
+    rows: DataFrame
+    status: str
+    quality: Dict[str, Any]
+    scope_id: str
+    batch_version: str
+
+    def release(self) -> None:
+        """Bỏ cache của ``rows``. Dùng ``rows`` sau đó sẽ phải tính lại từ nguồn."""
+        self.rows.unpersist()
+
+
+def _unique(df: DataFrame, key: Sequence[str], content: Sequence[str]) -> DataFrame:
+    """Một dòng mỗi khóa nghiệp vụ; bản trùng khác nội dung lấy bộ ``content`` nhỏ nhất."""
+    return df.groupBy(*key).agg(F.min(F.struct(*content)).alias("pick")).select(*key, "pick.*")
+
+
+def _facts(df: DataFrame, measure: str, time_col: str, zone_col: str) -> DataFrame:
+    """Mỗi dòng là một lượt đếm: ``measure``, ``zone_id``, ``window_start``."""
+    return df.select(
+        F.lit(measure).alias("measure"),
+        F.col(zone_col).cast("int").alias(C.ZONE_ID),
+        P.window_struct(F.col(time_col)).start.alias(P.WINDOW_START),
+    )
+
+
+def compute_window_counts(
+    inputs: ArchiveInput, config: WindowCountConfig, zones: Optional[Sequence[int]] = None
+) -> WindowCountResult:
+    """Tính ``batch_window_counts`` từ :class:`ArchiveInput`. Không tự đọc nguồn.
+
+    ``zones`` bỏ trống thì lưới chỉ gồm vùng quan sát được. Vùng quan sát được mà không có trong
+    ``zones`` vẫn có dòng và được đếm ở ``quality["zones_not_listed"]``.
+    """
+    if config.scope_id != inputs.scope_id:
+        raise ValueError(
+            f"Đầu vào thuộc scope {inputs.scope_id!r}, khác scope cấu hình {config.scope_id!r}. "
+            "Batch không trộn scope."
+        )
+    spark = inputs.requests.sparkSession
+    P.ensure_business_timezone(spark)
+    if zones is not None:
+        C.zone_table(spark, zones)  # Chỉ để kiểm tra danh sách.
+
+    trip_key = E.BUSINESS_KEY[E.PICKUP_COMPLETED]
+    requests = _unique(
+        inputs.requests, E.BUSINESS_KEY[E.RIDE_REQUESTED], ("requested_at", "pickup_zone_id")
+    ).cache()
+    pickups = _unique(
+        inputs.pickups, trip_key, ("picked_up_at", "pickup_zone_id", "request_ids", "trip_mode")
+    ).cache()
+    dropoffs = _unique(
+        inputs.dropoffs, E.BUSINESS_KEY[E.DROPOFF_COMPLETED], ("completed_at", "dropoff_zone_id")
+    ).cache()
+    cached = [requests, pickups, dropoffs]
+
+    # Trip hoàn tất: số request_id của pickup là chuẩn, không dựa vào trip_mode.
+    members = pickups.select(*trip_key, F.array_distinct("request_ids").alias("members"))
+    drops = dropoffs.join(members, list(trip_key), "left")
+    has_pickup = F.col("members").isNotNull()
+    is_member = F.coalesce(F.expr("array_contains(members, request_id)"), F.lit(False))
+    completed = (
+        drops.filter(is_member)
+        .groupBy(*trip_key)
+        .agg(
+            F.count(F.lit(1)).alias("returned"),
+            F.first(F.size("members")).alias("size"),
+            F.max(F.struct("completed_at", "request_id", "dropoff_zone_id")).alias("last"),
+        )
+        .filter(F.col("returned") == F.col("size"))
+        .select("last.completed_at", "last.dropoff_zone_id")
+    )
+    unmatched = drops.agg(
+        C.count_if(~has_pickup).alias("without_pickup"),
+        C.count_if(has_pickup & ~is_member).alias("not_in_trip"),
+    ).first()
+    size = F.size(F.array_distinct("request_ids"))
+    expected_size = F.when(F.col("trip_mode") == E.TRIP_SOLO, 1).when(F.col("trip_mode") == E.TRIP_SHARED, 2)
+    mismatches = pickups.agg(C.count_if(~expected_size.eqNullSafe(size))).first()[0]
+
+    # Cửa sổ của đầu ra.
+    last_end = C.current_day(spark, config.cutoff).last_end
+    first = int(config.range_start.timestamp())
+    starts = list(range(first, last_end, P.WINDOW_SECONDS))
+    covered = set(C.covered_epochs(C.window_table(inputs.covered_windows), first, last_end))
+    windows = spark.createDataFrame(
+        [(s, s in covered) for s in starts], "epoch long, covered boolean"
+    ).select(
+        F.timestamp_seconds("epoch").alias(P.WINDOW_START),
+        F.timestamp_seconds(F.col("epoch") + P.WINDOW_SECONDS).alias(P.WINDOW_END),
+        "covered",
+    ).coalesce(1)
+
+    # Gom mọi lượt đếm vào một bảng rồi xếp theo cửa sổ.
+    parts = [
+        _facts(requests, REQUEST_COUNT, "requested_at", "pickup_zone_id"),
+        _facts(pickups, PICKUP_TRIP_COUNT, "picked_up_at", "pickup_zone_id"),
+        _facts(pickups.filter(size == 2), SHARED_TRIP_COUNT, "picked_up_at", "pickup_zone_id"),
+        _facts(dropoffs, DROPOFF_REQUEST_COUNT, "completed_at", "dropoff_zone_id"),
+        _facts(completed, COMPLETED_TRIP_COUNT, "completed_at", "dropoff_zone_id"),
+    ]
+    epoch = F.unix_timestamp(F.col(P.WINDOW_START))
+    placement: Column = (
+        F.when(epoch < first, F.lit(BEFORE_RANGE))
+        .when(epoch >= last_end, F.lit(NOT_CLOSED))
+        .when(F.col("covered"), F.lit(COUNTED))
+        .otherwise(F.lit(IN_PENDING_WINDOW))
+    )
+    facts = (
+        reduce(DataFrame.unionByName, parts)
+        .join(windows.select(P.WINDOW_START, "covered"), P.WINDOW_START, "left")
+        .withColumn("placement", placement)
+        .cache()
+    )
+    cached.append(facts)
+    tally = {(r["measure"], r["placement"]): r["count"] for r in facts.groupBy("measure", "placement").count().collect()}
+
+    # Lưới vùng: danh sách truyền vào hợp với vùng đếm được quan sát trong toàn snapshot.
+    observed_zones = reduce(
+        DataFrame.unionByName,
+        [
+            requests.select(F.col("pickup_zone_id").cast("int").alias(C.ZONE_ID)),
+            pickups.select(F.col("pickup_zone_id").cast("int").alias(C.ZONE_ID)),
+            dropoffs.select(F.col("dropoff_zone_id").cast("int").alias(C.ZONE_ID)),
+        ],
+    )
+    observed = {r[0] for r in observed_zones.distinct().collect() if r[0] is not None}
+    listed = set(zones or ())
+    all_zones = sorted(listed | observed)
+    zone_df = (
+        C.zone_table(spark, all_zones) if all_zones else spark.createDataFrame([], "zone_id int")
+    )
+
+    counts = facts.filter(F.col("placement") == COUNTED).groupBy(C.ZONE_ID, P.WINDOW_START).agg(
+        *[C.count_if(F.col("measure") == name).alias(name) for name in COUNT_COLUMNS]
+    )
+    values = {
+        "scope_id": F.lit(config.scope_id),
+        "batch_version": F.lit(config.batch_version),
+        "replay_id": F.lit(inputs.replay_id),
+        "coverage": F.when(F.col("covered"), F.lit(COVERAGE_CONFIRMED)).otherwise(F.lit(COVERAGE_PENDING)),
+        "is_final": F.col("covered"),
+        "cutoff": F.lit(config.cutoff).cast("timestamp"),
+        # Cửa sổ đủ độ phủ không có sự kiện là 0; cửa sổ pending để NULL.
+        **{
+            name: F.when(F.col("covered"), F.coalesce(F.col(name), F.lit(0))).cast("long")
+            for name in COUNT_COLUMNS
+        },
+    }
+    rows = (
+        windows.crossJoin(zone_df)
+        .join(counts, [C.ZONE_ID, P.WINDOW_START], "left")
+        .select(*[values[c].alias(c) if c in values else F.col(c) for c in WINDOW_COUNT_COLUMNS])
+        .cache()
+    )
+    row_count = rows.count()
+
+    quality: Dict[str, Any] = {
+        "events": {m: {p: tally.get((m, p), 0) for p in PLACEMENTS} for m in COUNT_COLUMNS},
+        "dropoffs_without_pickup": int(unmatched["without_pickup"]),
+        "dropoffs_not_in_trip": int(unmatched["not_in_trip"]),
+        "trip_mode_mismatches": int(mismatches),
+        "windows_confirmed": len(covered),
+        "windows_pending": len(starts) - len(covered),
+        "zones": len(all_zones),
+        "zones_not_listed": len(observed - listed) if zones is not None else 0,
+        "zone_source": C.ZONES_FROM_ARGUMENT if zones is not None else C.ZONES_FROM_DATA,
+        "rows": row_count,
+    }
+    for df in cached:
+        df.unpersist()
+    status = C.STATUS_SUCCEEDED if covered else C.STATUS_INSUFFICIENT_DATA
+    return WindowCountResult(rows, status, quality, config.scope_id, config.batch_version)
+
+
+def staging_rows(result: WindowCountResult) -> List[Dict[str, Any]]:
+    """Dòng thuần Python cho ``publish_batch_run``, theo quy ước kiểu của :func:`common.python_rows`."""
+    return C.python_rows(result.rows, WINDOW_COUNT_COLUMNS, _TIMESTAMP_COLUMNS, (C.ZONE_ID, P.WINDOW_START))
+
+
+def _demo() -> None:
+    import tempfile
+    from dataclasses import replace
+
+    from nyc_taxi_pipeline.pipeline.batch import archive_input as AI
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as D
+    from nyc_taxi_pipeline.pipeline.spark_session import build_spark
+
+    spark = build_spark("demo-window-summary", master="local[2]", log_level="ERROR",
+                        conf={"spark.sql.shuffle.partitions": "2", "spark.ui.enabled": "false"})
+    try:
+        with tempfile.TemporaryDirectory() as root:
+            # Ví dụ của contracts: 5 request; A–B ghép, C, D, E đi riêng.
+            archive = D.SampleArchive(root)
+            archive.events(
+                [D.ride(r, D.local(f"08:3{i}"), zone=100) for i, r in enumerate("ABCDE")]
+                + [D.pickup("t-ab", ["A", "B"], D.local("08:36"), zone=100)]
+                + [D.pickup(f"t-{r}", [r], D.local("08:37"), zone=100) for r in "CDE"]
+                + [D.dropoff("t-ab", r, D.local("08:40"), zone=100) for r in "AB"]
+                + [D.dropoff(f"t-{r}", r, D.local("08:42"), zone=100) for r in "CDE"]
+                # Trip ghép vùng 60 mới trả một người: chưa được tính là hoàn tất.
+                + [D.pickup("half", ["h1", "h2"], D.local("08:02"), zone=60),
+                   D.dropoff("half", "h1", D.local("08:08"), zone=60)]
+            )
+            archive.accept_all()
+            inputs = AI.read_archive(spark, AI.load_snapshot(spark, archive.snapshot()))
+            config = WindowCountConfig(D.SCOPE, "v1", D.at("09:00"), D.at("08:00"))
+            result = compute_window_counts(inputs, config, zones=[100])
+            busy = [r for r in staging_rows(result) if r[REQUEST_COUNT]]
+            counts = tuple(busy[0][name] for name in COUNT_COLUMNS)
+            print(f"{COUNT_COLUMNS} = {counts}")
+            assert len(busy) == 1 and counts == (5, 4, 5, 4, 1), counts
+            [half] = [r for r in staging_rows(result) if r["zone_id"] == 60 and r[PICKUP_TRIP_COUNT]]
+            print(f"trip ghép thiếu một dropoff: completed_trip_count = {half[COMPLETED_TRIP_COUNT]}")
+            assert half[COMPLETED_TRIP_COUNT] == 0
+            result.release()
+
+            # Cùng đầu vào nhưng độ phủ chỉ đến 08:30: hai cửa sổ sau phải là pending, không phải số 0.
+            half = inputs.covered_windows.filter(F.col("window_start") < F.lit(D.at("08:30")))
+            result = compute_window_counts(replace(inputs, covered_windows=half), config, zones=[100])
+            late = [r for r in staging_rows(result) if r["window_start"] >= D.utc("08:30")]
+            print(f"độ phủ đến 08:30: {[(r['coverage'], r[REQUEST_COUNT]) for r in late]}")
+            assert late and all(r["coverage"] == COVERAGE_PENDING and r[REQUEST_COUNT] is None for r in late)
+            result.release()
+            inputs.release()
+            print("OK")
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    _demo()
