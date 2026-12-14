@@ -74,6 +74,10 @@ Từ chối cặp chuẩn hóa ID không thứ tự; hết hạn không ghi cặ
 
 ## Archive, độ phủ và đối soát
 
+**P01 · Sự kiện đến sau chốt.** Admission cách ly sự kiện mới thuộc cửa sổ đã chốt với `decision=quarantined` và `reason=late_after_final`, kể cả khi watermark còn cho phép nhận. Archive vẫn lưu raw và quyết định theo offset. Sự kiện không đóng góp vào số đếm đối soát của Stream hoặc Batch. Trong luồng song song, Admission cũng không phát sự kiện này vào Kafka accepted. Đọc lại offset đã quyết định giữ nguyên kết quả. Bản gửi trùng của sự kiện đã được nhận vẫn là `duplicate`.
+
+Khi cửa sổ còn `pending`, Admission áp dụng quy tắc watermark như thường lệ. Nếu dải offset dự kiến bỏ sót một sự kiện đã được nhận cho cửa sổ này, hệ thống mở rộng dải và kiểm tra lại trước khi chốt. Với cửa sổ `[08:00, 08:15)`, sự kiện lúc `08:15` thuộc cửa sổ tiếp theo.
+
 Archive receipt gồm archive_id, HDFS path, scope/replay, event/journal IDs hoặc topic-partition-offset ranges, status committed. HDFS giữ đủ ba loại, journal và manifest coverage. Batch run khóa snapshot immutable để không thấy file đang ghi. Event sau chốt cần admission ledger/policy metadata (event ID, event time, ingest offset/time, watermark decision, reason) để batch áp dụng cùng tập được chấp nhận với stream; ledger chỉ xác định đầu vào, không cung cấp số đếm đối chứng.
 
 Batch và Stream chốt chung theo lịch 15 phút. Đối soát nối đầy đủ hai phía theo scope, zone và cửa sổ của phiên bản đã chọn. Kết quả là `equal` khi đủ năm cặp số đếm trùng nhau; các trường hợp lệch hoặc thiếu số liệu là `mismatch`. Hiển thị số đếm mỗi phía, delta riêng cho từng chỉ số và lý do. Giá trị thiếu hiển thị `NULL`; độ phủ, offset và phiên bản baseline phục vụ truy nguyên.

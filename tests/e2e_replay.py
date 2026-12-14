@@ -147,6 +147,13 @@ def main():
         assert batch.begin_batch_run(store.scope_id, old_run["batch_version"], old_run) == "published"
         assert batch.read_latest_trend(store.scope_id, 1, until)["batch_version"] == empty["batch_version"]
         assert batch.read_baseline_pair(store.scope_id, [(1, until)])[(1, until)]["all_days_batch_version"] == empty["batch_version"]
+        with TaxiPublisher.from_config(config) as publisher:
+            late = dict(requests[0], event_id="late-after-final", request_id="late-after-final")
+            ack = publisher.publish(late)
+        query.processAllAvailable()
+        decision = store.get("admission", (ack.topic, ack.partition, ack.offset))
+        assert (decision["decision"], decision["reason"]) == ("quarantined", "late_after_final"), decision
+        assert pipeline.repository.read_reconciliation(store.scope_id, start)["reconciliation_status"] == "equal"
         print("PASS: replay/dedup, dispatch, G14, scheduled empty closure, HDFS Batch and reconciliation", totals)
     finally:
         if query:

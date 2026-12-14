@@ -1,6 +1,7 @@
 """Consume Kafka replay events in Spark and persist the stream results."""
 
 import threading
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ from ...ingestion.hdfs_store import WebHDFS
 from ...shared import events
 from ...warehouse.archive_repository import PostgresArchiveRepository
 from ...warehouse.connection import parse_iso_timestamp, transaction
+from ...warehouse.replay_state import rows
 from ...warehouse.stream_repository import StreamRepository
 
 
@@ -67,7 +69,18 @@ class KafkaReplayConsumer:
                   .withColumn("kafka_timestamp", F.date_format("kafka_timestamp", admission._TIME_FORMAT)).collect()]
         if not inputs:
             return
-        admission.process_admission_batch(inputs, batch_id, self.archive, self.admission)
+        # ReplayCutoffs.seal uses the same stream lock. Only committed windows
+        # are final, including after a checkpoint restart.
+        ends = {admission.window_end_epoch(parse_iso_timestamp(r["event_time"])) for r in inputs
+                if not r["reject_reason"] and not r["is_other_replay"] and r["scope_id"] == scope}
+        with transaction(self.store.dsn) as conn:
+            closed_windows = rows(conn, """
+                SELECT cutoff FROM mvp_cutoffs WHERE scope_id=%s AND snapshot_spec->>'replay_id'=%s
+                  AND snapshot_spec->>'admission_policy_version'=%s AND cutoff=ANY(%s)
+            """, (scope, replay, self.admission.policy_version,
+                  [datetime.fromtimestamp(end, timezone.utc) for end in ends]))
+        final = frozenset(int(row["cutoff"].timestamp()) for row in closed_windows)
+        admission.process_admission_batch(inputs, batch_id, self.archive, replace(self.admission, final_window_ends=final))
         offsets = [(r["kafka_topic"], r["kafka_partition"], r["kafka_offset"]) for r in inputs]
         decisions = self.archive.find_decided(replay, offsets)
         valid = [r for r, offset in zip(inputs, offsets) if decisions.get(offset, {}).get("decision") == "accepted"

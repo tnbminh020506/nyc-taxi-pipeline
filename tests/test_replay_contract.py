@@ -7,9 +7,50 @@ import pytest
 
 from nyc_taxi_pipeline.ingestion.event_archive import _event_segment, _write_segment, publish_snapshot
 from nyc_taxi_pipeline.ingestion.config import load_config
+from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as fixture
+from nyc_taxi_pipeline.pipeline.stream import admission
 from nyc_taxi_pipeline.pipeline.stream.traffic_view import _completion
 from nyc_taxi_pipeline.replay_coordinator import offset_ranges
 from nyc_taxi_pipeline.shared.events import SCHEMA_VERSION
+
+
+def test_final_window_quarantines_only_new_events_and_preserves_retries():
+    def row(offset, event):
+        return dict(event, kafka_topic=fixture.TOPIC, kafka_partition=0, kafka_offset=offset,
+                    kafka_timestamp=fixture.local("08:18"), raw_value=json.dumps(event),
+                    event_time=event["event_at"], normalized_payload=json.dumps(event),
+                    session=fixture.REPLAY, is_other_replay=False, reject_reason=None)
+
+    repo = admission.InMemoryAdmissionRepository()
+    repo.commit_admission_watermark(fixture.REPLAY, fixture.at("08:00"))
+    current = admission.AdmissionConfig(fixture.POLICY, fixture.SCOPE)
+    final = admission.AdmissionConfig(fixture.POLICY, fixture.SCOPE,
+                                      final_window_ends=frozenset([int(fixture.at("08:15").timestamp())]))
+    original = row(0, fixture.ride("first", fixture.local("08:12")))
+    admission.process_admission_batch([original], 0, repo, current)
+    batch = [
+        original,
+        row(1, fixture.ride("late", fixture.local("08:12"))),
+        row(2, fixture.pickup("trip", ["late"], fixture.local("08:00"))),
+        row(3, fixture.dropoff("trip", "late", fixture.utc("08:14:59").isoformat())),
+        row(4, fixture.ride("next", fixture.local("08:15"))),
+        row(5, fixture.ride("first", fixture.local("08:12"))),
+    ]
+    result = admission.process_admission_batch(batch, 1, repo, final)
+    assert result.already_decided == 1
+    entries = repo.list_admissions(fixture.REPLAY)
+    assert [(e["decision"], e["reason"]) for e in entries] == [
+        ("accepted", "on_time"),
+        ("quarantined", "late_after_final"),
+        ("quarantined", "late_after_final"),
+        ("quarantined", "late_after_final"),
+        ("accepted", "on_time"),
+        ("duplicate", "duplicate_event_id"),
+    ]
+    assert all("accepted_payload" not in e for e in entries[1:4])
+    assert not repo.find_accepted(fixture.REPLAY, admission.event_keys(batch[1]))
+    assert admission.process_admission_batch(batch, 2, repo, final).already_decided == len(batch)
+    assert repo.list_admissions(fixture.REPLAY) == entries
 
 
 def test_spike_configuration_is_shared():

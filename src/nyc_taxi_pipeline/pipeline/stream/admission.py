@@ -23,8 +23,9 @@ Bước   Điều kiện                                                  ``deci
 3      ``scope_id`` khác scope của phiên                          quarantined      foreign_scope
 4      trùng ``event_id`` với sự kiện đã ``accepted``             duplicate        duplicate_event_id
 5      trùng khóa nghiệp vụ với sự kiện đã ``accepted``           duplicate        duplicate_business_key
-6      ``event_time`` trước watermark của ledger                  quarantined      late
-7      còn lại                                                    accepted         on_time
+6      thuộc cửa sổ đã chốt                                      quarantined      late_after_final
+7      ``event_time`` trước watermark của ledger                  quarantined      late
+8      còn lại                                                    accepted         on_time
 =====  =========================================================  ===============  ==========================
 
 Watermark của ledger = ``event_time`` lớn nhất đã chấp nhận trừ độ trễ, không lùi, ghi **sau cùng** mỗi
@@ -79,6 +80,7 @@ QUARANTINED = "quarantined"
 DUPLICATE = "duplicate"
 
 REASON_ON_TIME = "on_time"
+REASON_AFTER_FINAL = "late_after_final"
 REASON_LATE = "late"
 REASON_FOREIGN_SCOPE = "foreign_scope"
 REASON_DUPLICATE_EVENT = "duplicate_event_id"
@@ -228,6 +230,7 @@ class AdmissionConfig:
     policy_version: str
     scope_id: str
     watermark_delay: Optional[timedelta] = timedelta(hours=1)
+    final_window_ends: frozenset[int] = frozenset()
 
     def __post_init__(self) -> None:
         for name in ("policy_version", "scope_id"):
@@ -277,6 +280,11 @@ def event_keys(row: Row) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
     return ("event", row["event_id"]), ("business", kind) + business
 
 
+def window_end_epoch(at: datetime) -> int:
+    """Exclusive end of the event's 15-minute window, including across a DST fold."""
+    return (int(at.timestamp() // W.WINDOW_SECONDS) + 1) * W.WINDOW_SECONDS
+
+
 def _process_replay(
     replay_id: str, rows: Sequence[Row], repository: AdmissionRepository, config: AdmissionConfig,
     result: AdmissionBatchResult,
@@ -310,6 +318,8 @@ def _process_replay(
                 decision, reason = DUPLICATE, REASON_DUPLICATE_EVENT
             elif by_key in accepted:
                 decision, reason = DUPLICATE, REASON_DUPLICATE_KEY
+            elif config.final_window_ends and window_end_epoch(at) in config.final_window_ends:
+                decision, reason = QUARANTINED, REASON_AFTER_FINAL
             elif watermark is not None and at < watermark:
                 decision, reason = QUARANTINED, REASON_LATE
             else:
@@ -326,6 +336,12 @@ def _process_replay(
             "event_id": event_id, "event_at": event_at, "ingested_at": row["kafka_timestamp"],
             "watermark_at": watermark and watermark.isoformat(), "reason": reason,
         })
+        if decision == ACCEPTED and "normalized_payload" in row:
+            entries[-1]["accepted_payload"] = {
+                **json.loads(row["normalized_payload"]), "policy_version": config.policy_version,
+                "raw_topic": offset[0], "raw_partition": offset[1], "raw_offset": offset[2],
+                "entry_id": entries[-1]["entry_id"],
+            }
         label = f"{decision}/{reason}"
         result.decisions[label] = result.decisions.get(label, 0) + 1
     repository.record_admissions(replay_id, entries, new_keys, newest)
