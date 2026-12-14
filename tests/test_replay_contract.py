@@ -82,3 +82,48 @@ def test_snapshot_requires_coverage_range_and_keeps_quarantined_offset():
     result = publish_snapshot(store, root, spec)
     assert result == publish_snapshot(store, root, spec)
     assert result["archive_offset_ranges"][0]["offset_end"] == 1
+
+
+def test_file_retry_adds_history_without_replacing_serving_cutoff(monkeypatch):
+    from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as demo, watch
+    from nyc_taxi_pipeline.pipeline.stream.request_repository import InMemoryStreamRepository
+
+    snapshots = {name: SimpleNamespace(scope_id="s", input_snapshot_id=name, cutoff=demo.at(at))
+                 for name, at in [("old", "08:15"), ("new", "08:30")]}
+    data = {}
+    files = SimpleNamespace(
+        exists=lambda p: p == "in" or p in data,
+        entries=lambda p: [(k + ".json", False, 0, 0) if p == "in" else ("run-" + k, True, 0, 0)
+                           for k in snapshots],
+        write_text=data.__setitem__, read_text=data.__getitem__,
+    )
+    def cycle(_, snapshot, *args, **kwargs):
+        if snapshot is snapshots["old"] and not data:
+            raise RuntimeError("first attempt fails")
+        return snapshot
+
+    def published(_, files, path, seq):
+        version = path.split("/")[-1]
+        run = dict(scope_id="s", batch_version=version, cutoff=snapshots[version[4:]].cutoff)
+        baseline = dict(run, zone_id=161, baseline_type="all_days", slot_15m=32, weekday_key=0,
+                        applies_on=demo.D, reference_windows=1, baseline_value=seq)
+        return watch.PB.PublishedRun(seq, run, baselines=[baseline])
+
+    monkeypatch.setattr(watch.PB, "Files", lambda _: files)
+    monkeypatch.setattr(watch.AI, "load_snapshot", lambda _, uri: snapshots[uri[3:-5]])
+    monkeypatch.setattr(watch.O, "run_batch_cycle", cycle)
+    monkeypatch.setattr(watch.PB, "published_tables", lambda *args: {})
+    monkeypatch.setattr(watch.PB, "write_published", lambda *args: None)
+    monkeypatch.setattr(watch.PB, "read_published", published)
+    repo = InMemoryStreamRepository()
+    loader = watch.PB.BatchOutputLoader(None, "out", repo)
+    config = watch.O.BatchRunConfig(range_start=demo.at("08:00"))
+    for name in ("new", "old"):
+        result = watch.watch_once(None, "in", "out", config, None)
+        assert result.processed == ["run-" + name] and result.latest == "run-new"
+        assert loader.refresh() == 1
+    assert [r["batch_version"] for r in repo.published_batch_runs("s")] == ["run-new", "run-old"]
+    key = (161, demo.at("08:00"))
+    assert repo.read_baseline_pair("s", [key])[key]["all_days_batch_version"] == "run-new"
+    data.pop("out/latest")
+    assert watch.watch_once(None, "in", "out", config, None).latest == "run-new"

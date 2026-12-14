@@ -14,13 +14,13 @@ Quy tắc
   sau khi khởi động lại tiến trình (kho giả trong bộ nhớ không nhớ được).
 * Ghi theo thứ tự: các bảng, tệp dấu, rồi con trỏ ``<output>/latest``. Sập giữa chừng thì vòng sau ghi lại;
   con trỏ được sửa cho khớp tệp dấu mới nhất ở cuối mỗi vòng.
-* ``seq`` trong tệp dấu là **thứ tự công bố**, ``latest`` trỏ bản có ``seq`` lớn nhất (G27).
+* ``seq`` là thứ tự công bố. Phiên bản phục vụ tiến theo cutoff hiệu lực trong từng scope (G27).
 
 Khi lỗi
 -------
 Một snapshot lỗi (đọc, tính hay ghi) thì ghi log, **chuyển sang snapshot kế tiếp**, và được thử lại ở mọi
 vòng sau. Lỗi lặp lại không chặn snapshot mới hơn, nên một snapshot cũ có thể được công bố **sau** bản mới
-hơn; khi đó nó là bản công bố mới nhất.
+hơn. Lần thử lại được lưu vào lịch sử và không làm lùi cutoff phục vụ.
 """
 from __future__ import annotations
 
@@ -96,15 +96,15 @@ def watch_once(
             result.skipped.append(version)
             continue
         try:
-            O.run_batch_cycle(spark, snapshot, replace(config, batch_version=version), repository, history=history)
+            report = O.run_batch_cycle(spark, snapshot, replace(config, batch_version=version), repository, history=history)
             tables = PB.published_tables(repository, snapshot.scope_id, version)
             PB.write_published(spark, tables, f"{output}/{version}", fmt)
             marker = {
                 "seq": seq + 1, "batch_version": version, "scope_id": snapshot.scope_id,
-                "input_snapshot_id": snapshot.input_snapshot_id, "cutoff": snapshot.cutoff.isoformat(),
+                "input_snapshot_id": snapshot.input_snapshot_id,
+                "cutoff": (report.cutoff if report else snapshot.cutoff).isoformat(),
             }
             files.write_text(f"{output}/{version}/{PB.MARKER}", json.dumps(marker, sort_keys=True))
-            files.write_text(f"{output}/{PB.LATEST}", json.dumps(marker, sort_keys=True))
             seq += 1
             markers[version] = marker
             result.processed.append(version)
@@ -113,9 +113,19 @@ def watch_once(
             result.failed[uri] = f"{type(error).__name__}: {error}"[:_MAX_ERROR_CHARS]
 
     if markers:  # sửa con trỏ nếu lần trước sập giữa tệp dấu và con trỏ
-        newest = max(markers.values(), key=lambda m: m["seq"])
-        if PB.read_pointer(files, output) != newest:
-            files.write_text(f"{output}/{PB.LATEST}", json.dumps(newest, sort_keys=True))
+        def rank(marker):
+            return HB.parse_timestamp(marker["cutoff"], "cutoff"), marker["seq"]
+
+        serving = {}
+        for marker in markers.values():
+            scope = marker["scope_id"]
+            if scope not in serving or rank(marker) > rank(serving[scope]):
+                serving[scope] = marker
+        newest = max(serving.values(), key=rank)
+        # Wake BatchOutputLoader even when a retry adds only a historical version.
+        pointer = dict(newest, history_seq=seq, by_scope={s: m["batch_version"] for s, m in serving.items()})
+        if PB.read_pointer(files, output) != pointer:
+            files.write_text(f"{output}/{PB.LATEST}", json.dumps(pointer, sort_keys=True))
         result.latest = newest["batch_version"]
     return result
 

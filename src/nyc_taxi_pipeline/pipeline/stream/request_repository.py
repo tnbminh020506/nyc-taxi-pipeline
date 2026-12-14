@@ -20,7 +20,7 @@ tính: đúng khi cả ``request_is_final`` và ``lifecycle_is_final`` đều đ
 Bản công bố của batch
 ---------------------
 Kho giả nhận bản công bố qua :meth:`InMemoryStreamRepository.load_published` (kho thật đọc thẳng bảng đã
-công bố). "Mới nhất" theo thứ tự công bố (``seq``), decisions.md G27.
+công bố). "Mới nhất" theo cutoff trong từng scope, decisions.md G27.
 """
 from __future__ import annotations
 
@@ -145,29 +145,30 @@ class InMemoryStreamRepository:
     def load_published(self, run: Any) -> None:
         """Nạp một phiên bản đã công bố (``batch.published.PublishedRun``).
 
-        Ô baseline trùng khóa được thay nếu ``seq`` mới hơn (không so tên ``batch_version``). Snapshot đã
+        Ô baseline trùng khóa được thay theo cutoff, dùng seq khi cùng cutoff. Snapshot đã
         lưu trong các cửa sổ không đổi.
         """
         with self._lock:
+            rank = (run.batch_run["cutoff"], run.seq)
             for row in run.baselines:
                 key = (
                     row["scope_id"], row["baseline_type"], row["zone_id"], row["slot_15m"],
                     row["weekday_key"], row["applies_on"],
                 )
                 current = self._baselines.get(key)
-                if current is None or current.get("seq", -1) <= run.seq:
-                    self._baselines[key] = {**{f: row[f] for f in SNAPSHOT_FIELDS}, "seq": run.seq}
+                if current is None or current.get("rank", ()) <= rank:
+                    self._baselines[key] = {**{f: row[f] for f in SNAPSHOT_FIELDS}, "rank": rank}
             self._published[(run.scope_id, run.batch_version)] = run
 
     def _runs(self, scope_id: Optional[str] = None) -> List[Any]:
         """Bản công bố, mới nhất trước."""
         with self._lock:
             runs = [r for r in self._published.values() if scope_id is None or r.scope_id == scope_id]
-        return sorted(runs, key=lambda r: r.seq, reverse=True)
+        return sorted(runs, key=lambda r: (r.batch_run["cutoff"], r.seq), reverse=True)
 
     def published_batch_runs(self, scope_id: str) -> List[Row]:
         """Dòng ``batch_runs`` đã công bố của scope, theo thứ tự công bố."""
-        return [dict(r.batch_run) for r in reversed(self._runs(scope_id))]
+        return [dict(r.batch_run) for r in sorted(self._runs(scope_id), key=lambda r: r.seq)]
 
     def published_scopes(self) -> List[str]:
         return sorted({r.scope_id for r in self._runs()})
