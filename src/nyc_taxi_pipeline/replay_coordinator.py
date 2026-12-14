@@ -81,7 +81,9 @@ class ReplayCutoffs:
                 "admission_policy_version": self.config["admission_policy_version"], "cutoff": cutoff.isoformat(),
                 "coverage": {"status": "confirmed", "range_start": self.range_start.isoformat(),
                              "range_end": cutoff.isoformat()},
-                "archive_offset_ranges": offset_ranges(receipts, limits),
+                # The integrated writer may have finished a larger micro-batch
+                # since Kafka was sampled. Pin what actually went into its counts.
+                "archive_offset_ranges": offsets,
             }
             with self.store.locked("cutoff") as conn:
                 inserted = execute(conn, """
@@ -106,11 +108,28 @@ class ReplayCutoffs:
                 while archive_journal(self.archive, hdfs, self.root, limit=500, lease_seconds=90):
                     pass
                 spec["receipt_uris"] = [r["receipt_uri"] for r in self.archive.receipts()]
-                uri = publish_snapshot(hdfs, self.root, spec)["snapshot_uri"]
+                snapshot = publish_snapshot(hdfs, self.root, spec)
+                uri = snapshot["snapshot_uri"]
+            self._record_publication(conn, run["cutoff"], snapshot)
             execute(conn, """
                 UPDATE mvp_cutoffs SET snapshot_uri = %s, snapshot_spec = %s WHERE scope_id = %s AND cutoff = %s
             """, (uri, json_value(spec), self.store.scope_id, run["cutoff"]))
             return uri
+
+    def _record_publication(self, conn, cutoff, snapshot):
+        """Bind the closed stream rows to the exact input read by Batch."""
+        scope, replay = self.store.scope_id, self.store.replay_id
+        sid = snapshot["input_snapshot_id"]
+        execute(conn, """
+            INSERT INTO q1_publication(scope_id,replay_id,cutoff,snapshot_id,policy_version,raw_ranges)
+            VALUES (%s,%s,%s,%s,%s,%s)
+        """, (scope, replay, cutoff, sid, snapshot["admission_policy_version"],
+              json_value(snapshot["archive_offset_ranges"])))
+        execute(conn, """
+            INSERT INTO q1_published_window(scope_id,cutoff,snapshot_id,zone_id,projection)
+            SELECT scope_id,window_end,%s,zone_id,to_jsonb(w) FROM stream_window_counts w
+            WHERE scope_id=%s AND replay_id=%s AND window_start=%s AND window_end=%s
+        """, (sid, scope, replay, cutoff - WINDOW, cutoff))
 
 
 def follow_cutoffs(cutoffs, stream, clock, query, *, until=None, on_tick=None, finished=None, timeout=None):

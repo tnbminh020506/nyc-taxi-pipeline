@@ -84,7 +84,7 @@ def begin_batch_run(
         "replay_id": replay_id.strip() if replay_id else None,
         "input_snapshot_id": input_snapshot_id.strip(),
         "cutoff": cutoff_dt.isoformat(),
-        "archive_offset_ranges": _to_json_str(archive_offset_ranges or {}),
+        "archive_offset_ranges": _to_json_str(archive_offset_ranges if archive_offset_ranges is not None else {}),
         "admission_policy_version": admission_policy_version.strip(),
         "coverage": _to_json_str(coverage or {}),
     }

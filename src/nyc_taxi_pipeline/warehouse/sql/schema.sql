@@ -159,6 +159,19 @@ CREATE INDEX IF NOT EXISTS idx_stream_window_counts_replay_win
 CREATE INDEX IF NOT EXISTS idx_stream_window_counts_scope_win
     ON stream_window_counts (scope_id, window_start);
 
+-- Snapshot evidence used by both the integrated and parallel writers.
+CREATE TABLE IF NOT EXISTS q1_publication (
+    scope_id text NOT NULL, replay_id text NOT NULL, cutoff timestamptz NOT NULL,
+    snapshot_id text NOT NULL, policy_version text NOT NULL, raw_ranges jsonb NOT NULL,
+    PRIMARY KEY(scope_id, cutoff, snapshot_id)
+);
+CREATE TABLE IF NOT EXISTS q1_published_window (
+    scope_id text NOT NULL, cutoff timestamptz NOT NULL, snapshot_id text NOT NULL,
+    zone_id integer NOT NULL, projection jsonb NOT NULL,
+    PRIMARY KEY(scope_id, cutoff, snapshot_id, zone_id),
+    FOREIGN KEY(scope_id, cutoff, snapshot_id) REFERENCES q1_publication
+);
+
 -- 2.4. Lịch sử số đếm theo phút (giữ toàn bộ trong PostgreSQL, không TTL 60 phút)
 CREATE TABLE IF NOT EXISTS stream_minute_counts (
     replay_id               TEXT NOT NULL,

@@ -202,7 +202,11 @@ class StreamRepository:
             result = rows(conn, read_sql("queries/reconcile_views.sql"), {
                 "scope_id": scope, "batch_version": version, "window_start": start,
             })
-        return {"scope_id": scope, "window_start": start, "batch_version": version, "rows": result}
+        statuses = {r["reconciliation_status"] for r in result}
+        status = ("pending" if not statuses or "pending" in statuses else
+                  "mismatch" if "mismatch" in statuses else "equal")
+        return {"scope_id": scope, "window_start": start, "batch_version": version,
+                "reconciliation_status": status, "rows": result}
 
     def close_window(self, conn, cutoff, zones):
         """Finalize the scheduled bucket, including all zero zones, in the cutoff transaction."""

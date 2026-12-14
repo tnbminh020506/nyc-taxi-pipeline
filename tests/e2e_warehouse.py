@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import unittest
@@ -309,6 +310,57 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
         self.assertEqual(expired["expired_requests"], ["a", "b"])
         self.assertEqual(expired["expired_proposals"], [other["proposal_id"]])
         self.assertFalse(commit_dispatch(self.dsn, **other)["ok"])
+
+    def test_reconciliation_waits_for_the_same_snapshot(self) -> None:
+        from nyc_taxi_pipeline.ingestion.config import load_config
+        from nyc_taxi_pipeline.replay_coordinator import ReplayCutoffs
+        from nyc_taxi_pipeline.warehouse.connection import transaction
+        from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore, execute
+        from nyc_taxi_pipeline.warehouse.stream_repository import StreamRepository
+
+        scope = uuid.uuid4().hex
+        store = ReplayStateStore(self.dsn, scope, scope)
+        store.initialize()
+        start = datetime(2025, 1, 20, 13, tzinfo=timezone.utc)
+        end = start + timedelta(minutes=15)
+        spans = [dict(topic="raw", partition=0, offset_start=0, offset_end=5)]
+        snapshot = dict(input_snapshot_id="snap", archive_offset_ranges=spans, admission_policy_version="v1")
+        begin_batch_run(self.dsn, scope_id=scope, replay_id=scope, batch_version="v1",
+                        cutoff=end, coverage={"status": "confirmed"}, **snapshot)
+        repo = StreamRepository(store, None)
+        config = load_config(REPO_ROOT / "configs/replay.example.yaml")
+        with transaction(self.dsn) as conn:
+            execute(conn, "UPDATE batch_runs SET publication_status='published' WHERE scope_id=%s", (scope,))
+            execute(conn, """
+                INSERT INTO batch_window_counts(scope_id,replay_id,batch_version,zone_id,window_start,window_end,
+                                                request_count,is_final,coverage_status)
+                VALUES (%s,%s,'v1',161,%s,%s,5,true,'confirmed')
+            """, (scope, scope, start, end))
+            execute(conn, """
+                INSERT INTO stream_window_counts(scope_id,replay_id,zone_id,window_start,window_end,request_count,
+                    is_final,request_is_final,lifecycle_is_final,request_coverage_status,lifecycle_coverage_status)
+                VALUES (%s,%s,161,%s,%s,6,true,true,true,'confirmed','confirmed')
+            """, (scope, scope, start, end))
+            ReplayCutoffs(config, store, start)._record_publication(conn, end, snapshot)
+
+        def status():
+            return repo.read_reconciliation(scope, start)["reconciliation_status"]
+
+        self.assertEqual(status(), "mismatch")
+        for field, different, original in (
+            ("input_snapshot_id", "other", "snap"),
+            ("archive_offset_ranges", "[]", json.dumps(spans)),
+            ("admission_policy_version", "v2", "v1"),
+            ("coverage", '{"status":"pending"}', '{"status":"confirmed"}'),
+        ):
+            with transaction(self.dsn) as conn:
+                execute(conn, f"UPDATE batch_runs SET {field}=%s WHERE scope_id=%s", (different, scope))
+            self.assertEqual(status(), "pending", field)
+            with transaction(self.dsn) as conn:
+                execute(conn, f"UPDATE batch_runs SET {field}=%s WHERE scope_id=%s", (original, scope))
+        with transaction(self.dsn) as conn:
+            execute(conn, "UPDATE batch_window_counts SET request_count=6 WHERE scope_id=%s", (scope,))
+        self.assertEqual(status(), "equal")
 
     def test_full_warehouse_v2_flow(self) -> None:
         run_tag = uuid.uuid4().hex[:8]
