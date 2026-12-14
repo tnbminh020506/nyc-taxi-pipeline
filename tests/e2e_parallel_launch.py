@@ -13,6 +13,28 @@ from nyc_taxi_pipeline.warehouse.connection import transaction
 from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore,rows
 
 
+def test_clock_controls():
+    from datetime import datetime, timedelta, timezone
+    import pytest
+    from nyc_taxi_pipeline.shared.clock import transition, _at
+    wall = datetime.now(timezone.utc)
+    start = datetime(2025, 1, 20, 13, tzinfo=timezone.utc)
+    state = dict(status="WARMING_UP", speed=60, simulation_at=start.isoformat())
+    with pytest.raises(RuntimeError):
+        transition(state, "start", wall)
+    running = transition(dict(state, status="READY"), "start", wall)
+    paused = transition(running, "pause", wall + timedelta(seconds=2))
+    later = wall + timedelta(minutes=1)
+    assert _at(paused, later) == start + timedelta(minutes=2)
+    resumed = transition(paused, "resume", later)
+    changed = transition(resumed, "speed", later + timedelta(seconds=1), 2)
+    stopped = transition(changed, "stop", later + timedelta(seconds=4))
+    assert _at(stopped, later + timedelta(hours=1)) == start + timedelta(seconds=186)
+    for speed in (0, -1, True, float("nan")):
+        with pytest.raises(ValueError):
+            transition(running, "speed", wall, speed)
+
+
 def main():
     config=load_config("configs/parallel.example.yaml")
     tag=uuid4().hex[:12]

@@ -484,6 +484,8 @@ def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -
             return service
 
         def _get(self) -> Row:
+            if self.path == "/simulation/status" and getattr(self.server, "simulation", None):
+                return self.server.simulation.status()
             route = _read_route(urlsplit(self.path).path.split("/")[1:])
             if route is not None:
                 return self._read(route)
@@ -495,6 +497,22 @@ def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -
             return getattr(self._dispatch(), _GET[kind])(replay_id, item)
 
         def _post(self) -> Row:
+            control = getattr(self.server, "simulation", None)
+            if control and self.path.startswith("/simulation/"):
+                action = self.path[len("/simulation/"):]
+                if action not in ("start", "pause", "resume", "speed", "stop"):
+                    raise _HttpError(404, M.NOT_FOUND, "Unknown simulation command")
+                body = self._body() if self.headers.get("Content-Length", "0") != "0" else {}
+                if set(body) != ({"speed"} if action == "speed" else set()):
+                    raise _invalid("Only speed takes a parameter, named speed")
+                try:
+                    return control.command(action, **body)
+                except (ValueError, OverflowError) as exc:
+                    raise _invalid(str(exc))
+                except RuntimeError as exc:
+                    raise _HttpError(409, M.INVALID_STATE, str(exc))
+            if control and control.state()["status"] not in ("RUNNING", "STOPPING"):
+                raise _HttpError(409, M.INVALID_STATE, "Simulation is not running")
             body = self._body()  # đọc hết thân trước khi trả lỗi đường dẫn
             if _read_route(urlsplit(self.path).path.split("/")[1:]) is not None:
                 raise _HttpError(405, "method_not_allowed", "đường dẫn này chỉ nhận GET")

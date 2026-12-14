@@ -73,11 +73,17 @@ def create_postgres_server(config, store, *, host, port, repository=None, matchi
     dispatch = None
     if clock is not None:
         dispatch = API.DispatchService(matching or DispatchRepository(store, target=config.get("topology") == "parallel"), clock, MatchingConfig.from_replay_config(config))
-    return API.make_server(dispatch, host, port, reads=reads)
+    server = API.make_server(dispatch, host, port, reads=reads)
+    from nyc_taxi_pipeline.shared.clock import SharedClock
+    if isinstance(clock, SharedClock):
+        server.simulation = clock
+    return server
 
 
 def serve(server, log):
+    from nyc_taxi_pipeline.shared.clock import worker_ready
     log.info("API listening on %s:%s", *server.server_address)
+    worker_ready()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

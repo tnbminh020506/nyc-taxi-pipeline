@@ -89,8 +89,10 @@ class ReplayStateStore:
                 execute(conn, read_sql("dispatch_target.sql"))
 
     def replay_clock(self, config):
-        from ..shared.clock import SimulationClock
+        from ..shared.clock import SharedClock, SimulationClock
 
+        if config.get("mode") == "demo" and self.get("run", "simulation"):
+            return SharedClock(self)
         launch = self.get("run", "launch") or {}
         return SimulationClock.from_config(config, wall_start=launch.get("wall_start"))
 
