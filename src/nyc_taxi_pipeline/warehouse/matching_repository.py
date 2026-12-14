@@ -503,12 +503,16 @@ def _create_trip_outbox_and_schedules(
     }
 
 
+def lock_dispatch_key(cur, replay, key):
+    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (_j(["trip", replay, key]),))
+
+
 def _dispatch_retry(cur, replay, key, identity):
     """Serialize first use of one key, even when the two calls target different requests."""
     if not key:
         raise ValueError("idempotency_key must not be empty")
     signature = sha256(_j(identity).encode()).hexdigest()
-    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (_j(["trip", replay, key]),))
+    lock_dispatch_key(cur, replay, key)
     cur.execute("""
         SELECT result_payload FROM dedup_ledger
         WHERE replay_id=%s AND dedup_kind='idempotency' AND dedup_key=%s
@@ -580,7 +584,7 @@ def commit_dispatch(
                 SELECT
                     request_id, scope_id, requested_at, pickup_zone_id, dropoff_zone_id,
                     pickup_lat, pickup_lon, dropoff_lat, dropoff_lon,
-                    source_duration_seconds, status, expires_at, version
+                    source_duration_seconds, status, expires_at, version, consent_reference
                 FROM ride_requests
                 WHERE replay_id = %s AND request_id IN (%s, %s)
                 ORDER BY request_id ASC
@@ -604,12 +608,15 @@ def commit_dispatch(
                     "status": r[10],
                     "expires_at": r[11],
                     "version": int(r[12]),
+                    "consent_reference": r[13],
                 }
 
-            for req_key in (ra, rb):
+            for req_key, consent in ((ra, consent_a_ref.strip()), (rb, consent_b_ref.strip())):
                 st = req_rows.get(req_key)
                 if st is None or st["status"] != "reserved" or st["expires_at"] <= now_dt:
                     return {"ok": False, "conflict_reason": "request_expired_or_invalid", "states": {k: v["status"] for k, v in req_rows.items()}}
+                if st["consent_reference"] and st["consent_reference"] != consent:
+                    return {"ok": False, "conflict_reason": "invalid_consent"}
 
             req_rows[ra]["consent_reference"] = consent_a_ref.strip()
             req_rows[rb]["consent_reference"] = consent_b_ref.strip()
@@ -682,6 +689,14 @@ def start_solo(
             if retry is not None:
                 return retry
 
+            # Lock a pending proposal before either member, as in commit_dispatch.
+            cur.execute("""
+                SELECT proposal_id, request_a_id, request_b_id FROM match_proposals
+                WHERE replay_id = %s AND status = 'pending' AND %s IN (request_a_id, request_b_id)
+                ORDER BY proposal_id FOR UPDATE
+            """, (rid, req_id))
+            proposals = cur.fetchall()
+            members = [req_id] + [member for _, a, b in proposals for member in (a, b) if member != req_id]
             cur.execute(
                 """
                 SELECT
@@ -689,12 +704,12 @@ def start_solo(
                     pickup_lat, pickup_lon, dropoff_lat, dropoff_lon,
                     source_duration_seconds, status, expires_at, version, consent_reference
                 FROM ride_requests
-                WHERE replay_id = %s AND request_id = %s
-                FOR UPDATE
+                WHERE replay_id = %s AND request_id = ANY(%s)
+                ORDER BY request_id FOR UPDATE
                 """,
-                (rid, req_id),
+                (rid, members),
             )
-            r = cur.fetchone()
+            r = next((row for row in cur.fetchall() if row[0] == req_id), None)
             if r is None:
                 return {"ok": False, "conflict_reason": "request_not_found"}
             status, ver = r[10], int(r[12])
@@ -703,17 +718,9 @@ def start_solo(
             if status not in ("waiting", "reserved", "awaiting_extension"):
                 return {"ok": False, "conflict_reason": "invalid_request_status", "current_status": status, "current_version": ver}
 
-            # Giải phóng đề xuất pending và đối tác nếu đang bị giữ
-            cur.execute(
-                """
-                SELECT proposal_id, request_a_id, request_b_id
-                FROM match_proposals
-                WHERE replay_id = %s AND status = 'pending' AND (request_a_id = %s OR request_b_id = %s)
-                FOR UPDATE
-                """,
-                (rid, req_id, req_id),
-            )
-            for prop_id, ra, rb in cur.fetchall():
+            if status == "reserved" and not proposals:
+                return {"ok": False, "conflict_reason": "version_mismatch", "current_version": ver}
+            for prop_id, ra, rb in proposals:
                 partner_id = rb if ra == req_id else ra
                 cur.execute(
                     "UPDATE match_proposals SET status = 'cancelled', version = version + 1, updated_at = NOW() WHERE proposal_id = %s",
@@ -803,6 +810,10 @@ def reject_pair(
                 return {"ok": False, "conflict_reason": "proposal_not_pending", "current_status": status, "current_version": ver}
 
             low_id, high_id = (ra, rb) if ra < rb else (rb, ra)
+            cur.execute("""
+                SELECT request_id FROM ride_requests WHERE replay_id=%s AND request_id IN (%s,%s)
+                ORDER BY request_id FOR UPDATE
+            """, (rid, low_id, high_id))
             cur.execute(
                 "UPDATE match_proposals SET status = 'rejected', version = version + 1, updated_at = NOW() WHERE proposal_id = %s",
                 (pid,),
@@ -920,41 +931,42 @@ def expire_requests(
 
     with transaction(conn_or_dsn) as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT request_id, status
-                FROM ride_requests
-                WHERE replay_id = %s
-                  AND status IN ('waiting', 'reserved')
-                  AND expires_at <= %s::TIMESTAMPTZ
-                ORDER BY request_id ASC
-                FOR UPDATE
-                """,
-                (rid, now_iso),
-            )
-            due_rows = cur.fetchall()
+            # Commit, consent, solo and expiration all take proposals before members.
+            # A busy pair stays intact for the next sweep if the other writer aborts.
+            cur.execute("""
+                SELECT p.proposal_id, p.request_a_id, p.request_b_id FROM match_proposals p
+                WHERE p.replay_id=%s AND p.status='pending' AND EXISTS (
+                    SELECT 1 FROM ride_requests r WHERE r.replay_id=p.replay_id
+                    AND r.request_id IN (p.request_a_id,p.request_b_id) AND r.status='reserved'
+                    AND r.expires_at <= %s::timestamptz
+                )
+                ORDER BY p.proposal_id FOR UPDATE OF p SKIP LOCKED
+            """, (rid, now_iso))
+            proposals = cur.fetchall()
+            members = [member for _, a, b in proposals for member in (a, b)]
+            cur.execute("""
+                SELECT request_id, status, expires_at <= %s::timestamptz
+                FROM ride_requests WHERE replay_id=%s AND (
+                    (status='waiting' AND expires_at <= %s::timestamptz)
+                    OR (status='reserved' AND request_id=ANY(%s))
+                ) ORDER BY request_id FOR UPDATE
+            """, (now_iso, rid, now_iso, members))
+            due_rows = [(req, state) for req, state, due in cur.fetchall() if due]
             if not due_rows:
                 return {"expired_requests": [], "expired_proposals": []}
 
             expired_ids = [r[0] for r in due_rows]
-            cur.execute(
-                """
-                SELECT proposal_id, request_a_id, request_b_id
-                FROM match_proposals
-                WHERE replay_id = %s AND status = 'pending'
-                  AND (request_a_id = ANY(%s) OR request_b_id = ANY(%s))
-                FOR UPDATE
-                """,
-                (rid, expired_ids, expired_ids),
-            )
-            for pid, ra, rb in cur.fetchall():
+            expired = set(expired_ids)
+            for pid, ra, rb in proposals:
+                if ra not in expired and rb not in expired:
+                    continue
                 expired_proposals.append(pid)
                 cur.execute(
                     "UPDATE match_proposals SET status = 'expired', version = version + 1, updated_at = NOW() WHERE proposal_id = %s",
                     (pid,),
                 )
                 for partner in (ra, rb):
-                    if partner not in expired_ids:
+                    if partner not in expired:
                         cur.execute(
                             """
                             UPDATE ride_requests

@@ -21,6 +21,7 @@ def require(result):
         reason = result["conflict_reason"]
         code = {
             "idempotency_conflict": dispatch.IDEMPOTENCY_CONFLICT,
+            "invalid_consent": dispatch.INVALID_CONSENT,
             "version_mismatch": dispatch.VERSION_CONFLICT,
             "proposal_not_found": dispatch.NOT_FOUND,
             "request_not_found": dispatch.NOT_FOUND,
@@ -52,6 +53,8 @@ class DispatchRepository:
                 if previous["signature"] != signature:
                     raise dispatch.DispatchError(dispatch.IDEMPOTENCY_CONFLICT, "Key belongs to another operation")
                 return previous["result"]
+            with conn.cursor() as cursor:
+                warehouse.lock_dispatch_key(cursor, replay, key.strip())
             warehouse.expire_requests(conn, replay_id=replay, now=now)
             result = action(conn)
             self.store.put("operation", [(key, {"signature": signature, "result": result}, None, None)], conn=conn)

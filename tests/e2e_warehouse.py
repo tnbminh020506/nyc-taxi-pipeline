@@ -271,6 +271,45 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
         retry = commit_dispatch(self.dsn, **dict(args, now=args["now"] + timedelta(hours=1)))
         self.assertEqual(retry, dict(result, idempotent_replay=True))
 
+    def test_commit_and_expiry_do_not_deadlock(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from nyc_taxi_pipeline.warehouse.connection import transaction
+        from nyc_taxi_pipeline.warehouse.replay_state import execute, rows
+
+        args = self._pair()
+        replay = args["replay_id"]
+        deadline = args["now"] + timedelta(seconds=180)
+        barrier = Barrier(2, timeout=10)
+
+        def compete(commit):
+            with transaction(self.dsn) as conn:
+                execute(conn, "SET LOCAL statement_timeout='10s'")
+                if commit:
+                    execute(conn, "SELECT 1 FROM match_proposals WHERE proposal_id=%s FOR UPDATE",
+                            (args["proposal_id"],))
+                else:
+                    execute(conn, "SELECT 1 FROM ride_requests WHERE replay_id=%s AND request_id='a' FOR UPDATE",
+                            (replay,))
+                barrier.wait()
+                if commit:
+                    return commit_dispatch(conn, **dict(args, now=deadline-timedelta(seconds=1)))
+                return expire_requests(conn, replay_id=replay, now=deadline)
+
+        with ThreadPoolExecutor(2) as pool:
+            committed, expired = pool.map(compete, [True, False])
+        self.assertTrue(committed["ok"])
+        self.assertFalse(expired["expired_requests"])
+        with transaction(self.dsn) as conn:
+            members = rows(conn, "SELECT status FROM ride_requests WHERE replay_id=%s", (replay,))
+        self.assertEqual([m["status"] for m in members], ["matched", "matched"])
+
+        other = self._pair()
+        expired = expire_requests(self.dsn, replay_id=other["replay_id"], now=deadline)
+        self.assertEqual(expired["expired_requests"], ["a", "b"])
+        self.assertEqual(expired["expired_proposals"], [other["proposal_id"]])
+        self.assertFalse(commit_dispatch(self.dsn, **other)["ok"])
+
     def test_full_warehouse_v2_flow(self) -> None:
         run_tag = uuid.uuid4().hex[:8]
         scope = f"test-scope-{run_tag}"
