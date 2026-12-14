@@ -209,7 +209,7 @@ def parse_zone_boundaries_geojson(
     if declared_crs.upper() not in VALID_WGS84_CRS:
         raise ValueError(f"CRS không được hỗ trợ cho PostGIS EPSG:4326: {declared_crs!r}")
 
-    geoms_by_id: Dict[int, str] = {}
+    polygons: Dict[int, List[Any]] = {}
     errors: List[Dict[str, Any]] = []
 
     for idx, feature in enumerate(payload["features"], start=1):
@@ -229,10 +229,16 @@ def parse_zone_boundaries_geojson(
             errors.append({"feature": idx, "reason": str(exc)})
             continue
 
-        geoms_by_id[zone_id] = json.dumps(geom, separators=(",", ":"))
+        # Keep each polygon's exterior and interior rings together.
+        coords = geom["coordinates"]
+        polygons.setdefault(zone_id, []).extend([coords] if geom["type"] == "Polygon" else coords)
 
     if errors:
         log.warning("zone_boundaries phát hiện %d feature lỗi", len(errors))
+    geoms_by_id = {
+        zone: json.dumps({"type": "MultiPolygon", "coordinates": parts}, separators=(",", ":"))
+        for zone, parts in polygons.items()
+    }
     return geoms_by_id, declared_crs, errors
 
 

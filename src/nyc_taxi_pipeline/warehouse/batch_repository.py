@@ -691,7 +691,7 @@ class PostgresBatchRepository:
             publish_batch_run(
                 conn, scope_id=scope, batch_version=version,
                 window_counts=[{**r, "replay_id": self.store.replay_id,
-                                "coverage_status": r["coverage"], "coverage": {}, "is_final": True}
+                                "coverage_status": r["coverage"], "coverage": {}, "is_final": r["is_final"]}
                                for r in window_counts],
             )
         return False

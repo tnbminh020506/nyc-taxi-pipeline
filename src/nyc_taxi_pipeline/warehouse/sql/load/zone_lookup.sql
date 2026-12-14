@@ -23,7 +23,7 @@ VALUES (
     %(service_zone)s,
     CASE
         WHEN %(geom_geojson)s IS NOT NULL AND btrim(%(geom_geojson)s) <> ''
-            THEN ST_Multi(ST_SetSRID(ST_GeomFromGeoJSON(%(geom_geojson)s), 4326))
+            THEN ST_Multi(ST_UnaryUnion(ST_SetSRID(ST_GeomFromGeoJSON(%(geom_geojson)s), 4326)))
         ELSE NULL
     END,
     %(source_version)s,

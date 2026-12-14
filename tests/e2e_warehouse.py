@@ -13,7 +13,7 @@ import os
 import sys
 import unittest
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -195,6 +195,52 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.dsn = os.environ["POSTGRES_DSN"]
         init_schema(cls.dsn)
+
+    def test_pending_counts_stay_unpublished_as_final(self) -> None:
+        from nyc_taxi_pipeline.warehouse.batch_repository import PostgresBatchRepository
+        from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore, rows
+        from nyc_taxi_pipeline.warehouse.connection import transaction
+
+        scope = uuid.uuid4().hex
+        store = ReplayStateStore(self.dsn, scope, scope)
+        store.initialize()
+        repo = PostgresBatchRepository(store, scope)
+        end = datetime(2025, 1, 20, 13, 15, tzinfo=timezone.utc)
+        repo.begin_batch_run(scope, "v1", dict(input_snapshot_id="s", cutoff=end, snapshot_cutoff=end,
+                             archive_offset_ranges=[], admission_policy_version="v1", coverage={"status":"pending"}))
+        repo.stage_baselines(scope, "v1", [])
+        repo.stage_gradients(scope, "v1", [], [])
+        repo.stage_daily_pickups(scope, "v1", [])
+        metrics = ("request_count", "pickup_trip_count", "dropoff_request_count", "completed_trip_count", "shared_trip_count")
+        window = dict(zone_id=161, window_start=end-timedelta(minutes=15), window_end=end,
+                      coverage="pending", is_final=False, **dict.fromkeys(metrics))
+        repo.publish_batch_run(scope, "v1", dict.fromkeys(("B1", "B2", "B3"), "insufficient_data"), [window])
+        with transaction(self.dsn) as conn:
+            data = rows(conn, "SELECT * FROM batch_window_counts WHERE scope_id=%s", (scope,))[0]
+        self.assertEqual((data["coverage_status"], data["is_final"]), ("pending", False))
+        self.assertTrue(all(data[k] is None for k in metrics))
+
+    def test_multiple_features_per_zone(self) -> None:
+        from nyc_taxi_pipeline.warehouse.connection import transaction
+        from nyc_taxi_pipeline.warehouse.replay_state import rows
+
+        def polygon(x):
+            return [[[x, 40], [x+0.1, 40], [x+0.1, 40.1], [x, 40.1], [x, 40]]]
+
+        features = [
+            dict(type="Feature", properties={"LocationID": 99161}, geometry=geometry)
+            for geometry in [dict(type="Polygon", coordinates=polygon(-74)),
+                             dict(type="MultiPolygon", coordinates=[polygon(-73), polygon(-72)])]
+        ]
+        load_zone_lookup(self.dsn, source=[dict(LocationID=99161, Zone="Test", Borough="Test")],
+                         boundaries_source=dict(type="FeatureCollection", features=features))
+        with transaction(self.dsn) as conn:
+            result = rows(conn, """
+                SELECT ST_Covers(geom, ST_SetSRID(ST_Point(x, 40.05), 4326)) AS inside
+                FROM taxi_zones CROSS JOIN unnest(ARRAY[-73.95,-73.5,-72.95,-71.95]) AS p(x)
+                WHERE zone_id=99161 ORDER BY x
+            """)
+        self.assertEqual([r["inside"] for r in result], [True, False, True, True])
 
     def test_full_warehouse_v2_flow(self) -> None:
         run_tag = uuid.uuid4().hex[:8]
