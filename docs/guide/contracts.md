@@ -43,6 +43,8 @@ Trip hoàn tất khi có dropoff của đủ `request_ids`. Trip mới lưu th�
 
 Thay bảng demand_windows dự kiến trước đây bằng hai view 15 phút có nguồn rõ. Không lấy stream_window_counts làm đáp án cho batch_window_counts; không cộng hai bảng. Chọn đúng một batch_version đã công bố khi truy vấn, không cộng nhiều phiên bản. Snapshot hai baseline của Stream 1 giữ nguyên khi batch thay đổi.
 
+Ở chế độ xuất file, mỗi scope phục vụ phiên bản có cutoff hiệu lực lớn nhất. Nếu hai phiên bản cùng cutoff, chọn bản có `seq` lớn hơn. Retry bản cũ vẫn bổ sung lịch sử công bố.
+
 Batch 1 tính cả khung 0 đủ coverage; không mẫu trả NULL, không dùng ngày applies_on. Batch 2 chỉ K khung liên tiếp cùng ngày hiện tại, tính cả 0 đủ coverage; thiếu K/thiếu khung trả insufficient_data. Batch 3 chỉ khung P>0 trong ngày hiện tại, average_pickup_trips=pickup_trip_sum/active_window_count; mẫu số 0 trả NULL. Cả ba tính mỗi 15 phút, staging trước, tổng hợp/công bố cuối sau cả ba. Thiếu dữ liệu hợp lệ không làm run thất bại; lỗi thực thi thì không công bố bộ kết quả hoàn chỉnh.
 
 Repository đề xuất: begin_batch_run(snapshot), stage_baselines, stage_gradients, stage_daily_pickups, publish_batch_run(version,window_counts), read_baseline_pair, read_latest_trend. publish_batch_run kiểm tra ba trạng thái và staging, công bố nguyên tử. history NYC phục vụ baseline khởi tạo; event archive phục vụ batch định kỳ và đếm sau điều phối; ghi rõ scope, không trộn/replay lại cùng nguồn lần hai.
@@ -72,6 +74,8 @@ Cả hai bán kính <=500m, geography; không lọc theo zone. Khóa theo thứ 
 
 Từ chối cặp chuẩn hóa ID không thứ tự; hết hạn không ghi cặp bị từ chối. Hạn ban đầu 3 phút độc lập, không reset khi tạo đề xuất; gia hạn không giới hạn số lần với duration cấu hình. Không tự đi riêng khi im lặng. Các chuyển trạng thái dùng expected_version và idempotency_key; retry trả cùng trip, không tạo pickup hoặc lịch thứ hai.
 
+Khi xử lý một cặp, khóa đề xuất trước rồi khóa các yêu cầu theo thứ tự ID. Lượt quét hết hạn bỏ qua cả cặp đang bị khóa và kiểm tra lại ở lượt sau. Khi gọi trực tiếp `commit_dispatch` hoặc `start_solo`, khóa idempotency trong cùng replay gắn với thao tác, đối tượng, consent và phiên bản kỳ vọng. Retry đúng trả kết quả đã lưu kể cả sau khi dọn chuyến. Nếu nội dung khác hoặc ledger cũ thiếu chữ ký để xác minh, Warehouse trả `idempotency_conflict`.
+
 ## Archive, độ phủ và đối soát
 
 **P01 · Sự kiện đến sau chốt.** Admission cách ly sự kiện mới thuộc cửa sổ đã chốt với `decision=quarantined` và `reason=late_after_final`, kể cả khi watermark còn cho phép nhận. Archive vẫn lưu raw và quyết định theo offset. Sự kiện không đóng góp vào số đếm đối soát của Stream hoặc Batch. Trong luồng song song, Admission cũng không phát sự kiện này vào Kafka accepted. Đọc lại offset đã quyết định giữ nguyên kết quả. Bản gửi trùng của sự kiện đã được nhận vẫn là `duplicate`.
@@ -80,10 +84,16 @@ Khi cửa sổ còn `pending`, Admission áp dụng quy tắc watermark như th�
 
 Archive receipt gồm archive_id, HDFS path, scope/replay, event/journal IDs hoặc topic-partition-offset ranges, status committed. HDFS giữ đủ ba loại, journal và manifest coverage. Batch run khóa snapshot immutable để không thấy file đang ghi. Event sau chốt cần admission ledger/policy metadata (event ID, event time, ingest offset/time, watermark decision, reason) để batch áp dụng cùng tập được chấp nhận với stream; ledger chỉ xác định đầu vào, không cung cấp số đếm đối chứng.
 
-Batch và Stream chốt chung theo lịch 15 phút. Đối soát nối đầy đủ hai phía theo scope, zone và cửa sổ của phiên bản đã chọn. Kết quả là `equal` khi đủ năm cặp số đếm trùng nhau; các trường hợp lệch hoặc thiếu số liệu là `mismatch`. Hiển thị số đếm mỗi phía, delta riêng cho từng chỉ số và lý do. Giá trị thiếu hiển thị `NULL`; độ phủ, offset và phiên bản baseline phục vụ truy nguyên.
+Batch và Stream chốt chung theo lịch 15 phút. Đối soát nối đầy đủ hai phía theo scope, zone và cửa sổ của phiên bản đã chọn. Hiển thị số đếm mỗi phía, delta riêng cho từng chỉ số và lý do. Giá trị thiếu giữ `NULL`.
+
+- `pending` khi chưa xác nhận độ phủ, cửa sổ chưa chốt hoặc chưa chứng minh được hai bản công bố có cùng replay, cutoff, snapshot, dải offset và chính sách Admission. Bản cũ thiếu bằng chứng cũng ở trạng thái này.
+- `equal` khi đủ điều kiện đối soát và cả năm cặp số đếm trùng nhau.
+- `mismatch` khi đủ điều kiện đối soát nhưng lệch số đếm, thiếu giá trị hoặc thiếu dòng cần có.
 
 Ví dụ 5 request, một cặp ghép và ba trip riêng, tất cả đón/trả trong một zone/window: request=5, pickup_trip=4, dropoff_request=5, completed_trip=4, shared_trip=1 ở cả hai view. Pickup ở khung trước/dropoff ở khung sau cần state xuyên khung, không buộc mọi loại cùng tăng một lúc. Baseline là trung bình lịch sử, không yêu cầu bằng số request hiện tại.
 
 ## Retention
+
+Mỗi chuyến cần có bằng chứng theo `trip_id` trong `q1_final_trip` gắn với snapshot Batch đã công bố. Tổng số chuyến hoàn tất của cùng vùng và cửa sổ không đủ để xác định chuyến nào được dọn.
 
 Chỉ dọn chi tiết vận hành kết thúc sau khi số liệu bền vững, raw/journal có receipt, lịch đã xử lý và dedup bảo vệ retry. Không dọn request chờ/gia hạn hoặc trip chưa xong. Retention này không áp dụng stream_minute_counts hay lịch sử batch/stream phân tích: PostgreSQL giữ toàn bộ theo yêu cầu hiện tại. Cache/serving chỉ giữ 60 phút không kéo theo xóa dữ liệu kho.
