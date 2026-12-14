@@ -1,0 +1,165 @@
+"""Supervise independent consumers. Kafka offsets and SQL receipts survive process restarts."""
+import logging
+import os
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from kafka import KafkaConsumer, TopicPartition
+
+from nyc_taxi_pipeline.ingestion.kafka_publisher import prepare_topics
+from nyc_taxi_pipeline.ingestion.hdfs_store.manifest import publish_datasets
+from nyc_taxi_pipeline.parallel_cutoff import seal
+from nyc_taxi_pipeline.warehouse.connection import transaction, read_sql
+from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore, execute, rows
+from nyc_taxi_pipeline.warehouse.zone_loader import replay_zones
+
+ROOT = Path(__file__).resolve().parents[1]
+LOG = logging.getLogger(__name__)
+
+
+def commands(config, path):
+    args = ["--config",str(path)]
+    yield "admission", ["run_admission.py",*args]
+    for role in ("query","s1","s2"):
+        yield "q1_" + role, ["run_q1.py",role,*args]
+    for mode in ("events","journal"):
+        yield "archive_" + mode, ["run_event_archive.py",mode,*args]
+    roles = ["intake","q2","outbox"]
+    if config["mode"] == "demo":
+        roles.extend(("pickup","dropoff"))
+    for role in roles:
+        yield role, ["run_dispatch_worker.py","--role",role,*args]
+    yield "api", ["run_api.py","--dispatch","--api-host",config["api"]["host"],
+                   "--api-port",str(config["api"]["port"]),*args]
+    yield "batch", ["run_batch.py","watch",*args,"--interval-seconds","5"]
+
+
+def stop_worker(worker):
+    if worker.poll() is None:
+        worker.terminate()
+        try:
+            worker.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            worker.kill()
+            worker.wait()
+
+
+def run(config, path, start, manifest, until):
+    from scripts.run_mvp import run_replay
+
+    if config["mode"] not in ("demo","live"):
+        raise ValueError("parallel mode must be demo or live")
+    operational = ReplayStateStore.from_config(config)
+    analytical = ReplayStateStore.from_config(config,role="olap")
+    if operational.dsn == analytical.dsn:
+        raise ValueError("Parallel workers require separate OLTP and OLAP databases")
+    operational.initialize()
+    analytical.initialize()
+    with transaction(analytical.dsn) as conn:
+        execute(conn,read_sql("q1.sql"))
+    prepare_topics(config["kafka"])
+    args = ["--config",str(path)]
+    with operational.stream_owner(), ExitStack() as stack:
+        kafka = config["kafka"]
+        consumer = stack.enter_context(closing(KafkaConsumer(bootstrap_servers=kafka["bootstrap_servers"],
+                                                            enable_auto_commit=False)))
+        parts = [TopicPartition(kafka["topic"],p) for p in sorted(consumer.partitions_for_topic(kafka["topic"]) or ())]
+        if not parts:
+            raise RuntimeError("Raw topic has no partitions")
+        if config["mode"] == "live":
+            saved = operational.get("run","launch")
+            current = datetime.now(timezone.utc)
+            start = (datetime.fromisoformat(saved["identity"]["start"]) if saved else
+                     current.replace(minute=current.minute // 15 * 15,second=0,microsecond=0))
+        identity = {"replay_id":operational.replay_id,"topic":kafka["topic"],"policy":config["admission_policy_version"],
+                    "start":start.isoformat(),"mode":config["mode"],"partitions":[p.partition for p in parts]}
+        launch = operational.get("run","launch")
+        if launch and (launch["identity"] != identity or manifest and launch["manifest"] != manifest):
+            raise ValueError("Scope already pinned to a different launch")
+        first_launch = not launch
+        if first_launch:
+            manifest = manifest or publish_datasets(config)["manifest_uri"]
+            beginnings = consumer.beginning_offsets(parts)
+            launch = {"manifest":manifest,"identity":identity,
+                      "beginnings":{str(p.partition):n for p,n in beginnings.items()},
+                      "wall_start":config["clock"].get("wall_start") or
+                          (datetime.now(timezone.utc)+timedelta(seconds=config["startup_lead_seconds"])).isoformat()}
+
+        subprocess.run([sys.executable,str(ROOT/"scripts/run_batch.py"),"baseline",*args,"--manifest",launch["manifest"],"--cutoff",start.isoformat()],
+                       check=True)
+        if first_launch:
+            launch["wall_start"] = config["clock"].get("wall_start") or (
+                datetime.now(timezone.utc) + timedelta(seconds=config["startup_lead_seconds"])).isoformat()
+            operational.put("run",[("launch",launch,None,None)])
+        analytical.put("run",[("launch",launch,None,None)])
+        zones = replay_zones(analytical.dsn,config)
+        workers = {}
+        invocations = dict(commands(config,path))
+        def spawn(name):
+            command = list(invocations[name])
+            if name == "batch":
+                command += ["--range-start",start.isoformat()]
+            worker = subprocess.Popen([sys.executable,str(ROOT/"scripts"/command[0]),*command[1:]],
+                                      env={**os.environ,"WAREHOUSE_POOL_SIZE":str(config.get("pool_sizes",{}).get(name,4))})
+            stack.callback(stop_worker,worker)
+            workers[name] = worker
+        failures = {}
+        retry_at = {}
+        for name in invocations:
+            spawn(name)
+        clock = operational.replay_clock(config)
+        stop = threading.Event()
+        pool = stack.enter_context(ThreadPoolExecutor(1))
+        stack.callback(stop.set)
+        replay = (pool.submit(run_replay,config,operational,clock,launch["manifest"],stop)
+                  if config["mode"] == "demo" else None)
+        with transaction(analytical.dsn) as conn:
+            last = rows(conn,"SELECT max(cutoff) AS cutoff FROM mvp_cutoffs WHERE scope_id=%s",(analytical.scope_id,))[0]
+        cutoff = (last["cutoff"] or start) + timedelta(minutes=15)
+        while True:
+            for name, worker in workers.items():
+                if worker.poll() is None:
+                    continue
+                if name not in retry_at:
+                    failures[name] = failures.get(name,0) + 1
+                    if failures[name] > 4:
+                        raise RuntimeError(f"{name} repeatedly exited with status {worker.returncode}")
+                    retry_at[name] = time.monotonic() + 2 ** failures[name]
+                    LOG.warning("%s exited with status %s; restarting from saved progress",name,worker.returncode)
+                elif time.monotonic() >= retry_at[name]:
+                    spawn(name)
+                    del retry_at[name]
+            if replay and replay.done():
+                replay.result()
+            if until and cutoff > until:
+                with transaction(analytical.dsn) as conn:
+                    if rows(conn,"SELECT 1 FROM batch_runs WHERE scope_id=%s AND cutoff=%s AND publication_status='published'",
+                            (analytical.scope_id,until)):
+                        return 0
+            elif (clock.now() if replay else datetime.now(timezone.utc)) >= cutoff:
+                key = cutoff.isoformat()
+                pin = operational.get("parallel_pin",key)
+                if pin is None:
+                    ends = consumer.end_offsets(parts)
+                    pin = [{"topic":p.topic,"partition":p.partition,"offset_start":launch["beginnings"][str(p.partition)],
+                            "offset_end":ends[p]} for p in parts if ends[p] > launch["beginnings"][str(p.partition)]]
+                    operational.put("parallel_pin",[(key,pin,None,None)],replace=True)
+                state = seal(config,operational,analytical,start,cutoff,pin,zones)
+                if state is not None:
+                    if state:
+                        cutoff += timedelta(minutes=15)
+                    else:
+                        # Include requests accepted while pending, or a pickup resolving an early dropoff.
+                        previous = tuple((r["partition"],r["offset_end"]) for r in pin)
+                        operational.put("parallel_pin_history",[((key,previous),pin,None,None)])
+                        ends = consumer.end_offsets(parts)
+                        extended = [{"topic":p.topic,"partition":p.partition,"offset_start":launch["beginnings"][str(p.partition)],
+                                     "offset_end":ends[p]} for p in parts if ends[p] > launch["beginnings"][str(p.partition)]]
+                        operational.put("parallel_pin",[(key,extended,None,None)],replace=True)
+            stop.wait(2)

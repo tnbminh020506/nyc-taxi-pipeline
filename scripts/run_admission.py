@@ -1,0 +1,26 @@
+"""Consume raw Kafka events and publish durable Admission decisions."""
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from nyc_taxi_pipeline.ingestion.config import load_config
+from nyc_taxi_pipeline.pipeline.spark_session import build_spark
+from nyc_taxi_pipeline.pipeline.stream.partitioned_admission import start
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--available-now", action="store_true")
+    args = parser.parse_args()
+    config = load_config(args.config)
+    spark = build_spark("taxi-admission", **config.get("spark", {}))
+    try:
+        start(spark, config, available_now=args.available_now).awaitTermination()
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    main()

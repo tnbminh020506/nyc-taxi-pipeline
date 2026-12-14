@@ -137,6 +137,10 @@ def main(argv=None):
     start = dataset_ranges(config)["replay"][0]
     if start.timestamp() % 900 or (args.until and (args.until <= start or args.until.timestamp() % 900)):
         parser.error("Replay start and --until must be on the 15-minute grid, with --until after start")
+    if config.get("topology") == "parallel":
+        from scripts.parallel_runtime import run as parallel_run
+
+        return parallel_run(config, args.config.resolve(), start, args.manifest, args.until)
     store = ReplayStateStore.from_config(config)
     if store.scope_id == config["baseline_scope_id"]:
         parser.error("History baseline and replay require different scope IDs")

@@ -66,11 +66,13 @@ def create_postgres_server(config, store, *, host, port, repository=None, matchi
     from nyc_taxi_pipeline.warehouse.stream_repository import StreamRepository
 
     if repository is None:
-        repository = StreamRepository(store, PostgresBatchRepository(store, config["baseline_scope_id"]))
+        from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore
+        analytics = ReplayStateStore.from_config(config, role="olap")
+        repository = StreamRepository(analytics, PostgresBatchRepository(analytics, config["baseline_scope_id"]))
     reads = API.ReadService(repository, replay_id=store.replay_id, scope_id=store.scope_id, zones=zones)
     dispatch = None
     if clock is not None:
-        dispatch = API.DispatchService(matching or DispatchRepository(store), clock, MatchingConfig.from_replay_config(config))
+        dispatch = API.DispatchService(matching or DispatchRepository(store, target=config.get("topology") == "parallel"), clock, MatchingConfig.from_replay_config(config))
     return API.make_server(dispatch, host, port, reads=reads)
 
 
@@ -95,7 +97,12 @@ def main(argv=None) -> int:
 
         config = load_config(args.config)
         store = ReplayStateStore.from_config(config)
-        clock = store.replay_clock(config) if args.dispatch else None
+        if args.dispatch and config.get("mode") == "live":
+            from datetime import datetime, timezone
+            from types import SimpleNamespace
+            clock = SimpleNamespace(now=lambda: datetime.now(timezone.utc))
+        else:
+            clock = store.replay_clock(config) if args.dispatch else None
         serve(create_postgres_server(config, store, host=args.api_host, port=args.api_port, clock=clock), log)
         return 0
     spark = build_spark("nyc-taxi-read-api", master=args.master, conf=parse_conf(args.conf))

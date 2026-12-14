@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+from threading import Lock, BoundedSemaphore
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
@@ -68,13 +69,38 @@ def managed_connection(conn_or_dsn: Optional[Union[str, Any]] = None) -> Iterato
         yield conn_or_dsn
 
 
+_pool_lock = Lock()
+_pools = {}
+
+
+@contextmanager
+def pooled_connection(dsn):
+    from psycopg2.pool import ThreadedConnectionPool
+
+    with _pool_lock:
+        if dsn not in _pools:
+            limit = int(os.getenv("WAREHOUSE_POOL_SIZE", "8"))
+            if limit < 1:
+                raise ValueError("WAREHOUSE_POOL_SIZE must be positive")
+            _pools[dsn] = ThreadedConnectionPool(1, limit, dsn), BoundedSemaphore(limit)
+        pool, slots = _pools[dsn]
+    with slots:
+        conn = pool.getconn()
+        try:
+            yield conn
+        finally:
+            pool.putconn(conn, close=bool(conn.closed))
+
+
 @contextmanager
 def transaction(conn_or_dsn: Optional[Union[str, Any]] = None) -> Iterator[Any]:
     """Mở một transaction nguyên tử (commit khi thành công, rollback khi có lỗi)."""
     if conn_or_dsn is not None and conn_or_dsn is _active_transaction.get():
         yield conn_or_dsn
         return
-    with managed_connection(conn_or_dsn) as conn:
+    context = (pooled_connection(get_dsn(conn_or_dsn)) if conn_or_dsn is None or isinstance(conn_or_dsn, str)
+               else managed_connection(conn_or_dsn))
+    with context as conn:
         token = _active_transaction.set(conn)
         try:
             yield conn

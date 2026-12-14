@@ -5,7 +5,7 @@ from . import publish_dropoff
 
 
 def main():
-    run_scheduled_worker(publish_dropoff, __doc__)
+    run_scheduled_worker(publish_dropoff, __doc__, role="dropoff")
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ def cleanup_operational_data(
     min_trip_age_seconds: int = 0,
     require_journal_receipt: bool = True,
     dry_run: bool = False,
+    analytics_dsn: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Dọn trips/trip_requests/proposals/outbox/schedules đã kết thúc khi thỏa ĐỦ điều kiện archive HDFS.
 
@@ -36,6 +37,9 @@ def cleanup_operational_data(
     cutoff_dt = parse_iso_timestamp(cutoff)
     eligible_before = cutoff_dt - timedelta(seconds=max(0, int(min_trip_age_seconds)))
     eligible_sql = read_sql("operations/retention.sql")
+
+    if analytics_dsn:
+        eligible_sql = eligible_sql.split("-- @publication_proof")[0]
 
     with transaction(conn_or_dsn) as conn:
         with conn.cursor() as cur:
@@ -74,6 +78,18 @@ def cleanup_operational_data(
                  "require_journal_receipt": require_journal_receipt},
             )
             trip_ids: List[str] = [r[0] for r in cur.fetchall()]
+            if analytics_dsn and trip_ids:
+                confirmed = []
+                with transaction(analytics_dsn) as analytics, analytics.cursor() as proof:
+                    for pos in range(0,len(trip_ids),1000):
+                        proof.execute("""
+                            SELECT DISTINCT t.trip_id FROM q1_final_trip t JOIN batch_runs b
+                            ON (t.scope_id,t.cutoff,t.snapshot_id)=(b.scope_id,b.cutoff,b.input_snapshot_id)
+                            WHERE t.scope_id=%s AND b.replay_id=%s AND b.publication_status='published'
+                            AND t.trip_id=ANY(%s)
+                        """,(sid,rid,trip_ids[pos:pos+1000]))
+                        confirmed.extend(row[0] for row in proof.fetchall())
+                trip_ids = confirmed
             if not trip_ids or dry_run:
                 return {
                     "executed": not dry_run,

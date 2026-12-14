@@ -302,6 +302,7 @@ CREATE TABLE IF NOT EXISTS daily_pickup_averages (
 );
 
 -- =============================================================================
+-- @oltp
 -- 3. CỤM VẬN HÀNH — GHÉP XE POSTGIS, TRIP, OUTBOX, LỊCH TRẢ & RETENTION
 -- =============================================================================
 

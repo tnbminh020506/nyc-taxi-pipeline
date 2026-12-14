@@ -4,6 +4,9 @@
 import base64
 import json
 import logging
+import sqlite3
+from contextlib import closing
+from hashlib import sha256
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -206,7 +209,30 @@ def publish_snapshot(store, root, spec):
         if start >= end or start.timestamp() % 900 or end.timestamp() % 900:
             raise ValueError("Confirmed coverage needs an increasing range on 15-minute boundaries")
     required = _indexed_intervals(spec["archive_offset_ranges"])
-    receipts, expected, decisions = [], {}, {}
+    # An empty filename creates a private SQLite file that disappears on close.
+    # Only the current HDFS segment and the manifest pointers occupy Python memory.
+    with closing(sqlite3.connect("")) as index:
+        for table in ("decisions", "expected"):
+            index.execute(f"""CREATE TABLE {table} (
+                topic TEXT,part INTEGER,pos INTEGER,event_id TEXT,at TEXT,status TEXT,digest BLOB,
+                PRIMARY KEY(topic,part,pos)) WITHOUT ROWID""")
+        receipts = _verify_receipts(store,spec,required,scope_id,replay_id,policy,coverage,index)
+    snapshot = {
+        "version": 1, "scope_id": scope_id, "replay_id": replay_id, "cutoff": cutoff,
+        "admission_policy_version": policy, "coverage": coverage,
+        "archive_offset_ranges": spec["archive_offset_ranges"], "receipts": receipts,
+    }
+    if "lifecycle_watermark" in spec:
+        snapshot["lifecycle_policy_version"] = "pickup_wait_v1"
+        snapshot["lifecycle_watermark"] = spec["lifecycle_watermark"]
+    identifier = stable_id(snapshot)
+    snapshot["input_snapshot_id"] = identifier
+    artifact = publish_json(store, f"{root}/archive/snapshots/{identifier}.json", snapshot)
+    return {**snapshot, "snapshot_uri": artifact["uri"]}
+
+
+def _verify_receipts(store,spec,required,scope_id,replay_id,policy,coverage,index):
+    receipts = []
     for uri in sorted(set(spec["receipt_uris"])):
         receipt = store.json(uri)
         kind = receipt["kind"]
@@ -221,9 +247,7 @@ def publish_snapshot(store, root, spec):
                 if not any(begin <= offset < end for begin, end in required.get(partition, ())):
                     continue
                 key = (*partition, offset)
-                existing = decisions.setdefault(key, entry)
-                if existing != entry:
-                    raise ValueError(f"Conflicting admission metadata for {key}")
+                _index_record(index, "decisions", key, entry)
         if kind == "events":
             partition = (receipt["topic"], receipt["partition"])
             for entry in receipt["event_index"]:
@@ -231,9 +255,7 @@ def publish_snapshot(store, root, spec):
                 if ((entry["scope_id"], entry["replay_id"]) == (scope_id, replay_id)
                         and any(begin <= offset < end for begin, end in required.get(partition, ()))):
                     key = (*partition, offset)
-                    existing = expected.setdefault(key, entry)
-                    if existing != entry:
-                        raise ValueError(f"Conflicting archived events at {key}")
+                    _index_record(index, "expected", key, entry)
         # Keep the snapshot manifest compact. The per-event indexes stay in the receipts.
         pointer = {key: value for key, value in receipt.items()
                    if key not in ("event_ids", "event_index", "entry_ids")}
@@ -244,25 +266,35 @@ def publish_snapshot(store, root, spec):
             if not _covers(available[key], begin, end):
                 raise ValueError(f"Archive has missing offsets for {key} in [{begin}, {end})")
     if coverage["status"] == "confirmed":
-        for key, entry in expected.items():
-            decision = decisions.get(key)
-            event_at = entry["event_at"]
-            if decision and decision["decision"] == "quarantined" and decision["event_at"] is None:
+        for (topic, partition), ranges in required.items():
+            for begin, end in ranges:
+                total = index.execute("""
+                    SELECT count(*) FROM decisions WHERE topic=? AND part=? AND pos>=? AND pos<?
+                """, (topic,partition,begin,end)).fetchone()[0]
+                if total != end - begin:
+                    raise ValueError(f"Confirmed coverage needs matching admission metadata for {(topic, partition)} in [{begin}, {end})")
+        for topic, partition, offset, event_id, at, decision_id, decision_at, status in index.execute("""
+                SELECT e.topic,e.part,e.pos,e.event_id,e.at,d.event_id,d.at,d.status
+                FROM expected e LEFT JOIN decisions d USING(topic,part,pos)
+                WHERE e.event_id IS NOT d.event_id OR e.at IS NOT d.at OR d.status IS NULL
+        """):
+            if status == "quarantined" and decision_at is None and event_id == decision_id:
                 try:
-                    aware_time(event_at)
-                except (ValueError, TypeError):
-                    event_at = None
-            if decision is None or decision["event_id"] != entry["event_id"] or decision["event_at"] != event_at:
-                raise ValueError(f"Confirmed coverage needs matching admission metadata at {key}")
-    snapshot = {
-        "version": 1, "scope_id": scope_id, "replay_id": replay_id, "cutoff": cutoff,
-        "admission_policy_version": policy, "coverage": coverage,
-        "archive_offset_ranges": spec["archive_offset_ranges"], "receipts": receipts,
-    }
-    identifier = stable_id(snapshot)
-    snapshot["input_snapshot_id"] = identifier
-    artifact = publish_json(store, f"{root}/archive/snapshots/{identifier}.json", snapshot)
-    return {**snapshot, "snapshot_uri": artifact["uri"]}
+                    aware_time(at)
+                except (ValueError,TypeError):
+                    continue
+            raise ValueError(f"Confirmed coverage needs matching admission metadata at {(topic, partition, offset)}")
+    return receipts
+
+
+def _index_record(index, table, key, entry):
+    digest = sha256(json_bytes(entry)).digest()
+    inserted = index.execute(f"INSERT OR IGNORE INTO {table} VALUES (?,?,?,?,?,?,?)",
+                             (*key,entry.get("event_id"),entry.get("event_at"),entry.get("decision"),digest))
+    if not inserted.rowcount:
+        previous = index.execute(f"SELECT digest FROM {table} WHERE topic=? AND part=? AND pos=?",key).fetchone()[0]
+        if digest != previous:
+            raise ValueError(f"Conflicting archive metadata at {key}")
 
 
 def _read_admission(store, receipt, policy):

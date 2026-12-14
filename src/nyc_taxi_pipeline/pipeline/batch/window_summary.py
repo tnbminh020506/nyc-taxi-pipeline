@@ -168,14 +168,15 @@ def compute_window_counts(
 
     # Trip hoàn tất: số request_id của pickup là chuẩn, không dựa vào trip_mode.
     members = pickups.select(
-        *trip_key, F.array_distinct("request_ids").alias("members"),
+        *trip_key, "picked_up_at", F.array_distinct("request_ids").alias("members"),
         F.when(F.col("dropoff_ordered"), F.element_at("request_ids", -1)).alias("last_member"),
     )
     drops = dropoffs.join(members, list(trip_key), "left")
     has_pickup = F.col("members").isNotNull()
     is_member = F.coalesce(F.expr("array_contains(members, request_id)"), F.lit(False))
+    valid_drop = is_member & (F.col("picked_up_at") < F.col("completed_at") + F.expr("INTERVAL 24 HOURS"))
     completed = (
-        drops.filter(is_member)
+        drops.filter(valid_drop)
         .groupBy(*trip_key)
         .agg(
             F.count(F.lit(1)).alias("returned"),
@@ -214,7 +215,7 @@ def compute_window_counts(
         _facts(requests, REQUEST_COUNT, "requested_at", "pickup_zone_id"),
         _facts(pickups, PICKUP_TRIP_COUNT, "picked_up_at", "pickup_zone_id"),
         _facts(pickups.filter(size == 2), SHARED_TRIP_COUNT, "picked_up_at", "pickup_zone_id"),
-        _facts(dropoffs, DROPOFF_REQUEST_COUNT, "completed_at", "dropoff_zone_id"),
+        _facts(drops.filter(valid_drop), DROPOFF_REQUEST_COUNT, "completed_at", "dropoff_zone_id"),
         _facts(completed, COMPLETED_TRIP_COUNT, "completed_at", "dropoff_zone_id"),
     ]
     epoch = F.unix_timestamp(F.col(P.WINDOW_START))

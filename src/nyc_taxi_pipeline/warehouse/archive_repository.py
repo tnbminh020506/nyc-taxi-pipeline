@@ -148,6 +148,13 @@ class PostgresArchiveRepository:
     def __init__(self, store):
         self.store = store
 
+    def admission_backlog(self):
+        with transaction(self.store.dsn) as conn:
+            return rows(conn, """
+                SELECT count(*) AS backlog FROM mvp_state
+                WHERE scope_id = %s AND kind = 'admission' AND NOT archived
+            """, (self.store.scope_id,))[0]["backlog"]
+
     def read_admission_watermark(self, replay):
         data = self.store.get("progress", "admission") or {}
         return tuple(parse_iso_timestamp(data[key]) if data.get(key) else None for key in ("watermark", "latest"))
@@ -223,23 +230,21 @@ class PostgresArchiveRepository:
     def acknowledge_journal(self, entries, receipt):
         with transaction(self.store.dsn) as conn:
             result = record_archive_receipt(conn, receipt)
-            for key, token in entries:
-                if receipt["kind"] == "admission":
-                    changed = execute(conn, """
-                        UPDATE mvp_state SET archived = TRUE
-                        WHERE scope_id = %s AND kind = 'admission' AND entity_id = %s AND lease_token = %s
-                    """, (self.store.scope_id, key, token))
-                else:
-                    journal_id = int(key.removeprefix("transition:"))
-                    checked = rows(conn, """
-                        SELECT journal_id FROM transition_journal WHERE replay_id = %s AND journal_id = %s
-                          AND archive_lease_token = %s FOR UPDATE
-                    """, (self.store.replay_id, journal_id, token))
-                    changed = mark_journal_archived(
-                        conn, replay_id=self.store.replay_id, archive_id=result["archive_id"], journal_ids=[journal_id],
-                    ) if checked else 0
-                if changed != 1:
-                    raise ValueError(f"Archive lease lost for journal entry {key}")
+            keys, tokens = zip(*entries)
+            if receipt["kind"] == "admission":
+                changed = execute(conn, """
+                    UPDATE mvp_state s SET archived=true,lease_token=NULL,lease_until=NULL
+                    FROM unnest(%s::text[],%s::text[]) AS v(id,token)
+                    WHERE s.scope_id=%s AND s.kind='admission' AND s.entity_id=v.id AND s.lease_token=v.token
+                """,(list(keys),list(tokens),self.store.scope_id))
+            else:
+                changed = execute(conn, """
+                    UPDATE transition_journal j SET archived_receipt_id=%s,archive_lease_token=NULL,archive_lease_until=NULL
+                    FROM unnest(%s::bigint[],%s::text[]) AS v(id,token)
+                    WHERE j.replay_id=%s AND j.journal_id=v.id AND j.archive_lease_token=v.token
+                """,(result["archive_id"],[int(k.removeprefix("transition:")) for k in keys],list(tokens),self.store.replay_id))
+            if changed != len(entries):
+                raise ValueError("Archive lease lost before journal acknowledgement")
 
     def receipts(self, *, conn=None):
         with transaction(conn or self.store.dsn) as tx:

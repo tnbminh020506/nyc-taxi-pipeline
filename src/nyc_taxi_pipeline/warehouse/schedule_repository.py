@@ -132,6 +132,7 @@ def claim_dropoff(
     conn_or_dsn: Optional[Union[str, Any]],
     *,
     now: Any,
+    scope_id: Optional[str] = None,
     lease_seconds: int = 90,
 ) -> Optional[DropoffLease]:
     """Claim một lịch dropoff đến hạn — CHỈ khi pickup_outbox của trip đã ở trạng thái acked."""
@@ -146,6 +147,7 @@ def claim_dropoff(
                 sql,
                 {
                     "now": now_dt.isoformat(),
+                    "scope_id": scope_id,
                     "lease_token": token,
                     "lease_expires_at": lease_until.isoformat(),
                 },
@@ -349,7 +351,8 @@ def complete_request(
 class ScheduleRepository:
     """Adapter hướng đối tượng khớp trực tiếp với PickupRepository & DropoffRepository của Chính."""
 
-    def __init__(self, conn_or_dsn: Optional[Union[str, Any]] = None) -> None:
+    def __init__(self, conn_or_dsn: Optional[Union[str, Any]] = None, *, scope_id=None) -> None:
+        self.scope_id = scope_id
         self.conn_or_dsn = conn_or_dsn
 
     def claim_pickup(self, *, now: datetime, lease_seconds: int = 90) -> Optional[PickupLease]:
@@ -359,7 +362,7 @@ class ScheduleRepository:
         acknowledge_pickup(self.conn_or_dsn, outbox_id, lease_token, ack)
 
     def claim_dropoff(self, *, now: datetime, lease_seconds: int = 90) -> Optional[DropoffLease]:
-        return claim_dropoff(self.conn_or_dsn, now=now, lease_seconds=lease_seconds)
+        return claim_dropoff(self.conn_or_dsn, now=now, lease_seconds=lease_seconds, scope_id=self.scope_id)
 
     def acknowledge_dropoff(self, scheduled_event_id: str, lease_token: str, ack: Any) -> None:
         acknowledge_dropoff(self.conn_or_dsn, scheduled_event_id, lease_token, ack)

@@ -41,6 +41,16 @@ def _to_json_str(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _upsert_many(cursor, statement, records):
+    """Apply the existing row template and conflict rules in bounded multi-row INSERTs."""
+    from psycopg2.extras import execute_values
+
+    head, values = statement.split("\nVALUES ", 1)
+    template, conflict = values.split("\nON CONFLICT", 1)
+    execute_values(cursor, head + "\nVALUES %s\nON CONFLICT" + conflict,
+                   records, template=template.strip(), page_size=500)
+
+
 def _can_stage(cursor, scope_id, batch_version):
     cursor.execute(
         "SELECT publication_status FROM batch_runs WHERE scope_id = %s AND batch_version = %s FOR UPDATE",
@@ -190,8 +200,7 @@ def stage_baselines(
         with conn.cursor() as cur:
             if not _can_stage(cur, scope_id, batch_version):
                 return {"branch": "B1", "status": "published", "staged_rows": 0}
-            for rec in normalized:
-                cur.execute(upsert_sql, rec)
+            _upsert_many(cur, upsert_sql, normalized)
             cur.execute(
                 """
                 UPDATE batch_runs
@@ -263,8 +272,7 @@ def stage_gradients(
         with conn.cursor() as cur:
             if not _can_stage(cur, scope_id, batch_version):
                 return {"branch": "B2", "status": "published", "staged_rows": 0}
-            for rec in normalized:
-                cur.execute(upsert_sql, rec)
+            _upsert_many(cur, upsert_sql, normalized)
             cur.execute(
                 """
                 UPDATE batch_runs
@@ -329,8 +337,7 @@ def stage_daily_pickups(
         with conn.cursor() as cur:
             if not _can_stage(cur, scope_id, batch_version):
                 return {"branch": "B3", "status": "published", "staged_rows": 0}
-            for rec in normalized:
-                cur.execute(upsert_sql, rec)
+            _upsert_many(cur, upsert_sql, normalized)
             cur.execute(
                 """
                 UPDATE batch_runs
@@ -410,8 +417,9 @@ def publish_batch_run(
                         f"Không thể công bố batch_version={batch_version!r}: nhánh {name} đang ở trạng thái {st!r}"
                     )
 
-            for rec in normalized_wins:
-                cur.execute(upsert_win_sql, rec)
+            # Preserve last-write semantics for callers supplying the same window twice.
+            by_window = {(r["zone_id"], parse_iso_timestamp(r["window_start"])): r for r in normalized_wins}
+            _upsert_many(cur, upsert_win_sql, list(by_window.values()))
 
             cur.execute(
                 """

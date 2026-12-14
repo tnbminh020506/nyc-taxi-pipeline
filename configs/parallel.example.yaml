@@ -1,0 +1,25 @@
+ingestion_config: replay.example.yaml
+topology: parallel
+mode: demo
+admission_policy_version: parallel-v1
+replay:
+  scope_id: parallel-demo-v1
+  replay_id: parallel-demo-v1
+kafka:
+  topic: taxi.parallel.raw.v1
+  accepted_topic: taxi.accepted.v1
+  state_topic: taxi.dispatch.v1
+  alerts_topic: taxi.parallel.alerts.v1
+archive:
+  group_id: taxi.parallel.archive.v1
+warehouse:
+  oltp_dsn: null # POSTGRES_OLTP_DSN
+  olap_dsn: null # POSTGRES_OLAP_DSN
+pool_sizes:
+  admission: 2
+  q1_query: 2
+  q1_s1: 3
+  q1_s2: 3
+  api: 6
+dispatch:
+  batch_size: 500

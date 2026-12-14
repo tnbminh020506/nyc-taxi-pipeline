@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from nyc_taxi_pipeline.ingestion.config import load_config
-from nyc_taxi_pipeline.warehouse.connection import get_dsn
+from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore
 from nyc_taxi_pipeline.warehouse.retention import cleanup_operational_data
 
 
@@ -23,7 +23,9 @@ def main():
         parser.error("--min-age-seconds must be nonnegative")
     config = load_config(args.config)
     result = cleanup_operational_data(
-        get_dsn(config["warehouse"].get("dsn")), scope_id=config["replay"]["scope_id"],
+        ReplayStateStore.from_config(config).dsn,
+        analytics_dsn=ReplayStateStore.from_config(config,"olap").dsn if config.get("topology")=="parallel" else None,
+        scope_id=config["replay"]["scope_id"],
         replay_id=config["replay"]["replay_id"], cutoff=args.cutoff, min_trip_age_seconds=args.min_age_seconds,
         dry_run=not args.apply,
     )

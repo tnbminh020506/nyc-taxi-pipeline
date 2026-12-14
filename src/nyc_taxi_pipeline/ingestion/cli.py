@@ -15,7 +15,7 @@ def config_parser(description):
     return parser
 
 
-def run_scheduled_worker(worker, description):
+def run_scheduled_worker(worker, description, role=None):
     from nyc_taxi_pipeline.ingestion.config import load_config, warehouse_repository
     from nyc_taxi_pipeline.ingestion.kafka_publisher import TaxiPublisher
     from nyc_taxi_pipeline.shared.clock import SimulationClock
@@ -24,6 +24,9 @@ def run_scheduled_worker(worker, description):
     parser.add_argument("--once", action="store_true", help="Claim and process at most one item")
     args = parser.parse_args()
     config = load_config(args.config)
+    if config.get("topology") == "parallel" and role:
+        from ..pipeline.dispatch_worker import main
+        return main(["--config", str(args.config), "--role", role] + (["--once"] if args.once else []))
     settings = config.get("schedule_worker", {})
     lease_seconds = settings.get("lease_seconds", 90)
     idle_seconds = settings.get("idle_seconds", 0.5)

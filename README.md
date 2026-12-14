@@ -4,42 +4,62 @@ Workspace chia việc cho hệ thống nhu cầu đặt xe và ghép xe NYC: **b
 
 Bắt đầu từ [bản đồ giao việc](docs/guide/README.md), [sơ đồ tổng thể](docs/guide/giao-viec-demo-taxi.md) và [hợp đồng chung](docs/guide/contracts.md).
 
-## Chạy MVP tích hợp
+## Chạy kiến trúc song song
 
 ```sh
 docker compose up --build mvp
 ```
 
-[Cấu hình replay](configs/replay.example.yaml) có phần `hyperparameters`. Ngưỡng spike thử nghiệm là `spike_k: 2.0` và `spike_m: 5`. Cảnh báo phát khi số request trong 15 giây **lớn hơn cả** (2 lần bucket trước) và (5 request). Hạn chờ ban đầu 180 giây, mỗi lần gia hạn 120 giây mô phỏng.
+Compose dùng `configs/parallel.example.yaml` cho demo. PostgreSQL/PostGIS 3A ở cổng 5432 giữ request, consent, thành viên, transaction outbox và lịch vận hành. 3B ở cổng 5433 giữ baseline, số liệu phút, cửa sổ và phiên bản công bố. Trong container, hai DSN được cấp qua `POSTGRES_OLTP_DSN` và `POSTGRES_OLAP_DSN`. Khi chạy trên host, cấu hình hai DSN và địa chỉ Kafka/HDFS cho máy đó.
 
-[run_mvp.py](scripts/run_mvp.py) kết hợp các điểm chạy Stream, Batch và API, khởi tạo baseline, phát replay và điều phối các cutoff 15 phút. Khởi động lại cùng scope sẽ đọc lại manifest đã ghim, checkpoint và các cutoff trong kho. Đổi cả `replay_id` lẫn `scope_id` để chạy phiên mới. Dùng `--manifest` để tái sử dụng một manifest HDFS đã có, hoặc `--until` để dừng sau khi Batch công bố cho một cutoff cụ thể.
+| Tiến trình | Dữ liệu đọc | Đầu ra bền |
+| --- | --- | --- |
+| Admission | Kafka raw | Quyết định theo offset gốc ở 3A, payload accepted, tọa độ Kafka sau ack |
+| Q1 query | Kafka accepted | Một công việc cho mỗi offset gốc và hai receipt độc lập ở 3B |
+| S1 | Hàng đợi S1 | Cảnh báo theo ID ổn định, số request và snapshot baseline sau ack |
+| S2 | Hàng đợi S2 | Số đếm phút, state theo chuyến và các bản ghi đóng góp vào năm chỉ số |
+| Intake, Q2, API | Accepted và topic trạng thái | Đăng ký request, tìm hai đầu trong 500 m bằng H3/PostGIS, giữ cặp và chốt chuyến ở 3A |
+| Outbox, pickup demo, simulator | Trạng thái sau commit và pickup đọc lại từ Kafka | Pickup trên raw, lịch trả từng khách ở 3A, dropoff trên raw |
+| Archive events và journal | Kafka raw và ledger đã commit | Lô HDFS bất biến và receipt sau khi ghi |
+| Batch | Snapshot HDFS được ghim | Ba nhánh tính song song, công bố trong một transaction ở 3B |
 
-API demo nghe trên loopback cổng 8080. Đọc đối soát cửa sổ đầu với lệnh sau.
+Demo dùng các topic `taxi.parallel.raw.v1`, `taxi.accepted.v1`, `taxi.dispatch.v1` và `taxi.parallel.alerts.v1`. Mỗi worker có thể chạy bằng lệnh sau từ thư mục repo trong container. Khi chạy cả hệ thống, supervisor tự khởi động các worker.
 
 ```sh
-curl "http://127.0.0.1:8080/replays/tlc-mvp-001/reconciliation?window_start=2025-01-20T08%3A00%3A00-05%3A00"
+python scripts/run_admission.py --config configs/parallel.example.yaml
+python scripts/run_q1.py query --config configs/parallel.example.yaml
+python scripts/run_q1.py s1 --config configs/parallel.example.yaml
+python scripts/run_q1.py s2 --config configs/parallel.example.yaml
+python scripts/run_event_archive.py events --config configs/parallel.example.yaml
+python scripts/run_event_archive.py journal --config configs/parallel.example.yaml
+python scripts/run_dispatch_worker.py --role q2 --config configs/parallel.example.yaml
 ```
 
-Response có năm số đếm mỗi phía, chênh lệch Stream trừ Batch và trạng thái `equal` hoặc `mismatch`. API điều phối nhận consent, từ chối, gia hạn và đi riêng theo [hợp đồng API](docs/guide/pipeline/06-service-api.md). Có thể tra request đang chờ trong PostgreSQL để lấy ID và version cho client.
+Các role điều phối còn lại là `intake`, `outbox`, `pickup` và `dropoff`. Profile live chỉ chạy ba role đầu của tuyến vận hành là `intake`, `q2` và `outbox`. Tài xế phát pickup/dropoff schema v2 với `source_kind=live`. Đặt `scope_id` và `replay_id` nhất quán trên từng sự kiện. Trong demo, client gọi API consent hoặc đi riêng để chốt chuyến. Simulator lưu lịch sau khi thấy đúng pickup trên raw và lấy tiếp các lịch chưa ack sau restart.
+
+### Cutoff và đối soát
+
+`pickup_wait_v1` giữ dropoff đến sớm theo khóa scope/replay/trip/request. Pickup xác nhận thành viên. Một pickup có event time muộn hơn hoặc bằng thời điểm dropoff cộng 24 giờ hết quyền giải quyết dropoff đó. Khi watermark Admission đã vượt hạn và S2 đã ghi đủ dải tương ứng, cutoff có thể ghi kết quả `pickup_timeout`. Một cutoff đang đợi pickup có thể mở rộng dải offset để chứa pickup đến sau. Những dải đã thử được giữ để truy nguyên.
+
+Coordinator ghim phạm vi nửa mở theo từng partition, kiểm tra từng offset trong ledger đã archive và receipt S1/S2 cho từng accepted. Snapshot và số đếm Q1 công bố dùng chung scope, policy, dải gốc và snapshot ID. Sau khi có bằng chứng, hệ thống mới điền số 0 cho zone rỗng. API trả `pending` trong lúc chờ bằng chứng, `equal` khi cả năm chỉ số khớp và `mismatch` khi có sai lệch.
 
 ```sh
-docker compose exec postgres psql -U postgres -d nyc_taxi -c "SELECT request_id, status, version FROM ride_requests WHERE replay_id = 'tlc-mvp-001' ORDER BY requested_at DESC LIMIT 10"
-docker compose run --rm mvp python scripts/run_retention.py --config configs/replay.example.yaml --cutoff 2025-01-20T10:00:00-05:00
+curl "http://127.0.0.1:8080/replays/parallel-demo-v1/reconciliation?window_start=2025-01-20T08%3A00%3A00-05%3A00"
+docker compose run --rm mvp python scripts/run_retention.py --config configs/parallel.example.yaml --cutoff 2025-01-20T10:00:00-05:00
 ```
 
-Lệnh retention mặc định xem trước danh sách đủ điều kiện. Chạy bài kiểm thử fixture với `docker compose run --rm mvp python tests/e2e_replay.py`.
+### Kiểm thử và chuyển đổi
 
-### Chạy từng phần với PostgreSQL
+```sh
+docker compose run --rm mvp python tests/e2e_parallel.py
+docker compose run --rm mvp python tests/e2e_parallel_transport.py
+docker compose run --rm mvp python tests/e2e_parallel_dispatch.py
+docker compose run --rm mvp python tests/e2e_parallel_launch.py
+```
 
-| Điểm chạy | Lệnh trong container |
-| --- | --- |
-| Stream theo lịch replay | `python scripts/run_stream.py --config configs/replay.example.yaml` |
-| Nạp phần Kafka còn tồn | `python scripts/run_stream.py --config configs/replay.example.yaml --available-now` |
-| Công bố baseline từ manifest | `python scripts/run_batch.py baseline --config configs/replay.example.yaml --manifest <hdfs-uri>` |
-| Công bố Batch cho các cutoff đã ghi | `python scripts/run_batch.py watch --config configs/replay.example.yaml --once` |
-| API đọc PostgreSQL | `python scripts/run_api.py --config configs/replay.example.yaml` |
+`run_mvp.py --config configs/parallel.example.yaml --manifest <uri> --until <cutoff>` chạy đến khi Batch công bố cutoff đã chọn. Restart dùng lại manifest, điểm đầu Kafka, ID phiên và checkpoint của từng query. Khi chuyển từ đường tích hợp, dừng nguồn cũ ở cutoff đã công bố, khởi tạo scope/replay và topic raw mới rồi phát phần dữ liệu tiếp theo. Mỗi query mới dùng thư mục checkpoint phiên bản riêng trên HDFS. Giữ lại scope cũ để đối soát hoặc chạy lại đường tích hợp bằng `configs/replay.example.yaml` với `POSTGRES_DSN` và topic riêng. Hệ thống chưa tự sao chép các chuyến đang vận hành giữa hai scope.
 
-Stream theo lịch và API điều phối dùng `clock.wall_start` hoặc đồng hồ đã lưu của phiên. Thêm `--dispatch` vào API để mở điều phối. Mỗi phiên có một tiến trình sở hữu checkpoint Stream, kể cả khi dùng điểm chạy tổng. Các lệnh demo dùng dữ liệu trong bộ nhớ hoặc file tiếp tục nhận những tham số cũ.
+Profile tải live và lệnh đo Admission nằm trong [cấu hình tải](configs/load.example.yaml) và [bài đo Admission](tests/benchmark_admission.py).
 
 ## Phân công và khu vực code
 
@@ -85,3 +105,26 @@ Mục 4.1–4.2 và các file fixture/test/báo cáo của cả nhóm giữ nguy
 - Batch đọc HDFS sự kiện đặt/đón/trả thực tế, stream tính ngay trên cùng sự kiện. Hai view 15 phút giữ riêng, đối soát sau khi đủ dữ liệu và đã chốt. Ví dụ 5 request, một cặp ghép, ba solo, tất cả trả trong khung: 5 đặt — 4 trip đón — 5 khách trả — 4 trip hoàn tất.
 
 Xem [hợp đồng](docs/guide/contracts.md) để thống nhất khóa, zone, event time, độ phủ và phiên bản công bố.
+## Đo Admission trên Docker Desktop
+
+Ngày 11/12/2026, Docker Engine có 16 CPU logic và 7,41 GiB RAM. Kafka, Spark và PostgreSQL dùng chung máy và thiết bị lưu trữ của Docker Desktop. PostgreSQL vận hành và phân tích có volume riêng. Bài đo dùng 24 partition, Spark `local[8]`, trigger 5 giây, tối đa 100.000 offset/trigger. Sáu producer phát trong 15 giây, chờ Kafka ack; query Admission chạy đến khi checkpoint bắt kịp.
+
+| Chỉ số | Kết quả |
+| --- | ---: |
+| Tổng sự kiện raw | 149.002 |
+| Request / pickup / dropoff | 53.215 / 42.572 / 53.215 |
+| Payload JSON trung bình | 439 byte |
+| Chuyến ghép / tổng số chuyến | 25% |
+| Tải tập trung vào cùng vị trí | 100% |
+| Late / duplicate được chèn | 0 / 0 |
+| Tốc độ producer tính đến ack cuối | 9.762 sự kiện/s |
+| Admission, theo thời gian thực thi các micro-batch có dữ liệu | 1.889 sự kiện/s |
+| Micro-batch lớn nhất | 99.989 bản ghi trong 39,32 giây |
+| Số sự kiện đã checkpoint sau khi ngừng phát và chờ xử lý | 149.002 |
+
+Điểm nghẽn xuất hiện ngay ở Admission. Tốc độ hiện tại chưa đáp ứng mục tiêu duy trì 10.000 sự kiện nghiệp vụ/s. Bài đo cô lập Admission, chưa đo p95/p99 API, độ trễ toàn tuyến, tải dashboard hoặc tải duy trì qua nhiều chu kỳ Batch. Fixture tích hợp và phép đo tải dùng scope riêng.
+
+```sh
+docker compose run --rm mvp python tests/benchmark_admission.py --producers 6 --seconds 15 --drain-seconds 120
+```
+Profile ứng viên `live-v1` đặt ngưỡng cho lần nghiệm thu tiếp theo trong `configs/load.example.yaml`: duy trì 10.000/s qua ít nhất ba chu kỳ Batch, API p95 ≤ 250 ms và p99 ≤ 1 giây, độ trễ toàn tuyến p99 ≤ 30 giây, bắt kịp backlog sau restart trong 300 giây. Các giá trị này là tiêu chí cấu hình. Lần đo Admission ở trên chưa kiểm tra các ngưỡng đó.

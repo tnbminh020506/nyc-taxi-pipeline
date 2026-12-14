@@ -76,7 +76,11 @@ def iter_requests(store, manifest_uri, replay_id, scope_id, *, seed=0):
     LOG.info("Replay prepared=%d rejected_pickup=%d incomplete_matching=%d", emitted, rejected, matching_errors)
 
 
-def publish_replay(events, publisher, clock, *, stop=None):
+def publish_replay(events, publisher, clock, *, stop=None, batch_size=500):
+    from collections import deque
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError("Replay batch_size must be positive")
+    pending = deque()
     count = 0
     for event in events:
         if stop is None:
@@ -85,6 +89,13 @@ def publish_replay(events, publisher, clock, *, stop=None):
             clock.wait_until(event["event_at"], stop=stop)
             if stop.is_set():
                 break
-        publisher.publish(event)
+        if hasattr(publisher, "send"):
+            if len(pending) == batch_size:
+                pending.popleft().get(timeout=publisher.ack_timeout_seconds)
+            pending.append(publisher.send(event))
+        else:
+            publisher.publish(event)
         count += 1
+    for future in pending:
+        future.get(timeout=publisher.ack_timeout_seconds)
     return count

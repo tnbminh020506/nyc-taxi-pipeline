@@ -22,6 +22,8 @@ ném lại lỗi; không công bố gì. ``insufficient_data`` không phải l�
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -380,30 +382,33 @@ def run_batch_cycle(
         inputs = AI.read_archive(spark, snapshot)
         report.quality["archive"] = inputs.quality
 
-        step = "B1"
-        baseline_config = HB.BaselineConfig(  # applies_on bỏ trống = ngày New York của cutoff (G8)
-            scope_id, version, cutoff,
-            history_days=config.history_days, history_weeks=config.history_weeks,
-        )
-        report.b1_status, report.quality["B1"], report.rows[S.TABLE_BASELINE] = _run_baselines(
-            spark, snapshot, inputs, baseline_config, config.zones, history, repository
-        )
+        def baselines():
+            settings = HB.BaselineConfig(scope_id, version, cutoff, history_days=config.history_days,
+                                         history_weeks=config.history_weeks)
+            report.b1_status, report.quality["B1"], report.rows[S.TABLE_BASELINE] = _run_baselines(
+                spark, snapshot, inputs, settings, config.zones, history, repository
+            )
 
-        step = "B2"
-        gradients = DG.compute_gradients(
-            inputs.requests, inputs.covered_windows,
-            DG.GradientConfig(scope_id, version, cutoff, K=config.K),
-            zones=config.zones, row_id_cols=AI.REQUEST_ROW_ID_COLS,
-        )
-        report.rows[S.TABLE_GRADIENTS], report.rows[S.TABLE_SERIES] = _stage_and_release(
-            gradients, lambda: DG.stage_gradients(gradients, repository)
-        )
-        report.b2_status, report.quality["B2"] = gradients.status, gradients.quality
+        def gradients():
+            result = DG.compute_gradients(
+                inputs.requests, inputs.covered_windows, DG.GradientConfig(scope_id, version, cutoff, K=config.K),
+                zones=config.zones, row_id_cols=AI.REQUEST_ROW_ID_COLS,
+            )
+            report.rows[S.TABLE_GRADIENTS], report.rows[S.TABLE_SERIES] = _stage_and_release(
+                result, lambda: DG.stage_gradients(result, repository)
+            )
+            report.b2_status, report.quality["B2"] = result.status, result.quality
 
-        step = "B3"
-        report.b3_status, report.quality["B3"], report.rows[S.TABLE_DAILY] = _run_daily_pickups(
-            spark, inputs, scope_id, version, cutoff, config, repository
-        )
+        def daily():
+            report.b3_status, report.quality["B3"], report.rows[S.TABLE_DAILY] = _run_daily_pickups(
+                spark, inputs, scope_id, version, cutoff, config, repository
+            )
+
+        with ThreadPoolExecutor(max_workers=3) as workers:
+            jobs = {workers.submit(fn): name for name, fn in (("B1", baselines), ("B2", gradients), ("B3", daily))}
+            for job in as_completed(jobs):
+                step = jobs[job]
+                job.result()
 
         step = STEP_WINDOW_COUNTS
         counts = WS.compute_window_counts(

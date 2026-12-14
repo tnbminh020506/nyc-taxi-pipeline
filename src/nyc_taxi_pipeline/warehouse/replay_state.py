@@ -2,6 +2,7 @@
 
 import json
 import re
+import os
 from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal
@@ -52,14 +53,40 @@ class ReplayStateStore:
         self.replay_id = replay_id
 
     @classmethod
-    def from_config(cls, config):
+    def from_config(cls, config, role="oltp"):
         replay = config["replay"]
-        return cls(get_dsn(config["warehouse"].get("dsn")), replay["scope_id"], replay["replay_id"])
+        if role not in ("oltp", "olap"):
+            raise ValueError(f"Unknown warehouse role {role}")
+        settings = config["warehouse"]
+        split = settings.get(f"{role}_dsn")
+        if config.get("topology") == "parallel":
+            split = split or os.getenv(f"POSTGRES_{role.upper()}_DSN")
+            if not split:
+                raise ValueError(f"Set warehouse.{role}_dsn or POSTGRES_{role.upper()}_DSN for parallel workers")
+        store = cls(get_dsn(split or settings.get("dsn")), replay["scope_id"], replay["replay_id"])
+        store.role = role if split else None
+        return store
 
     def initialize(self):
-        init_schema(self.dsn)
+        role = getattr(self, "role", None)
         with transaction(self.dsn) as conn:
-            execute(conn, read_sql("integration_schema.sql"))
+            execute(conn, "SELECT pg_advisory_xact_lock(528400917)")
+            base = read_sql("schema.sql")
+            additions = read_sql("integration_schema.sql")
+            if role:
+                analytics, operations = base.split("-- @oltp", 1)
+                changes, shared = additions.split("-- @shared", 1)
+                analytic_changes, rest = changes.split("-- @oltp", 1)
+                operational_changes, series = rest.split("-- @olap", 1)
+                if role == "olap":
+                    base, additions = analytics, analytic_changes + series + shared
+                else:
+                    base = "CREATE EXTENSION IF NOT EXISTS postgis;\n" + operations
+                    additions = operational_changes + shared
+            execute(conn, base)
+            execute(conn, additions)
+            if role == "oltp":
+                execute(conn, read_sql("dispatch_target.sql"))
 
     def replay_clock(self, config):
         from ..shared.clock import SimulationClock

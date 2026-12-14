@@ -34,7 +34,7 @@ def event_key(event):
     _require_ids(event, "event_id", "replay_id", "scope_id", "event_type")
     kind = event["event_type"]
     if (event.get("schema_version") != 2 or kind not in EVENT_TIMES
-            or event.get("source_kind") not in ("nyc_replay", "simulator", "dispatch")):
+            or event.get("source_kind") not in ("nyc_replay", "simulator", "dispatch", "live")):
         raise ValueError("Expected a v2 taxi event with a supported type and source_kind")
     if aware_time(event["event_at"]) != aware_time(event[EVENT_TIMES[kind]]):
         raise ValueError("event_at must equal the business timestamp")
@@ -50,7 +50,8 @@ def event_key(event):
         return json_bytes([event["replay_id"], event["request_id"]])
     _require_ids(event, "trip_id")
     if kind == "pickup_completed":
-        _require_ids(event, "outbox_id")
+        if event["source_kind"] != "live":
+            _require_ids(event, "outbox_id")
         _require_point(event, "pickup")
         members = event.get("request_ids")
         if (not isinstance(members, list) or len(members) not in (1, 2)
@@ -59,7 +60,9 @@ def event_key(event):
                 or event.get("trip_mode") != ("solo" if len(members) == 1 else "shared")):
             raise ValueError("Pickup requires the unique members of one solo or shared trip")
     else:
-        _require_ids(event, "scheduled_event_id", "request_id")
+        _require_ids(event, "request_id")
+        if event["source_kind"] != "live":
+            _require_ids(event, "scheduled_event_id")
         _require_point(event, "dropoff")
     return json_bytes([event["replay_id"], event["trip_id"]])
 
@@ -70,7 +73,8 @@ def prepare_topics(settings):
     from kafka.errors import TopicAlreadyExistsError
 
     with closing(KafkaAdminClient(bootstrap_servers=settings["bootstrap_servers"])) as admin:
-        desired = {settings["topic"], settings["alerts_topic"]} - set(admin.list_topics())
+        desired = {settings["topic"], settings["alerts_topic"], settings.get("accepted_topic", "taxi.accepted.v1"),
+                   settings.get("state_topic", "taxi.dispatch.v1")} - set(admin.list_topics())
         for name in sorted(desired):
             try:
                 admin.create_topics([NewTopic(name, settings["partitions"], 1)])
@@ -94,10 +98,13 @@ class TaxiPublisher:
         )
         return cls(producer, settings.get("topic", "taxi-events"), timeout)
 
-    def publish(self, event):
+    def send(self, event):
         key = event_key(event)
         payload = json_bytes(event)
-        return self.producer.send(self.topic, key=key, value=payload).get(timeout=self.ack_timeout_seconds)
+        return self.producer.send(self.topic, key=key, value=payload)
+
+    def publish(self, event):
+        return self.send(event).get(timeout=self.ack_timeout_seconds)
 
     def __enter__(self):
         return self

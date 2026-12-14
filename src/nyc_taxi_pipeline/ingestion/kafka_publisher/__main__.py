@@ -5,7 +5,7 @@ from .pickup import publish_pickup
 
 
 def main():
-    run_scheduled_worker(publish_pickup, __doc__)
+    run_scheduled_worker(publish_pickup, __doc__, role="pickup")
 
 
 if __name__ == "__main__":

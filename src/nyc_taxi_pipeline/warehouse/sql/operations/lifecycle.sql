@@ -8,7 +8,8 @@ WITH candidate AS (
         ON po.trip_id = se.trip_id
        AND po.status = 'acked'
     JOIN trip_requests member ON member.trip_id = se.trip_id AND member.request_id = se.request_id
-    WHERE se.due_at <= %(now)s::TIMESTAMPTZ
+    WHERE (%(scope_id)s::text IS NULL OR se.scope_id = %(scope_id)s)
+      AND se.due_at <= %(now)s::TIMESTAMPTZ
       AND (
           se.status = 'pending'
           OR (se.status = 'claimed' AND se.lease_expires_at <= %(now)s::TIMESTAMPTZ)

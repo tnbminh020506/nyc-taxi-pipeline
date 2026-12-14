@@ -34,7 +34,8 @@ def require(result):
 
 
 class DispatchRepository:
-    def __init__(self, store):
+    def __init__(self, store, *, target=False):
+        self.target = target
         self.store = store
 
     def _replay(self, replay):
@@ -47,7 +48,7 @@ class DispatchRepository:
     def _operation(self, replay, now, key, identity, action):
         self._replay(replay)
         signature = sha256(item_key(identity).encode()).hexdigest()
-        with self.store.locked("dispatch") as conn:
+        with self.store.locked("dispatch-key:" + key) as conn:
             previous = self.store.get("operation", key, conn=conn)
             if previous:
                 if previous["signature"] != signature:
@@ -55,13 +56,14 @@ class DispatchRepository:
                 return previous["result"]
             with conn.cursor() as cursor:
                 warehouse.lock_dispatch_key(cursor, replay, key.strip())
-            warehouse.expire_requests(conn, replay_id=replay, now=now)
+            if not self.target:
+                warehouse.expire_requests(conn, replay_id=replay, now=now)
             result = action(conn)
             self.store.put("operation", [(key, {"signature": signature, "result": result}, None, None)], conn=conn)
             return result
 
     def register_requests(self, requests, initial_wait):
-        with self.store.locked("dispatch") as conn:
+        with transaction(self.store.dsn) as conn:
             count = 0
             for request in requests:
                 values = dict(request)
@@ -171,7 +173,7 @@ class DispatchRepository:
 
     def expire_requests(self, replay, now):
         self._replay(replay)
-        with self.store.locked("dispatch") as conn:
+        with transaction(self.store.dsn) as conn:
             return warehouse.expire_requests(conn, replay_id=replay, now=now)["expired_requests"]
 
     def reserve_pair(self, replay, ids, now, versions, key):
@@ -185,6 +187,19 @@ class DispatchRepository:
             return self.get_proposal(replay, result["proposal_id"], conn=conn)
 
         return self._operation(replay, now, key, ("reserve", ids, versions), reserve)
+
+    def reserve_candidate(self, replay, ids, now, versions, key):
+        def action(conn):
+            result = require(warehouse.reserve_pair(conn,replay_id=replay,request_a_id=ids[0],request_b_id=ids[1],
+                now=now,expected_version_a=versions[ids[0]],expected_version_b=versions[ids[1]]))
+            proposal = self.get_proposal(replay,result["proposal_id"],conn=conn)
+            trip = None
+            if all(self.get_request(replay,r,conn=conn)["has_consent"] for r in ids):
+                trip = self._dispatch(conn,replay,proposal,now,proposal["version"],key,None)
+                proposal = self.get_proposal(replay,result["proposal_id"],conn=conn)
+            return {"status":proposal["state"],"version":proposal["version"],"proposal":proposal,"trip":trip,"request":None}
+
+        return self._operation(replay, now, key, ("candidate",ids,versions), action)
 
     def _dispatch(self, conn, replay, proposal, now, version, key, references):
         ids = proposal["request_ids"]
@@ -202,7 +217,7 @@ class DispatchRepository:
             values.append(saved or supplied)
         result = require(warehouse.commit_dispatch(
             conn, replay_id=replay, proposal_id=proposal["proposal_id"], consent_a_ref=values[0],
-            consent_b_ref=values[1], now=now, idempotency_key=key, expected_version=version,
+            consent_b_ref=values[1], now=now, idempotency_key=key, expected_version=version, defer_schedule=self.target,
         ))
         return self.get_trip(replay, result["trip_id"], conn=conn)
 
@@ -216,6 +231,14 @@ class DispatchRepository:
 
     def submit_consent(self, replay, request, consent, now, version, key):
         def submit(conn):
+            proposal_rows = rows(conn, """
+                SELECT request_a_id,request_b_id FROM match_proposals
+                WHERE replay_id=%s AND status='pending' AND %s IN (request_a_id,request_b_id) FOR UPDATE
+            """, (replay,request))
+            members = ([proposal_rows[0]["request_a_id"],proposal_rows[0]["request_b_id"]]
+                       if proposal_rows else [request])
+            execute(conn, """SELECT request_id FROM ride_requests WHERE replay_id=%s AND request_id=ANY(%s)
+                ORDER BY request_id FOR UPDATE""", (replay,members))
             record = self._request(replay, request, conn=conn)
             if record["version"] != version:
                 raise dispatch.DispatchError(dispatch.VERSION_CONFLICT, "Stale request version")
@@ -274,14 +297,14 @@ class DispatchRepository:
                 raise dispatch.DispatchError(dispatch.NOT_ELIGIBLE, "Valid duration and dropoff zone required")
             result = require(warehouse.start_solo(
                 conn, replay_id=replay, request_id=request, now=now, idempotency_key=key,
-                expected_version=version, consent_reference=consent,
+                expected_version=version, consent_reference=consent, defer_schedule=self.target,
             ))
             return self.get_trip(replay, result["trip_id"], conn=conn)
 
         return self._operation(replay, now, key, ("solo", request, consent, version), start)
 
     def record_pickup(self, replay, trip, ids, at):
-        with self.store.locked("dispatch") as conn:
+        with self.store.locked("trip:" + trip) as conn:
             try:
                 state = self.get_trip(replay, trip, conn=conn)
             except dispatch.DispatchError:
@@ -291,11 +314,23 @@ class DispatchRepository:
             if state["picked_up_at"]:
                 return dispatch.DUPLICATE
             self.store.put("pickup_seen", [(trip, {"at": at}, at, trip)], conn=conn)
+            if self.target:
+                pending = rows(conn, "DELETE FROM dispatch_pending_dropoff WHERE scope_id=%s AND trip_id=%s RETURNING *", (self.store.scope_id, trip))
+                for item in pending:
+                    if item["request_id"] in ids:
+                        complete_request(conn, replay_id=replay, trip_id=trip, request_id=item["request_id"],
+                                         completed_at=item["event_at"], dropoff_zone_id=item["zone"], event_id=item["event_id"])
+                    else:
+                        self.store.put("invalid_dropoff", [(item["event_id"], {"reason":"member_mismatch"}, item["event_at"], trip)], conn=conn)
             return dispatch.APPLIED
 
     def record_dropoff(self, replay, trip, request, at, *, zone=None, event_id=None):
         self._replay(replay)
-        with self.store.locked("dispatch") as conn:
+        with self.store.locked("trip:" + trip) as conn:
+            if self.target and not self.store.get("pickup_seen", trip, conn=conn):
+                execute(conn, """INSERT INTO dispatch_pending_dropoff(scope_id,trip_id,request_id,event_at,zone,event_id)
+                    VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""", (self.store.scope_id, trip, request, at, zone, event_id))
+                return "pending_pickup"
             result = complete_request(conn, replay_id=replay, trip_id=trip, request_id=request, completed_at=at,
                                       dropoff_zone_id=zone, event_id=event_id)
             if not result.get("trip_found", True):

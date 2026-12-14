@@ -7,3 +7,4 @@ shapely==2.2.0
 pyshp==3.1.11
 pyproj==3.8.0
 tzdata==2026.6
+h3==4.2.2

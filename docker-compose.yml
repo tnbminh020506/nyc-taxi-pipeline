@@ -19,6 +19,22 @@ services:
       timeout: 3s
       retries: 20
 
+  analytics:
+    image: postgis/postgis:16-3.7
+    environment:
+      POSTGRES_DB: taxi_analytics
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - '127.0.0.1:5433:5432'
+    volumes:
+      - analytics-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d taxi_analytics"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
   mvp:
     build:
       context: docker/spark
@@ -36,7 +52,11 @@ services:
         condition: service_started
       postgres:
         condition: service_healthy
+      analytics:
+        condition: service_healthy
     environment:
+      POSTGRES_OLTP_DSN: postgresql://postgres:postgres@postgres:5432/nyc_taxi
+      POSTGRES_OLAP_DSN: postgresql://postgres:postgres@analytics:5432/taxi_analytics
       POSTGRES_DSN: postgresql://postgres:postgres@postgres:5432/nyc_taxi
       SPARK_LOCAL_IP: 127.0.0.1
       HADOOP_USER_NAME: root
@@ -44,7 +64,8 @@ services:
       - .:/workspace
     ports:
       - '127.0.0.1:8080:8080'
-    command: ["python", "scripts/run_mvp.py", "--config", "configs/replay.example.yaml"]
+    command: ["python", "scripts/run_mvp.py", "--config", "configs/parallel.example.yaml"]
 
 volumes:
+  analytics-data:
   mvp-postgres-data:

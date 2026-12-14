@@ -166,6 +166,20 @@ class DispatchService:
     # -- Quyết định -----------------------------------------------------------
     # Kết quả chỉ dựng từ giá trị kho trả cho chính lời gọi đó, hoặc từ đối tượng đã ở trạng thái cuối,
     # nên gọi lại cùng idempotency_key ra đúng kết quả cũ.
+    def reserve_candidate(self, replay_id, request_id, partner_id, versions, idempotency_key):
+        pair = sorted((_text("request_id", request_id), _text("partner_id", partner_id)))
+        if pair[0] == pair[1] or not isinstance(versions, dict) or set(versions) != set(pair):
+            raise M.DispatchError(M.INVALID_REQUEST, "Two distinct request IDs and their versions are required")
+        if getattr(self.repository, "target", False):
+            return self.repository.reserve_candidate(replay_id,pair,self.clock.now(),
+                {request:_version(versions[request]) for request in pair},_key(idempotency_key))
+        proposal = self.repository.reserve_pair(replay_id, pair, self.clock.now(),
+            {request: _version(versions[request]) for request in pair}, _key(idempotency_key))
+        if all(self.repository.get_request(replay_id, request)["has_consent"] for request in pair):
+            return self.decide_proposal(replay_id, proposal["proposal_id"], "accept", proposal["version"],
+                                        "q2:commit:" + proposal["proposal_id"])
+        return self._response(proposal, proposal=proposal)
+
     def submit_consent(
         self, replay_id: str, request_id: str, consent_reference: str, expected_version: int, idempotency_key: str,
     ) -> Row:
@@ -327,7 +341,9 @@ class ReadService:
         at = _instant("as_of", as_of)
         read = self._stream("read_minute_counts")
         try:
-            view = TV.serving_view(read(replay_id), at, zones=self.zones or None)
+            bounded = getattr(self.repository,"read_traffic_minutes",None)
+            minutes = bounded(replay_id, at) if bounded else read(replay_id)
+            view = TV.serving_view(minutes, at, zones=self.zones or None)
         except ValueError as error:
             raise _invalid(str(error))
         zones = [{k: v for k, v in row.items() if k not in ("as_of", "window_start")} for row in view]
@@ -377,6 +393,7 @@ _GET = {"requests": "get_request", "proposals": "get_proposal", "trips": "get_tr
 _POST: Dict[Tuple[str, str], Tuple[str, Tuple[str, ...], Tuple[str, ...]]] = {
     ("requests", "consent"): ("submit_consent", ("consent_reference", "expected_version", "idempotency_key"), ()),
     ("requests", "extension"): ("extend_request", ("expected_version", "idempotency_key"), ()),
+    ("requests", "reserve"): ("reserve_candidate", ("partner_id", "versions", "idempotency_key"), ()),
     ("requests", "solo"): ("start_solo", ("consent_reference", "expected_version", "idempotency_key"), ()),
     ("proposals", "decision"): (
         "decide_proposal", ("decision", "expected_version", "idempotency_key"), ("consent_references",)

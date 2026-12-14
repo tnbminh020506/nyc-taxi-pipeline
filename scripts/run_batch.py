@@ -316,7 +316,7 @@ def run_postgres(args):
     from nyc_taxi_pipeline.warehouse.zone_loader import load_manifest_zones, replay_zones
 
     config = load_config(args.config)
-    store = ReplayStateStore.from_config(config)
+    store = ReplayStateStore.from_config(config, role="olap")
     store.initialize()
     launch = store.get("run", "launch") or {}
     repository = PostgresBatchRepository(store, config["baseline_scope_id"])

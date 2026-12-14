@@ -141,6 +141,14 @@ class StreamRepository:
                 WHERE replay_id = %s ORDER BY minute_start, zone_id
             """, (replay,))
 
+    def read_traffic_minutes(self, replay, as_of):
+        with transaction(self.store.dsn) as conn:
+            return rows(conn, """
+                SELECT * FROM stream_minute_counts WHERE replay_id=%s AND scope_id=%s
+                AND minute_start >= %s::timestamptz - interval '60 minutes' AND minute_start <= %s
+                ORDER BY minute_start,zone_id
+            """, (replay,self.store.scope_id,as_of,as_of))
+
     def request_buckets(self, starts, width):
         if not starts:
             return []

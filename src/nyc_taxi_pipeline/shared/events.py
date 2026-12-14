@@ -35,7 +35,8 @@ EVENT_TYPES: Tuple[str, ...] = (RIDE_REQUESTED, PICKUP_COMPLETED, DROPOFF_COMPLE
 SOURCE_NYC_REPLAY = "nyc_replay"
 SOURCE_SIMULATOR = "simulator"
 SOURCE_DISPATCH = "dispatch"
-SOURCE_KINDS: Tuple[str, ...] = (SOURCE_NYC_REPLAY, SOURCE_SIMULATOR, SOURCE_DISPATCH)
+SOURCE_LIVE = "live"
+SOURCE_KINDS: Tuple[str, ...] = (SOURCE_NYC_REPLAY, SOURCE_SIMULATOR, SOURCE_DISPATCH, SOURCE_LIVE)
 
 # --- trip_mode ---
 TRIP_SOLO = "solo"
@@ -59,6 +60,7 @@ COMMON_FIELDS = (
 RIDE_REQUESTED_FIELDS = (
     T.StructField("request_id", _S),
     T.StructField("requested_at", _S),
+    T.StructField("consent_reference", _S),
     T.StructField("pickup_zone_id", _S),
     T.StructField("dropoff_zone_id", _S),
     T.StructField("pickup_lat", _S),

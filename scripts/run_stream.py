@@ -339,6 +339,13 @@ def main(argv=None) -> int:
     logging.getLogger("py4j").setLevel(logging.WARNING)
     if args.config:
         logging.getLogger("kafka").setLevel(logging.WARNING)
+        from nyc_taxi_pipeline.ingestion.config import load_config
+        if load_config(args.config).get("topology") == "parallel":
+            from run_q1 import main as run_accepted_query
+            arguments = ["query","--config",str(args.config)]
+            if args.available_now:
+                arguments.append("--available-now")
+            return run_accepted_query(arguments) or 0
         return run_postgres_stream(args)
     log = logging.getLogger("run_stream")
 

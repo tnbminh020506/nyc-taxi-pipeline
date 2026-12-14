@@ -1,5 +1,6 @@
 """Archive Kafka events, drain the warehouse journal, or pin a batch snapshot."""
 
+from contextlib import closing
 import json
 import time
 from pathlib import Path
@@ -32,25 +33,47 @@ def main():
             print(json.dumps(publish_snapshot(store, root, spec), ensure_ascii=True), flush=True)
             return
         configured = config.get("warehouse", {}).get("archive_repository")
-        repository = warehouse_repository(config, "archive_repository") if configured or args.mode == "journal" else None
+        if configured:
+            repository = warehouse_repository(config, "archive_repository")
+        elif config.get("replay", {}).get("scope_id"):
+            from ...warehouse.archive_repository import PostgresArchiveRepository
+            from ...warehouse.replay_state import ReplayStateStore
+            repository = PostgresArchiveRepository(ReplayStateStore.from_config(config))
+        elif args.mode == "journal":
+            parser.error("Journal mode requires replay.scope_id and replay.replay_id or warehouse.archive_repository")
+        else:
+            repository = None
         if args.mode == "events":
             kafka = config["kafka"]
-            with KafkaConsumer(kafka.get("topic", "taxi-events"), bootstrap_servers=kafka["bootstrap_servers"],
-                               group_id=archive.get("group_id", "taxi-event-archive-v2"),
-                               enable_auto_commit=False, auto_offset_reset="earliest") as consumer:
+            scope = config.get("replay", {}).get("scope_id", "global")
+            replay = config.get("replay", {}).get("replay_id", "live")
+            with closing(KafkaConsumer(kafka.get("topic", "taxi-events"), bootstrap_servers=kafka["bootstrap_servers"],
+                               group_id=archive.get("group_id", f"taxi-event-archive-v3.{scope}.{replay}"),
+                               fetch_min_bytes=archive.get("fetch_min_bytes", 65536),
+                               enable_auto_commit=False, auto_offset_reset="earliest")) as consumer:
+                last_report = 0
                 while True:
                     for receipt in archive_poll(consumer, store, root, repository=repository, max_records=limit):
-                        print(json.dumps(receipt, ensure_ascii=True), flush=True)
+                        print(json.dumps({k: receipt[k] for k in ("kind","row_count","receipt_uri")}), flush=True)
+                    if time.monotonic() - last_report >= 30:
+                        ends = consumer.end_offsets(list(consumer.assignment()))
+                        lag = sum(max(0, end - consumer.position(tp)) for tp, end in ends.items())
+                        print(json.dumps({"archive_raw_backlog": lag}), flush=True)
+                        last_report = time.monotonic()
                     if args.once:
                         return
         else:
             lease = archive.get("journal_lease_seconds", 90)
             if type(lease) is not int or lease <= 0:
                 raise ValueError("archive.journal_lease_seconds must be positive")
+            last_report = 0
             while True:
                 receipts = archive_journal(repository, store, root, limit=limit, lease_seconds=lease)
                 for receipt in receipts:
-                    print(json.dumps(receipt, ensure_ascii=True), flush=True)
+                    print(json.dumps({k: receipt[k] for k in ("kind","row_count","receipt_uri")}), flush=True)
+                if hasattr(repository, "admission_backlog") and time.monotonic() - last_report >= 30:
+                    print(json.dumps({"archive_decision_backlog": repository.admission_backlog()}), flush=True)
+                    last_report = time.monotonic()
                 if args.once:
                     return
                 if not receipts:

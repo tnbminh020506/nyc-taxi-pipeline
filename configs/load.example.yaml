@@ -1,0 +1,51 @@
+ingestion_config: parallel.example.yaml
+mode: live
+replay:
+  scope_id: parallel-live-v1
+  replay_id: parallel-live-v1
+kafka:
+  topic: taxi.live.raw.v1
+  accepted_topic: taxi.live.accepted.v1
+  state_topic: taxi.live.dispatch.v1
+  alerts_topic: taxi.live.alerts.v1
+  partitions: 24
+  trigger: 5 seconds
+  max_offsets_per_trigger: 100000
+archive:
+  group_id: taxi.live.archive.v1
+  max_records: 5000
+spark:
+  master: local[8]
+  conf:
+    spark.sql.shuffle.partitions: "48"
+    spark.hadoop.dfs.client.use.datanode.hostname: "true"
+    spark.ui.enabled: "false"
+dispatch:
+  batch_size: 1000
+q1:
+  master: local[4]
+  trigger: 5 seconds
+  max_offsets_per_trigger: 100000
+  batch_size: 2000
+  spark_conf:
+    spark.sql.shuffle.partitions: "24"
+admission:
+  batch_size: 500
+pool_sizes:
+  admission: 2
+  q1_query: 2
+  q1_s1: 3
+  q1_s2: 3
+  intake: 4
+  q2: 4
+  api: 8
+  outbox: 2
+  batch: 6
+acceptance:
+  version: live-v1
+  sustained_events_per_second: 10000
+  minimum_batch_cycles: 3
+  api_p95_ms: 250
+  api_p99_ms: 1000
+  end_to_end_p99_seconds: 30
+  restart_catchup_seconds: 300

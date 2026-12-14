@@ -172,6 +172,8 @@ def register_ride_request(
                 (params["replay_id"], params["request_id"]),
             )
             existing = cur.fetchone()
+            if existing is None:
+                return {"replay_id": replay_id, "request_id": request_id, "status":"retired", "created":False}
             return {
                 "replay_id": params["replay_id"],
                 "request_id": params["request_id"],
@@ -349,6 +351,7 @@ def _create_trip_outbox_and_schedules(
     members: List[Dict[str, Any]],
     started_at: Any,
     idempotency_key: str,
+    defer_schedule: bool = False,
 ) -> Dict[str, Any]:
     """Tạo trips, trip_requests, 1 pickup_outbox và N scheduled_events trong cùng transaction."""
     trip_id = f"trip-{uuid.uuid4().hex[:12]}"
@@ -397,6 +400,7 @@ def _create_trip_outbox_and_schedules(
 
     request_ids: List[str] = []
     scheduled_ids: List[str] = []
+    plan = []
     for idx, mem in enumerate(ordered, start=1):
         duration = float(mem["source_duration_seconds"])
         due_dt = start_dt + timedelta(seconds=duration)
@@ -443,6 +447,9 @@ def _create_trip_outbox_and_schedules(
             "event_at": due_iso,
             "completed_at": due_iso,
         }
+        if defer_schedule:
+            plan.append({"duration": duration, "event": dropoff_payload})
+            continue
         cur.execute(
             """
             INSERT INTO scheduled_events (
@@ -484,6 +491,8 @@ def _create_trip_outbox_and_schedules(
         "event_at": start_iso,
         "picked_up_at": start_iso,
     }
+    if defer_schedule:
+        pickup_payload["demo_plan"] = plan
     cur.execute(
         """
         INSERT INTO pickup_outbox (
@@ -543,6 +552,7 @@ def commit_dispatch(
     now: Any,
     idempotency_key: str,
     expected_version: Optional[int] = None,
+    defer_schedule: bool = False,
 ) -> Dict[str, Any]:
     """Xác nhận ghép 1-1 sau khi có đủ hai consent_reference; tạo trip + outbox + 2 lịch trả trong 1 transaction."""
     rid = replay_id.strip()
@@ -629,6 +639,7 @@ def commit_dispatch(
                 proposal_id=pid,
                 members=[req_rows[ra], req_rows[rb]],
                 started_at=now_dt,
+                defer_schedule=defer_schedule,
                 idempotency_key=ikey,
             )
 
@@ -675,6 +686,7 @@ def start_solo(
     idempotency_key: str,
     expected_version: Optional[int] = None,
     consent_reference: Optional[str] = None,
+    defer_schedule: bool = False,
 ) -> Dict[str, Any]:
     """Khách chốt đi riêng: giải phóng đề xuất đang pending (nếu có) và tạo trip solo + outbox + 1 lịch trả."""
     rid = replay_id.strip()
@@ -757,6 +769,7 @@ def start_solo(
                 proposal_id=None,
                 members=[mem],
                 started_at=now_dt,
+                defer_schedule=defer_schedule,
                 idempotency_key=ikey,
             )
             _record_dispatch(cur, rid, ikey, signature, created)
