@@ -20,6 +20,7 @@ def require(result):
     if not result["ok"]:
         reason = result["conflict_reason"]
         code = {
+            "idempotency_conflict": dispatch.IDEMPOTENCY_CONFLICT,
             "version_mismatch": dispatch.VERSION_CONFLICT,
             "proposal_not_found": dispatch.NOT_FOUND,
             "request_not_found": dispatch.NOT_FOUND,

@@ -242,6 +242,35 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
             """)
         self.assertEqual([r["inside"] for r in result], [True, False, True, True])
 
+    def _pair(self):
+        replay = uuid.uuid4().hex
+        now = datetime(2025, 1, 20, 13, tzinfo=timezone.utc)
+        for request in ("a", "b"):
+            register_ride_request(self.dsn, replay_id=replay, scope_id=replay, request_id=request,
+                                  requested_at=now, pickup_zone_id=161, dropoff_zone_id=230,
+                                  pickup_lat=40.75, pickup_lon=-73.98, dropoff_lat=40.76, dropoff_lon=-73.97,
+                                  source_duration_seconds=60)
+        proposal = reserve_pair(self.dsn, replay_id=replay, request_a_id="a", request_b_id="b", now=now)
+        return dict(replay_id=replay, proposal_id=proposal["proposal_id"], consent_a_ref="A",
+                    consent_b_ref="B", now=now, idempotency_key="dispatch")
+
+    def test_direct_dispatch_retry_survives_retention(self) -> None:
+        from nyc_taxi_pipeline.warehouse.connection import transaction
+        from nyc_taxi_pipeline.warehouse.replay_state import execute
+
+        args = self._pair()
+        result = commit_dispatch(self.dsn, **args)
+        self.assertTrue(result["ok"])
+        other = start_solo(self.dsn, replay_id=args["replay_id"], request_id="another",
+                           idempotency_key=args["idempotency_key"], now=args["now"])
+        self.assertEqual(other["conflict_reason"], "idempotency_conflict")
+        changed = commit_dispatch(self.dsn, **dict(args, consent_a_ref="other"))
+        self.assertEqual(changed["conflict_reason"], "idempotency_conflict")
+        with transaction(self.dsn) as conn:
+            execute(conn, "DELETE FROM trips WHERE trip_id=%s", (result["trip_id"],))
+        retry = commit_dispatch(self.dsn, **dict(args, now=args["now"] + timedelta(hours=1)))
+        self.assertEqual(retry, dict(result, idempotent_replay=True))
+
     def test_full_warehouse_v2_flow(self) -> None:
         run_tag = uuid.uuid4().hex[:8]
         scope = f"test-scope-{run_tag}"

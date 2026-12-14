@@ -11,6 +11,7 @@ import math
 import logging
 import uuid
 from datetime import timedelta
+from hashlib import sha256
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from nyc_taxi_pipeline.warehouse.connection import (
@@ -493,15 +494,6 @@ def _create_trip_outbox_and_schedules(
         (outbox_id, pickup_event_id, replay_id, scope_id, trip_id, start_iso, _j(pickup_payload)),
     )
 
-    cur.execute(
-        """
-        INSERT INTO dedup_ledger (replay_id, dedup_kind, dedup_key, result_ref, result_payload)
-        VALUES (%s, 'idempotency', %s, %s, %s::jsonb)
-        ON CONFLICT (replay_id, dedup_kind, dedup_key) DO NOTHING
-        """,
-        (replay_id, idempotency_key, trip_id, _j({"trip_id": trip_id, "outbox_id": outbox_id, "scheduled_event_ids": scheduled_ids})),
-    )
-
     return {
         "trip_id": trip_id,
         "trip_mode": trip_mode,
@@ -509,6 +501,32 @@ def _create_trip_outbox_and_schedules(
         "scheduled_event_ids": scheduled_ids,
         "request_ids": request_ids,
     }
+
+
+def _dispatch_retry(cur, replay, key, identity):
+    """Serialize first use of one key, even when the two calls target different requests."""
+    if not key:
+        raise ValueError("idempotency_key must not be empty")
+    signature = sha256(_j(identity).encode()).hexdigest()
+    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (_j(["trip", replay, key]),))
+    cur.execute("""
+        SELECT result_payload FROM dedup_ledger
+        WHERE replay_id=%s AND dedup_kind='idempotency' AND dedup_key=%s
+    """, (replay, key))
+    row = cur.fetchone()
+    if row is None:
+        return signature, None
+    saved = dict(row[0] or {})
+    if saved.pop("signature", None) != signature:
+        return signature, {"ok": False, "conflict_reason": "idempotency_conflict"}
+    return signature, {"ok": True, "idempotent_replay": True, **saved}
+
+
+def _record_dispatch(cur, replay, key, signature, created):
+    cur.execute("""
+        INSERT INTO dedup_ledger (replay_id, dedup_kind, dedup_key, result_ref, result_payload)
+        VALUES (%s, 'idempotency', %s, %s, %s::jsonb)
+    """, (replay, key, created["trip_id"], _j(dict(created, signature=signature))))
 
 
 def commit_dispatch(
@@ -532,20 +550,10 @@ def commit_dispatch(
 
     with transaction(conn_or_dsn) as conn:
         with conn.cursor() as cur:
-            # Kiểm tra idempotency trước
-            cur.execute(
-                "SELECT trip_id, trip_mode, status FROM trips WHERE replay_id = %s AND idempotency_key = %s",
-                (rid, ikey),
-            )
-            existing_trip = cur.fetchone()
-            if existing_trip is not None:
-                return {
-                    "ok": True,
-                    "idempotent_replay": True,
-                    "trip_id": existing_trip[0],
-                    "trip_mode": existing_trip[1],
-                    "status": existing_trip[2],
-                }
+            identity = ("commit_dispatch", pid, consent_a_ref.strip(), consent_b_ref.strip(), expected_version)
+            signature, retry = _dispatch_retry(cur, rid, ikey, identity)
+            if retry is not None:
+                return retry
 
             cur.execute(
                 """
@@ -617,6 +625,7 @@ def commit_dispatch(
                 idempotency_key=ikey,
             )
 
+            _record_dispatch(cur, rid, ikey, signature, created)
             cur.execute(
                 """
                 UPDATE match_proposals
@@ -668,13 +677,10 @@ def start_solo(
 
     with transaction(conn_or_dsn) as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                "SELECT trip_id, trip_mode, status FROM trips WHERE replay_id = %s AND idempotency_key = %s",
-                (rid, ikey),
-            )
-            existing_trip = cur.fetchone()
-            if existing_trip is not None:
-                return {"ok": True, "idempotent_replay": True, "trip_id": existing_trip[0], "trip_mode": existing_trip[1]}
+            identity = ("start_solo", req_id, consent_reference, expected_version)
+            signature, retry = _dispatch_retry(cur, rid, ikey, identity)
+            if retry is not None:
+                return retry
 
             cur.execute(
                 """
@@ -746,6 +752,7 @@ def start_solo(
                 started_at=now_dt,
                 idempotency_key=ikey,
             )
+            _record_dispatch(cur, rid, ikey, signature, created)
             cur.execute(
                 "UPDATE ride_requests SET status = 'solo', version = version + 1, updated_at = NOW() WHERE replay_id = %s AND request_id = %s",
                 (rid, req_id),
