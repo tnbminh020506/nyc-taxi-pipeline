@@ -171,6 +171,11 @@ CREATE TABLE IF NOT EXISTS q1_published_window (
     PRIMARY KEY(scope_id, cutoff, snapshot_id, zone_id),
     FOREIGN KEY(scope_id, cutoff, snapshot_id) REFERENCES q1_publication
 );
+CREATE TABLE IF NOT EXISTS q1_final_trip (
+    scope_id text NOT NULL,cutoff timestamptz NOT NULL,snapshot_id text NOT NULL,trip_id text NOT NULL,
+    PRIMARY KEY(scope_id,cutoff,snapshot_id,trip_id),
+    FOREIGN KEY(scope_id,cutoff,snapshot_id) REFERENCES q1_publication
+);
 
 -- 2.4. Lịch sử số đếm theo phút (giữ toàn bộ trong PostgreSQL, không TTL 60 phút)
 CREATE TABLE IF NOT EXISTS stream_minute_counts (

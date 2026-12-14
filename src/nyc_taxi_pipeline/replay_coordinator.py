@@ -130,6 +130,21 @@ class ReplayCutoffs:
             SELECT scope_id,window_end,%s,zone_id,to_jsonb(w) FROM stream_window_counts w
             WHERE scope_id=%s AND replay_id=%s AND window_start=%s AND window_end=%s
         """, (sid, scope, replay, cutoff - WINDOW, cutoff))
+        # Only retain per-trip proof for a complete set of stream completions.
+        execute(conn, """
+            WITH completed AS (
+                SELECT entity_id AS trip_id, (payload->>'zone_id')::int AS zone_id,
+                       count(*) OVER (PARTITION BY payload->>'zone_id') AS total
+                FROM mvp_state
+                WHERE scope_id=%s AND kind='completion' AND event_at >= %s AND event_at < %s
+            )
+            INSERT INTO q1_final_trip(scope_id,cutoff,snapshot_id,trip_id)
+            SELECT w.scope_id, w.cutoff, w.snapshot_id, c.trip_id
+            FROM completed c JOIN q1_published_window w ON w.zone_id=c.zone_id
+            WHERE w.scope_id=%s AND w.cutoff=%s AND w.snapshot_id=%s
+              AND (w.projection->>'is_final')::boolean
+              AND (w.projection->>'completed_trip_count')::bigint=c.total
+        """, (scope, cutoff - WINDOW, cutoff, scope, cutoff, sid))
 
 
 def follow_cutoffs(cutoffs, stream, clock, query, *, until=None, on_tick=None, finished=None, timeout=None):

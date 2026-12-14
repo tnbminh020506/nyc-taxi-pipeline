@@ -362,6 +362,62 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
             execute(conn, "UPDATE batch_window_counts SET request_count=6 WHERE scope_id=%s", (scope,))
         self.assertEqual(status(), "equal")
 
+    def test_retention_needs_proof_for_each_trip(self) -> None:
+        from nyc_taxi_pipeline.ingestion.config import load_config
+        from nyc_taxi_pipeline.replay_coordinator import ReplayCutoffs
+        from nyc_taxi_pipeline.warehouse.connection import transaction
+        from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore, execute, rows
+        from nyc_taxi_pipeline.warehouse.stream_repository import StreamRepository
+
+        scope = uuid.uuid4().hex
+        store = ReplayStateStore(self.dsn, scope, scope)
+        store.initialize()
+        start = datetime(2025, 1, 20, 13, tzinfo=timezone.utc)
+        completed = start + timedelta(minutes=1)
+        end = start + timedelta(minutes=15)
+        trips = []
+        for name in ("a", "b"):
+            register_ride_request(self.dsn, replay_id=scope, scope_id=scope, request_id=name,
+                                  requested_at=start, pickup_zone_id=161, dropoff_zone_id=230,
+                                  source_duration_seconds=60)
+            trip = start_solo(self.dsn, replay_id=scope, request_id=name, now=start,
+                              idempotency_key=name)["trip_id"]
+            trips.append(trip)
+            complete_request(self.dsn, replay_id=scope, request_id=name, trip_id=trip, completed_at=completed)
+            with transaction(self.dsn) as conn:
+                ids = []
+                for table in ("pickup_outbox", "scheduled_events"):
+                    ids += rows(conn, f"UPDATE {table} SET status='acked' WHERE trip_id=%s RETURNING event_id", (trip,))
+            record_archive_receipt(self.dsn, dict(scope_id=scope, replay_id=scope, archive_id=trip, kind="events",
+                                   hdfs_path="hdfs:///events", covered_ids=[r["event_id"] for r in ids]))
+
+        snapshot = dict(input_snapshot_id="snap", admission_policy_version="v1", archive_offset_ranges=[])
+        begin_batch_run(self.dsn, scope_id=scope, replay_id=scope, batch_version="v1",
+                        cutoff=end, coverage={"status": "confirmed"}, **snapshot)
+        with transaction(self.dsn) as conn:
+            execute(conn, "UPDATE batch_runs SET publication_status='published' WHERE scope_id=%s", (scope,))
+            execute(conn, """
+                INSERT INTO batch_window_counts(scope_id,replay_id,batch_version,zone_id,window_start,window_end,
+                                                completed_trip_count,is_final,coverage_status)
+                VALUES (%s,%s,'v1',230,%s,%s,1,true,'confirmed')
+            """, (scope, scope, start, end))
+            execute(conn, """
+                INSERT INTO stream_window_counts(scope_id,replay_id,zone_id,window_start,window_end,
+                                                 completed_trip_count,is_final,request_is_final,lifecycle_is_final)
+                VALUES (%s,%s,230,%s,%s,1,true,true,true)
+            """, (scope, scope, start, end))
+        def eligible():
+            return cleanup_operational_data(self.dsn, scope_id=scope, replay_id=scope, cutoff=end,
+                                            dry_run=True, require_journal_receipt=False)["eligible_trip_ids"]
+        self.assertEqual(eligible(), [])
+        StreamRepository(store, None).record_completed_trips(scope, [
+            dict(scope_id=scope, trip_id=trips[0], zone_id=230, completed_at=completed)
+        ])
+        config = load_config(REPO_ROOT / "configs/replay.example.yaml")
+        with transaction(self.dsn) as conn:
+            ReplayCutoffs(config, store, start)._record_publication(conn, end, snapshot)
+        self.assertEqual(eligible(), trips[:1])
+
     def test_full_warehouse_v2_flow(self) -> None:
         run_tag = uuid.uuid4().hex[:8]
         scope = f"test-scope-{run_tag}"

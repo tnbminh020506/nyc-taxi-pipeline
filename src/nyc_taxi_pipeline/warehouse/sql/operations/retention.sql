@@ -54,15 +54,17 @@ WHERE t.replay_id = %(replay_id)s
             )
       )
   )
+  -- @publication_proof
   AND EXISTS (
-      SELECT 1 FROM batch_window_counts b JOIN batch_runs r USING (scope_id, batch_version)
-      WHERE b.scope_id = %(scope_id)s AND b.zone_id = t.completed_zone_id
+      SELECT 1 FROM q1_final_trip f
+      JOIN q1_publication q USING (scope_id, cutoff, snapshot_id)
+      JOIN batch_runs r ON (r.scope_id,r.replay_id,r.cutoff,r.input_snapshot_id,
+                            r.admission_policy_version,r.archive_offset_ranges)
+                         = (q.scope_id,q.replay_id,q.cutoff,q.snapshot_id,q.policy_version,q.raw_ranges)
+      JOIN batch_window_counts b ON (b.scope_id,b.batch_version) = (r.scope_id,r.batch_version)
+      WHERE f.scope_id = %(scope_id)s AND q.replay_id = t.replay_id AND f.trip_id = t.trip_id
+        AND r.publication_status='published' AND r.coverage->>'status'='confirmed'
+        AND b.zone_id = t.completed_zone_id AND b.window_end = f.cutoff
         AND b.window_start <= t.completed_at AND t.completed_at < b.window_end
-        AND r.publication_status = 'published' AND b.completed_trip_count > 0 AND b.is_final
-  )
-  AND EXISTS (
-      SELECT 1 FROM stream_window_counts s
-      WHERE s.scope_id = %(scope_id)s AND s.zone_id = t.completed_zone_id
-        AND s.window_start <= t.completed_at AND t.completed_at < s.window_end
-        AND s.completed_trip_count > 0 AND s.is_final
+        AND b.coverage_status='confirmed' AND b.is_final AND b.completed_trip_count > 0
   );
