@@ -255,6 +255,50 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
         return dict(replay_id=replay, proposal_id=proposal["proposal_id"], consent_a_ref="A",
                     consent_b_ref="B", now=now, idempotency_key="dispatch")
 
+    def _dispatch_pair(self):
+        from nyc_taxi_pipeline.warehouse.dispatch_repository import DispatchRepository
+        from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore
+
+        args = self._pair()
+        replay = args["replay_id"]
+        store = ReplayStateStore(self.dsn, replay, replay)
+        store.role = "oltp"
+        store.initialize()
+        return DispatchRepository(store, target=True), replay, args["proposal_id"], args["now"]
+
+    def test_reserved_solo_releases_partner_and_preserves_deadline(self) -> None:
+        from nyc_taxi_pipeline.pipeline.stream.ride_matching import DispatchError
+
+        repo, replay, pid, now = self._dispatch_pair()
+        partner = repo.submit_consent(replay, "b", "B", now, 2, "b-consent")["request"]
+        trip = repo.start_solo(replay, "a", "A", now, 2, "a-solo")
+        self.assertEqual(trip["request_ids"], ["a"])
+        self.assertEqual(repo.start_solo(replay, "a", "A", now, 2, "a-solo"), trip)
+        self.assertEqual(repo.get_proposal(replay, pid)["state"], "cancelled")
+        released = repo.get_request(replay, "b")
+        self.assertEqual(released["state"], "waiting")
+        self.assertFalse(released["has_consent"])
+        self.assertEqual(released["deadline"], partner["deadline"])
+        with self.assertRaises(DispatchError):
+            repo.start_solo(replay, "b", "solo", now, partner["version"] - 1, "stale")
+
+    def test_simultaneous_solo_decisions_create_two_distinct_trips(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        repo, replay, pid, now = self._dispatch_pair()
+        barrier = Barrier(2, timeout=10)
+
+        def start(rid):
+            barrier.wait()
+            return repo.start_solo(replay, rid, rid, now, 2, "solo-" + rid)
+
+        with ThreadPoolExecutor(2) as executor:
+            a, b = executor.map(start, ["a", "b"])
+        self.assertEqual([a["request_ids"], b["request_ids"]], [["a"], ["b"]])
+        self.assertNotEqual(a["trip_id"], b["trip_id"])
+        self.assertEqual(repo.get_proposal(replay, pid)["state"], "cancelled")
+
     def test_direct_dispatch_retry_survives_retention(self) -> None:
         from nyc_taxi_pipeline.warehouse.connection import transaction
         from nyc_taxi_pipeline.warehouse.replay_state import execute

@@ -726,7 +726,15 @@ def start_solo(
                 return {"ok": False, "conflict_reason": "request_not_found"}
             status, ver = r[10], int(r[12])
             if expected_version is not None and ver != expected_version:
-                return {"ok": False, "conflict_reason": "version_mismatch", "current_status": status, "current_version": ver}
+                # Both passengers can choose solo from the same reservation. The first
+                # transaction releases its partner and advances that version exactly once.
+                cur.execute("""
+                    SELECT 1 FROM transition_journal
+                    WHERE replay_id=%s AND entity_type='ride_request' AND entity_id=%s
+                      AND action='partner_started_solo' AND details->>'version'=%s
+                """, (rid, req_id, str(ver)))
+                if ver != expected_version + 1 or status not in ("waiting", "awaiting_extension") or not cur.fetchone():
+                    return {"ok": False, "conflict_reason": "version_mismatch", "current_status": status, "current_version": ver}
             if status not in ("waiting", "reserved", "awaiting_extension"):
                 return {"ok": False, "conflict_reason": "invalid_request_status", "current_status": status, "current_version": ver}
 
@@ -742,11 +750,17 @@ def start_solo(
                     """
                     UPDATE ride_requests
                     SET status = CASE WHEN expires_at > %s::TIMESTAMPTZ THEN 'waiting' ELSE 'awaiting_extension' END,
-                        version = version + 1, updated_at = NOW()
+                        consent_reference = NULL, version = version + 1, updated_at = NOW()
                     WHERE replay_id = %s AND request_id = %s AND status = 'reserved'
+                    RETURNING status, version
                     """,
                     (now_dt.isoformat(), rid, partner_id),
                 )
+                released = cur.fetchone()
+                if released:
+                    _write_journal(cur, replay_id=rid, entity_type="ride_request", entity_id=partner_id,
+                                   action="partner_started_solo", from_status="reserved", to_status=released[0],
+                                   occurred_at=now_dt.isoformat(), details={"proposal_id": prop_id, "version": released[1]})
 
             mem = {
                 "request_id": r[0],
@@ -774,8 +788,8 @@ def start_solo(
             )
             _record_dispatch(cur, rid, ikey, signature, created)
             cur.execute(
-                "UPDATE ride_requests SET status = 'solo', version = version + 1, updated_at = NOW() WHERE replay_id = %s AND request_id = %s",
-                (rid, req_id),
+                """UPDATE ride_requests SET status='solo', consent_reference=%s, version=version+1, updated_at=NOW()
+                   WHERE replay_id=%s AND request_id=%s""", (consent_reference, rid, req_id),
             )
             _write_journal(
                 cur,
@@ -843,7 +857,7 @@ def reject_pair(
                 """
                 UPDATE ride_requests
                 SET status = CASE WHEN expires_at > %s::TIMESTAMPTZ THEN 'waiting' ELSE 'awaiting_extension' END,
-                    version = version + 1, updated_at = NOW()
+                    consent_reference = NULL, version = version + 1, updated_at = NOW()
                 WHERE replay_id = %s AND request_id IN (%s, %s) AND status = 'reserved'
                 """,
                 (now_iso, rid, low_id, high_id),
@@ -983,7 +997,7 @@ def expire_requests(
                         cur.execute(
                             """
                             UPDATE ride_requests
-                            SET status = 'waiting', version = version + 1, updated_at = NOW()
+                            SET status = 'waiting', consent_reference = NULL, version = version + 1, updated_at = NOW()
                             WHERE replay_id = %s AND request_id = %s AND status = 'reserved' AND expires_at > %s::TIMESTAMPTZ
                             """,
                             (rid, partner, now_iso),
@@ -992,7 +1006,7 @@ def expire_requests(
             cur.execute(
                 """
                 UPDATE ride_requests
-                SET status = 'awaiting_extension', version = version + 1, updated_at = NOW()
+                SET status = 'awaiting_extension', consent_reference = NULL, version = version + 1, updated_at = NOW()
                 WHERE replay_id = %s AND request_id = ANY(%s)
                 """,
                 (rid, expired_ids),

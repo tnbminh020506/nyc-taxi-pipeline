@@ -290,7 +290,7 @@ class DispatchRepository:
     def start_solo(self, replay, request, consent, now, version, key):
         def start(conn):
             record = self._request(replay, request, conn=conn)
-            if record["status"] not in ("waiting", "awaiting_extension") or record["requested_at"] > now:
+            if record["status"] not in ("waiting", "reserved", "awaiting_extension") or record["requested_at"] > now:
                 raise dispatch.DispatchError(dispatch.INVALID_STATE, "Request cannot start a solo trip")
             duration = record["source_duration_seconds"]
             if duration is None or not math.isfinite(duration) or duration < 0 or record["dropoff_zone_id"] is None:
