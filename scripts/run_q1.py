@@ -19,7 +19,7 @@ from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore, execute
 
 def run_query(store, config, topic, size, once):
     from nyc_taxi_pipeline.pipeline.spark_session import build_spark, warm_warehouse
-    from nyc_taxi_pipeline.pipeline.stream.router import read_kafka_events
+    from nyc_taxi_pipeline.pipeline.stream.router import monitor_stream, read_kafka_events
 
     settings = config.get("q1", {})
     kafka = config["kafka"]
@@ -49,7 +49,7 @@ def run_query(store, config, topic, size, once):
         if os.getenv("TAXI_READY_DIR"):
             query.processAllAvailable()
             worker_ready()
-        query.awaitTermination()
+        monitor_stream(query, "q1")
     finally:
         spark.stop()
 

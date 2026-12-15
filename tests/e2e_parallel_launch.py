@@ -1,4 +1,5 @@
 """Smoke-test the default supervisor, Replay and Batch publication at --until."""
+import json
 import subprocess
 import sys
 import tempfile
@@ -88,6 +89,15 @@ def main():
         with transaction(db.dsn) as conn:
             total=rows(conn,"SELECT sum(request_count) AS n FROM batch_window_counts WHERE scope_id=%s",(tag,))[0]["n"]
         assert total==5,total
+        logs = Path("output/runs") / tag
+        report = json.loads((logs / "summary.json").read_text())
+        assert report["last_window"]["global"]["reconciliation_status"] == "equal", report
+        assert report["last_window"]["global"]["stream_request_count"] == 5
+        assert any(r["status"] == "completed" for r in report["trips"]), report
+        assert not report["restarts"], report
+        for stream in ("admission", "q1"):
+            batches = [json.loads(line) for line in (logs / (stream + ".jsonl")).read_text().splitlines()]
+            assert sum(b["numInputRows"] for b in batches) >= 5, batches
         print("PASS: default supervisor published five replay requests and stopped after --until")
 
 

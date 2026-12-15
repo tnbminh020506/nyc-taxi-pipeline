@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from nyc_taxi_pipeline.ingestion.config import load_config
 from nyc_taxi_pipeline.pipeline.spark_session import build_spark
 from nyc_taxi_pipeline.pipeline.stream.partitioned_admission import start
+from nyc_taxi_pipeline.pipeline.stream.router import monitor_stream
 
 
 def main():
@@ -23,7 +24,7 @@ def main():
             from nyc_taxi_pipeline.shared.clock import worker_ready
             query.processAllAvailable()
             worker_ready()
-        query.awaitTermination()
+        monitor_stream(query, "admission")
     finally:
         spark.stop()
 

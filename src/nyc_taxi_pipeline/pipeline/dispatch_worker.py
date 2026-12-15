@@ -134,6 +134,8 @@ def main(argv=None):
                 pending = consumer.poll(timeout_ms=100)
         worker_ready()
         next_expiry_check = 0
+        reported = time.monotonic()
+        consumed = 0
         # Check the solo grace period on the business clock, including accelerated demo runs.
         tick_ms = 100
         while True:
@@ -186,6 +188,14 @@ def main(argv=None):
                                 save_schedule(conn,store,record,event)
                 if batches:
                     consumer.commit()
+                    consumed += sum(map(len, batches.values()))
+                elapsed = time.monotonic() - reported
+                if elapsed >= 10:
+                    ends = consumer.end_offsets(consumer.assignment())
+                    lag = sum(max(0, end - consumer.position(tp)) for tp, end in ends.items())
+                    print(json.dumps({"at": datetime.now(timezone.utc).isoformat(), "role": role,
+                                      "records_per_second": consumed / elapsed, "lag": lag}), flush=True)
+                    reported, consumed = time.monotonic(), 0
                 if role == "q2":
                     for _ in range(limit):
                         if not active() or not h3_matching.propose_one(store,api_url,now(),session):

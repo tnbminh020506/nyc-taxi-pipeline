@@ -1,4 +1,5 @@
 """Supervise independent consumers. Kafka offsets and SQL receipts survive process restarts."""
+import json
 import logging
 import os
 import subprocess
@@ -6,7 +7,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -72,6 +73,63 @@ def drained(ops, analytics, spans, policy):
     return not busy and writers_ready(ops, analytics, spans, policy)
 
 
+@contextmanager
+def run_logs(replay_id):
+    directory = ROOT / "output" / "runs" / replay_id
+    directory.mkdir(parents=True, exist_ok=True)
+    with closing(logging.FileHandler(directory / "supervisor.log", encoding="utf-8")) as handler:
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+        logger = logging.getLogger()
+        logger.addHandler(handler)
+        try:
+            LOG.info("Worker logs: %s", directory)
+            yield directory
+        except Exception:
+            LOG.exception("Supervisor failed")
+            raise
+        finally:
+            logger.removeHandler(handler)
+
+
+def write_summary(directory, ops, analytics, clock, failures, elapsed):
+    from nyc_taxi_pipeline.warehouse.stream_repository import StreamRepository
+
+    summary = dict(replay_id=ops.replay_id, scope_id=ops.scope_id, elapsed_seconds=round(elapsed, 3),
+                   clock=clock.status() if clock else None, restarts=failures)
+    with transaction(ops.dsn) as conn:
+        summary["admission"] = rows(conn, """
+            SELECT payload->>'decision' AS decision,payload->>'reason' AS reason,count(*) AS total
+            FROM mvp_state WHERE scope_id=%s AND kind='admission' GROUP BY 1,2 ORDER BY 1,2
+        """, (ops.scope_id,))
+        summary["requests"] = rows(conn, """
+            SELECT status,count(*) AS total,sum(extension_count) AS extensions
+            FROM ride_requests WHERE replay_id=%s GROUP BY status ORDER BY status
+        """, (ops.replay_id,))
+        summary["trips"] = rows(conn, """
+            SELECT trip_mode,status,count(*) AS total FROM trips WHERE replay_id=%s
+            GROUP BY 1,2 ORDER BY 1,2
+        """, (ops.replay_id,))
+        summary["backlog"] = rows(conn, """
+            SELECT (SELECT count(*) FROM dispatch_state_outbox WHERE scope_id=%s) AS state_outbox,
+                (SELECT count(*) FROM q2_match_work WHERE scope_id=%s) AS q2,
+                (SELECT count(*) FROM pickup_outbox WHERE replay_id=%s AND status<>'acked') AS pickups,
+                (SELECT count(*) FROM scheduled_events WHERE replay_id=%s AND status IN ('pending','claimed'))
+                    AS scheduled_dropoffs
+        """, (ops.scope_id, ops.scope_id, ops.replay_id, ops.replay_id))[0]
+    with transaction(analytics.dsn) as conn:
+        summary["batches"] = rows(conn, """
+            SELECT cutoff, publication_status, extract(epoch FROM published_at-created_at)::float AS seconds
+            FROM batch_runs WHERE scope_id=%s AND replay_id=%s ORDER BY cutoff
+        """, (ops.scope_id, ops.replay_id))
+    published = [b for b in summary["batches"] if b["publication_status"] == "published"]
+    if published:
+        start = published[-1]["cutoff"] - timedelta(minutes=15)
+        result = StreamRepository(analytics, None).read_reconciliation(ops.scope_id, start)
+        summary["last_window"] = {k: result[k] for k in ("window_start", "reconciliation_status", "global")}
+    (directory / "summary.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
+    LOG.info("Requests %s, trips %s, backlog %s", summary["requests"], summary["trips"], summary["backlog"])
+
+
 def run(config, path, start, manifest, until):
     from scripts.run_mvp import run_replay
 
@@ -87,7 +145,8 @@ def run(config, path, start, manifest, until):
         execute(conn,read_sql("q1.sql"))
     prepare_topics(config["kafka"])
     args = ["--config",str(path)]
-    with operational.stream_owner(), ExitStack() as stack:
+    started = time.monotonic()
+    with operational.stream_owner(), run_logs(operational.replay_id) as directory, ExitStack() as stack:
         kafka = config["kafka"]
         consumer = stack.enter_context(closing(KafkaConsumer(bootstrap_servers=kafka["bootstrap_servers"],
                                                             enable_auto_commit=False)))
@@ -111,8 +170,10 @@ def run(config, path, start, manifest, until):
             launch = {"manifest":manifest,"identity":identity,
                       "beginnings":{str(p.partition):n for p,n in beginnings.items()}}
 
-        subprocess.run([sys.executable,str(ROOT/"scripts/run_batch.py"),"baseline",*args,"--manifest",launch["manifest"],"--cutoff",start.isoformat()],
-                       check=True)
+        LOG.info("Preparing baseline before worker startup")
+        with (directory / "baseline.log").open("a") as output:
+            subprocess.run([sys.executable,str(ROOT/"scripts/run_batch.py"),"baseline",*args,"--manifest",launch["manifest"],"--cutoff",start.isoformat()],
+                           check=True, stdout=output, stderr=subprocess.STDOUT)
         if first_launch:
             operational.put("run",[("launch",launch,None,None)])
         analytical.put("run",[("launch",launch,None,None)])
@@ -121,7 +182,7 @@ def run(config, path, start, manifest, until):
         invocations = dict(commands(config,path))
         demo = config["mode"] == "demo"
         clock = SharedClock(operational) if demo else None
-        env = os.environ.copy()
+        env = dict(os.environ, TAXI_LOG_DIR=str(directory), PYTHONUNBUFFERED="1")
         if demo:
             ready_dir = Path(stack.enter_context(TemporaryDirectory(prefix="taxi-ready-")))
             env["TAXI_READY_DIR"] = str(ready_dir)
@@ -137,8 +198,10 @@ def run(config, path, start, manifest, until):
             command = list(invocations[name])
             if name == "batch":
                 command += ["--range-start",start.isoformat()]
-            worker = subprocess.Popen([sys.executable,str(ROOT/"scripts"/command[0]),*command[1:]],
-                                      env={**env,"WAREHOUSE_POOL_SIZE":str(config.get("pool_sizes",{}).get(name,4))})
+            with (directory / f"{name}.log").open("a") as output:
+                worker = subprocess.Popen([sys.executable,str(ROOT/"scripts"/command[0]),*command[1:]],
+                                          stdout=output, stderr=subprocess.STDOUT,
+                                          env={**env,"WAREHOUSE_POOL_SIZE":str(config.get("pool_sizes",{}).get(name,4))})
             stack.callback(stop_worker,worker)
             workers[name] = worker
         failures = {}
@@ -209,6 +272,7 @@ def run(config, path, start, manifest, until):
                             time.sleep(1)
                             continue
                         clock.finish()
+                    write_summary(directory, operational, analytical, clock, failures, time.monotonic()-started)
                     return 0
             elif now >= cutoff:
                 key = cutoff.isoformat()
@@ -219,6 +283,7 @@ def run(config, path, start, manifest, until):
                 state = seal(config,operational,analytical,start,cutoff,pin,zones)
                 if state is not None:
                     if state:
+                        LOG.info("Published Q1 cutoff %s", cutoff)
                         cutoff += timedelta(minutes=15)
                     else:
                         # Include requests accepted while pending, or a pickup resolving an early dropoff.

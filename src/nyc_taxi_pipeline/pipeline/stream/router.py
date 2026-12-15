@@ -55,7 +55,10 @@ Giới hạn hiện tại
 """
 from __future__ import annotations
 
+import json
+import os
 import time
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
@@ -283,6 +286,33 @@ def total_quality(summaries: List[Dict[str, Any]]) -> Dict[str, int]:
                 continue
             totals[key] = totals.get(key, 0) + int(value or 0)
     return totals
+
+
+def monitor_stream(query: StreamingQuery, name: str) -> None:
+    """Persist throughput, trigger duration and Kafka lag without retaining an unbounded history."""
+    directory = os.getenv("TAXI_LOG_DIR")
+    if not directory:
+        query.awaitTermination()
+        return
+    last = -1
+    with (Path(directory) / f"{name}.jsonl").open("a", encoding="utf-8") as sink:
+        while True:
+            ended = query.awaitTermination(1)
+            progress = query.lastProgress
+            if progress and progress["batchId"] > last:
+                # Catch up if several triggers ran between polls.
+                recent = query.recentProgress if progress["batchId"] > last + 1 else [progress]
+                for item in recent:
+                    p = json.loads(item.json) if hasattr(item, "json") else item
+                    if p["batchId"] <= last or not p.get("durationMs", {}).get("addBatch"):
+                        continue
+                    row = {key: p.get(key) for key in ("timestamp", "runId", "batchId", "numInputRows",
+                           "inputRowsPerSecond", "processedRowsPerSecond", "durationMs")}
+                    row["kafka"] = [s.get("metrics", {}) for s in p.get("sources", [])]
+                    print(json.dumps(row), file=sink, flush=True)
+                    last = p["batchId"]
+            if ended:
+                return
 
 
 def wait_and_log(

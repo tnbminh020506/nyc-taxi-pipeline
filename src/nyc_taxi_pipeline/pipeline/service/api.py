@@ -63,6 +63,7 @@ from __future__ import annotations
 import json
 from decimal import Decimal
 import logging
+import time
 import threading
 from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -439,6 +440,11 @@ def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -
         def log_message(self, format: str, *args: Any) -> None:
             log.info("%s %s", self.address_string(), format % args)
 
+        def log_request(self, code="-", size="-"):
+            started = getattr(self, "_started", None)
+            elapsed = (time.monotonic() - started) * 1000 if started else 0
+            self.log_message('"%s" %s latency_ms=%.2f', self.requestline, code, elapsed)
+
         def do_GET(self) -> None:
             self._serve(self._get)
 
@@ -446,6 +452,7 @@ def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -
             self._serve(self._post)
 
         def _serve(self, route: Callable[[], Row]) -> None:
+            self._started = time.monotonic()
             try:
                 status, body = 200, route()
             except _HttpError as error:
