@@ -99,6 +99,41 @@ def test_only_whole_windows_are_published():
     assert floor_window(start + timedelta(minutes=44)) == start + timedelta(minutes=30)
 
 
+def test_report_skips_partial_windows_and_uses_published_global_counts(monkeypatch, capsys):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from scripts import run_report as report
+
+    start = datetime(2025, 1, 20, 13, tzinfo=timezone.utc)
+    ends = list(report.cutoffs(start + timedelta(minutes=1), start + timedelta(minutes=44)))
+    assert ends == [start + timedelta(minutes=30)]
+    assert not list(report.cutoffs(start, start + timedelta(minutes=14)))
+    assert len(list(report.cutoffs(start, start + timedelta(hours=2)))) == 8
+    counts = {side + k: 0 for side in ("batch_", "stream_") for k in report.MINUTE_COUNTS}
+    counts.update(batch_completed_trip_count=1, stream_completed_trip_count=1, reconciliation_status="equal")
+    evidence = {"global": counts, "rows": [dict(counts, zone_id=z) for z in (161, 230)]}
+    monkeypatch.setattr(report.StreamRepository, "read_reconciliation", lambda *_: evidence)
+    store = SimpleNamespace(scope_id="demo")
+    report.reconcile(store, ends, None)
+    output = capsys.readouterr().out
+    assert "1/1" in output and "2/2" not in output
+    report.reconcile(store, ends, 161)
+    assert "1/1" in capsys.readouterr().out
+    report.reconcile(store, ends, 1)
+    assert "pending" in capsys.readouterr().out
+
+    # Opposing differences in two windows cannot cancel out the mismatch.
+    def comparison(self, scope, lo):
+        pair = dict(counts, batch_request_count=2, stream_request_count=1 if lo == start else 3,
+                    reconciliation_status="mismatch")
+        return {"global": pair, "rows": []}
+
+    monkeypatch.setattr(report.StreamRepository, "read_reconciliation", comparison)
+    report.reconcile(store, [start + report.WINDOW, start + 2 * report.WINDOW], None)
+    total = capsys.readouterr().out.splitlines()[-1]
+    assert "4/4" in total and "mismatch" in total
+
+
 def main(manual_stop=False):
     config=load_config("configs/parallel.example.yaml")
     tag=uuid4().hex[:12]
@@ -160,13 +195,18 @@ def main(manual_stop=False):
             total=rows(conn,"SELECT sum(request_count) AS n FROM batch_window_counts WHERE scope_id=%s",(tag,))[0]["n"]
         logs = Path("output/runs") / tag
         report = json.loads((logs / "summary.json").read_text())
+        console = subprocess.check_output([sys.executable, "scripts/run_report.py", "--config", str(path),
+                                           "--replay-id", tag], encoding="utf-8")
+        assert tag in console and "STOPPED" in console, console
         if manual_stop:
+            assert "pending" in console, console
             assert total is None and not ops.select("admission_final")
             assert sum(r["total"] for r in report["requests"]) == 5, report
             assert not report["restarts"], report
             print("PASS: Stop drained accepted requests without closing a partial window")
             return
         assert total==5,total
+        assert "5/5" in console and "equal" in console, console
         assert report["last_window"]["global"]["reconciliation_status"] == "equal", report
         assert report["last_window"]["global"]["stream_request_count"] == 5
         assert any(r["status"] == "completed" for r in report["trips"]), report
