@@ -140,7 +140,6 @@ def claim_dropoff(
 ) -> Optional[DropoffLease]:
     """Claim một lịch dropoff đến hạn — CHỈ khi pickup_outbox của trip đã ở trạng thái acked."""
     now_dt = parse_iso_timestamp(now)
-    lease_until = now_dt + timedelta(seconds=int(lease_seconds))
     token = f"lease-dropoff-{uuid.uuid4().hex[:12]}"
     sql = read_sql("operations/lifecycle.sql")
 
@@ -152,7 +151,7 @@ def claim_dropoff(
                     "now": now_dt.isoformat(),
                     "scope_id": scope_id,
                     "lease_token": token,
-                    "lease_expires_at": lease_until.isoformat(),
+                    "lease_seconds": int(lease_seconds),
                 },
             )
             row = cur.fetchone()

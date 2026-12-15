@@ -65,6 +65,8 @@ def _at(state, wall):
     instant = _instant(state["simulation_at"])
     if state["status"] == "RUNNING":
         instant += (wall - _instant(state["wall_at"])) * state["speed"]
+        if state.get("until"):
+            instant = min(instant, _instant(state["until"]))
     return instant
 
 
@@ -100,7 +102,7 @@ class SharedClock:
     def now(self):
         return _at(self.state(), datetime.now(timezone.utc))
 
-    def initialize(self, start, speed, workers):
+    def initialize(self, start, speed, workers, until=None):
         if type(speed) not in (float, int) or not math.isfinite(speed) or speed <= 0:
             raise ValueError("clock.speed must be finite and positive")
         with self.store.locked("simulation") as conn:
@@ -109,6 +111,8 @@ class SharedClock:
                 raise ValueError("Simulation already stopped. Use a new replay, scope and topics.")
             state = dict(status="WARMING_UP", simulation_at=start.isoformat(), speed=speed,
                          workers=sorted(workers), ready=[], replay_id=self.store.replay_id)
+            if until:
+                state["until"] = until.isoformat()
             if previous:
                 state.update(simulation_at=previous["simulation_at"], speed=previous["speed"])
             self._save(conn, state)

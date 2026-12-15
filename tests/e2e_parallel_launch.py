@@ -1,4 +1,5 @@
 """Smoke-test the default supervisor, Replay and Batch publication at --until."""
+import argparse
 import json
 import subprocess
 import sys
@@ -26,6 +27,8 @@ def test_clock_controls():
     with pytest.raises(RuntimeError):
         transition(state, "start", wall)
     running = transition(dict(state, status="READY"), "start", wall)
+    limit = start + timedelta(minutes=15)
+    assert _at(dict(running, until=limit.isoformat()), wall + timedelta(minutes=2)) == limit
     paused = transition(running, "pause", wall + timedelta(seconds=2))
     later = wall + timedelta(minutes=1)
     assert _at(paused, later) == start + timedelta(minutes=2)
@@ -38,7 +41,7 @@ def test_clock_controls():
             transition(running, "speed", wall, speed)
 
 
-def main():
+def main(manual_stop=False):
     config=load_config("configs/parallel.example.yaml")
     tag=uuid4().hex[:12]
     with tempfile.TemporaryDirectory() as folder,source_server() as server:
@@ -80,17 +83,32 @@ def main():
                 assert requests.post(base+"speed",json={"speed":10},timeout=5).ok
                 assert requests.get(base+"status",timeout=5).json()["now"] == paused["simulation_at"]
                 assert requests.post(base+"resume",timeout=5).ok
+                if manual_stop:
+                    deadline = time.monotonic() + 60
+                    while not ops.get("run","replay_done") and time.monotonic() < deadline:
+                        time.sleep(0.2)
+                    assert ops.get("run","replay_done")["request_count"] == 5
+                    stopped = requests.post(base+"stop",timeout=5).json()
+                    assert stopped["status"] == "STOPPING", stopped
                 assert supervisor.wait(timeout=450) == 0
                 assert ops.get("run","simulation")["status"] == "STOPPED"
+                expected = stopped["simulation_at"] if manual_stop else "2025-01-20T13:15:00+00:00"
+                assert ops.get("run","simulation")["simulation_at"] == expected
             finally:
                 if supervisor.poll() is None:
                     supervisor.terminate()
         db=ReplayStateStore.from_config(config,role="olap")
         with transaction(db.dsn) as conn:
             total=rows(conn,"SELECT sum(request_count) AS n FROM batch_window_counts WHERE scope_id=%s",(tag,))[0]["n"]
-        assert total==5,total
         logs = Path("output/runs") / tag
         report = json.loads((logs / "summary.json").read_text())
+        if manual_stop:
+            assert total is None and not ops.select("admission_final")
+            assert sum(r["total"] for r in report["requests"]) == 5, report
+            assert not report["restarts"], report
+            print("PASS: Stop drained accepted requests without closing a partial window")
+            return
+        assert total==5,total
         assert report["last_window"]["global"]["reconciliation_status"] == "equal", report
         assert report["last_window"]["global"]["stream_request_count"] == 5
         assert any(r["status"] == "completed" for r in report["trips"]), report
@@ -102,4 +120,6 @@ def main():
 
 
 if __name__=="__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manual-stop", action="store_true")
+    main(**vars(parser.parse_args()))

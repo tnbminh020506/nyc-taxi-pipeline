@@ -59,17 +59,22 @@ def raw_ranges(consumer, parts, beginnings):
                  offset_end=end) for p, end in ends.items() if end > beginnings[str(p.partition)]]
 
 
-def drained(ops, analytics, spans, policy):
+def drained(ops, analytics, spans, policy, now):
     """Stop at the current instant, drain received events, leave future schedules durable."""
     with transaction(ops.dsn) as conn:
         busy = rows(conn, """
             SELECT EXISTS (SELECT FROM dispatch_state_outbox WHERE scope_id=%s)
               OR EXISTS (SELECT FROM q2_match_work WHERE scope_id=%s)
+              OR EXISTS (SELECT FROM pickup_outbox WHERE replay_id=%s AND status<>'acked')
+              OR EXISTS (SELECT FROM scheduled_events WHERE replay_id=%s AND due_at<=%s
+                         AND status IN ('pending','claimed'))
+              OR EXISTS (SELECT FROM match_proposals WHERE replay_id=%s AND status='pending' AND solo_until<%s)
               OR EXISTS (SELECT FROM mvp_state a WHERE scope_id=%s AND kind='admission'
                   AND payload->'accepted_payload'->>'event_type'='ride_requested'
                   AND NOT EXISTS (SELECT FROM ride_requests r WHERE r.replay_id=%s
                       AND r.request_id=a.payload->'accepted_payload'->>'request_id')) AS pending
-        """, (ops.scope_id, ops.scope_id, ops.scope_id, ops.replay_id))[0]["pending"]
+        """, (ops.scope_id, ops.scope_id, ops.replay_id, ops.replay_id, now, ops.replay_id, now,
+              ops.scope_id, ops.replay_id))[0]["pending"]
     return not busy and writers_ready(ops, analytics, spans, policy)
 
 
@@ -186,7 +191,7 @@ def run(config, path, start, manifest, until):
         if demo:
             ready_dir = Path(stack.enter_context(TemporaryDirectory(prefix="taxi-ready-")))
             env["TAXI_READY_DIR"] = str(ready_dir)
-            clock.initialize(start, config["clock"]["speed"], [*invocations, "replay"])
+            clock.initialize(start, config["clock"]["speed"], [*invocations, "replay"], until)
         previous_ready = set()
         frontier = None
 
@@ -253,7 +258,9 @@ def run(config, path, start, manifest, until):
                     stop.set()
                     stopping = True
                     # Do not invent confirmed coverage for a partial last window.
-                    complete = now.replace(minute=now.minute // 15 * 15,second=0,microsecond=0)
+                    # If the source is behind, only buckets it crossed after Kafka ACKs are complete.
+                    through = now if operational.get("run", "replay_done") else min(now, frontier or start)
+                    complete = through.replace(minute=through.minute // 15 * 15,second=0,microsecond=0)
                     until = min(until, complete) if until else complete
                 if not replay.done() and (stopping or frontier is None or frontier < cutoff):
                     time.sleep(0.1)
@@ -267,7 +274,7 @@ def run(config, path, start, manifest, until):
                 if done:
                     if demo:
                         spans = raw_ranges(consumer, parts, launch["beginnings"])
-                        if stable != spans or not drained(operational, analytical, spans, config["admission_policy_version"]):
+                        if stable != spans or not drained(operational, analytical, spans, config["admission_policy_version"], now):
                             stable = spans
                             time.sleep(1)
                             continue

@@ -752,6 +752,8 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
         dl1 = claim_dropoff(self.dsn, now=t_due, scope_id=scope)
         self.assertIsNotNone(dl1)
         self.assertIsNone(claim_dropoff(self.dsn, now=t_due, scope_id=scope))
+        # A jump in demo time cannot steal a worker's real-time lease.
+        self.assertIsNone(claim_dropoff(self.dsn, now="2025-01-21T08:11:00-05:00", scope_id=scope))
         acknowledge_dropoff(self.dsn, dl1.event["scheduled_event_id"], dl1.lease_token, {"topic": "taxi-events", "partition": 0, "offset": 2})
         dl2 = claim_dropoff(self.dsn, now=t_due, scope_id=scope)
         self.assertIsNotNone(dl2)

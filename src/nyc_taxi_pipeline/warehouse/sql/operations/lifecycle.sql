@@ -12,7 +12,8 @@ WITH candidate AS (
       AND se.due_at <= %(now)s::TIMESTAMPTZ
       AND (
           se.status = 'pending'
-          OR (se.status = 'claimed' AND se.lease_expires_at <= %(now)s::TIMESTAMPTZ)
+          -- Worker leases must expire even if the simulation clock is paused at a cutoff.
+          OR (se.status = 'claimed' AND se.lease_expires_at <= CURRENT_TIMESTAMP)
       )
       AND NOT EXISTS (
           SELECT 1
@@ -29,7 +30,7 @@ WITH candidate AS (
 UPDATE scheduled_events se
 SET status           = 'claimed',
     lease_token      = %(lease_token)s,
-    lease_expires_at = %(lease_expires_at)s::TIMESTAMPTZ
+    lease_expires_at = CURRENT_TIMESTAMP + %(lease_seconds)s * INTERVAL '1 second'
 FROM candidate c
 WHERE se.scheduled_event_id = c.scheduled_event_id
 RETURNING
