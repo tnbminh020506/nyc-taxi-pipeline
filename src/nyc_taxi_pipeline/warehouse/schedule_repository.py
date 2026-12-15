@@ -52,6 +52,7 @@ def claim_pickup(
     conn_or_dsn: Optional[Union[str, Any]],
     *,
     now: Any,
+    scope_id: Optional[str] = None,
     lease_seconds: int = 90,
 ) -> Optional[PickupLease]:
     """Claim một bản ghi pickup_outbox đã đến hạn (hỗ trợ thu hồi lease hết hạn khi worker crash)."""
@@ -64,6 +65,7 @@ def claim_pickup(
         SELECT outbox_id
         FROM pickup_outbox
         WHERE picked_up_at <= %(now)s::TIMESTAMPTZ
+          AND (%(scope_id)s IS NULL OR scope_id = %(scope_id)s)
           AND (
               status = 'pending'
               OR (status = 'claimed' AND lease_expires_at <= %(now)s::TIMESTAMPTZ)
@@ -86,6 +88,7 @@ def claim_pickup(
                 sql,
                 {
                     "now": now_dt.isoformat(),
+                    "scope_id": scope_id,
                     "lease_token": token,
                     "lease_expires_at": lease_until.isoformat(),
                 },
@@ -356,7 +359,7 @@ class ScheduleRepository:
         self.conn_or_dsn = conn_or_dsn
 
     def claim_pickup(self, *, now: datetime, lease_seconds: int = 90) -> Optional[PickupLease]:
-        return claim_pickup(self.conn_or_dsn, now=now, lease_seconds=lease_seconds)
+        return claim_pickup(self.conn_or_dsn, now=now, lease_seconds=lease_seconds, scope_id=self.scope_id)
 
     def acknowledge_pickup(self, outbox_id: str, lease_token: str, ack: Any) -> None:
         acknowledge_pickup(self.conn_or_dsn, outbox_id, lease_token, ack)

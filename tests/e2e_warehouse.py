@@ -683,6 +683,7 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
         register_ride_request(
             self.dsn,
             replay_id=replay,
+            scope_id=scope,
             request_id="req-A",
             requested_at=t0,
             pickup_zone_id=161,
@@ -696,6 +697,7 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
         register_ride_request(
             self.dsn,
             replay_id=replay,
+            scope_id=scope,
             request_id="req-B",
             requested_at=t0,
             pickup_zone_id=230,  # Khác zone nhưng cách ~110m -> vẫn phải ghép được!
@@ -723,17 +725,17 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
         self.assertTrue(disp["ok"])
 
         # Trước khi pickup ack, claim_dropoff PHẢI trả None
-        self.assertIsNone(claim_dropoff(self.dsn, now=t_due))
-        pl = claim_pickup(self.dsn, now=t1)
+        self.assertIsNone(claim_dropoff(self.dsn, now=t_due, scope_id=scope))
+        pl = claim_pickup(self.dsn, now=t1, scope_id=scope)
         self.assertIsNotNone(pl)
         acknowledge_pickup(self.dsn, pl.event["outbox_id"], pl.lease_token, {"topic": "taxi-events", "partition": 0, "offset": 1})
 
         # Sau khi pickup ack, mới claim được 2 dropoff
-        dl1 = claim_dropoff(self.dsn, now=t_due)
+        dl1 = claim_dropoff(self.dsn, now=t_due, scope_id=scope)
         self.assertIsNotNone(dl1)
-        self.assertIsNone(claim_dropoff(self.dsn, now=t_due))
+        self.assertIsNone(claim_dropoff(self.dsn, now=t_due, scope_id=scope))
         acknowledge_dropoff(self.dsn, dl1.event["scheduled_event_id"], dl1.lease_token, {"topic": "taxi-events", "partition": 0, "offset": 2})
-        dl2 = claim_dropoff(self.dsn, now=t_due)
+        dl2 = claim_dropoff(self.dsn, now=t_due, scope_id=scope)
         self.assertIsNotNone(dl2)
         acknowledge_dropoff(self.dsn, dl2.event["scheduled_event_id"], dl2.lease_token, {"topic": "taxi-events", "partition": 0, "offset": 3})
 

@@ -89,7 +89,7 @@ def main():
         matching = pipeline.matching
         dispatch = DispatchService(matching, clock, match_config)
         query = pipeline.start()
-        schedule = ScheduleRepository(dsn)
+        schedule = ScheduleRepository(dsn, scope_id=store.scope_id)
         with TaxiPublisher.from_config(config) as publisher, WebHDFS(config) as hdfs:
             requests = list(iter_requests(hdfs, manifest, store.replay_id, store.scope_id))
             for event in requests + [requests[0]]:
