@@ -58,6 +58,14 @@ def build_spark(
     return spark
 
 
+def warm_warehouse(records, dsn):
+    """Exercise Python deserialization and the executor's reusable pool without emitting events."""
+    from ..warehouse.connection import transaction
+    next(iter(records))
+    with transaction(dsn) as conn, conn.cursor() as cursor:
+        cursor.execute("SELECT 1")
+
+
 def _demo() -> None:
     spark = build_spark("demo-session", master="local[2]", log_level="ERROR", conf={"spark.ui.enabled": "false"})
     try:

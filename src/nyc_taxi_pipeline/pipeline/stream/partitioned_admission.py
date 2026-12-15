@@ -1,6 +1,8 @@
 """Partitioned Admission with a durable decision log and retryable Kafka delivery."""
 import json
+import os
 from datetime import datetime, timedelta
+from functools import lru_cache, partial
 from itertools import islice
 
 from kafka import KafkaProducer
@@ -88,6 +90,21 @@ def deliver(store, decisions, producer, topic):
     store.put("accepted_delivery", receipts)
 
 
+@lru_cache(maxsize=1)
+def _producer(servers):
+    # One Spark Python worker handles one partition at a time. All sends
+    # are acknowledged in deliver() before that worker can be reused.
+    return KafkaProducer(bootstrap_servers=list(servers), acks="all", linger_ms=5)
+
+
+def _warm_partition(records, dsn, kafka):
+    from ..spark_session import warm_warehouse
+    warm_warehouse(records, dsn)
+    producer = _producer(tuple(kafka["bootstrap_servers"]))
+    if not producer.partitions_for(kafka.get("accepted_topic", "taxi.accepted.v1")):
+        raise RuntimeError("Accepted topic unavailable")
+
+
 def run_partition(iterator, dsn, scope, replay, policy, watermark, kafka, chunk_size):
     store = ReplayStateStore(dsn, scope, replay)
     producer = None
@@ -96,8 +113,9 @@ def run_partition(iterator, dsn, scope, replay, policy, watermark, kafka, chunk_
         while chunk := list(islice(iterator, chunk_size)):
             inputs = [r.asDict() for r in chunk]
             decisions = decide_chunk(store, inputs, policy, watermark)
-            if producer is None:
-                producer = KafkaProducer(bootstrap_servers=kafka["bootstrap_servers"], acks="all", linger_ms=5)
+            if not any(e["decision"] == "accepted" for e in decisions):
+                continue
+            producer = _producer(tuple(kafka["bootstrap_servers"]))
             deliver(store, decisions, producer, kafka.get("accepted_topic", "taxi.accepted.v1"))
             for e in decisions:
                 if e["decision"] == "accepted":
@@ -105,9 +123,11 @@ def run_partition(iterator, dsn, scope, replay, policy, watermark, kafka, chunk_
                     latest = max(latest, instant) if latest else instant
         if latest:
             yield latest
-    finally:
+    except Exception:
         if producer is not None:
+            _producer.cache_clear()
             producer.close(timeout=10)
+        raise
 
 
 def start(spark, config, *, available_now=False):
@@ -116,6 +136,11 @@ def start(spark, config, *, available_now=False):
     initialize_final_windows(store, config)
     policy = config["admission_policy_version"]
     kafka = config["kafka"]
+    spark.conf.set("spark.sql.adaptive.enabled", "false")
+    if os.getenv("TAXI_READY_DIR"):
+        probe = spark.range(1, numPartitions=1).selectExpr("CAST(id AS STRING) AS value")
+        router.prepare_events(probe, store.replay_id).foreachPartition(
+            partial(_warm_partition, dsn=store.dsn, kafka=kafka))
     raw = router.read_kafka_events(spark, ",".join(kafka["bootstrap_servers"]), kafka["topic"],
                                    kafka.get("starting_offsets", "earliest"), kafka["max_offsets_per_trigger"],
                                    raw_records=True)

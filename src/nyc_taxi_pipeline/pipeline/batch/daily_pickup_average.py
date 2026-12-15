@@ -123,8 +123,8 @@ def compute_daily_pickups(
     C.check_scope(pickups, config.scope_id, reason)
     events = C.unique_events(pickups, PICKED_UP_AT, P.PICKUP_ZONE_ID, TRIP_KEY, reason)
     zone_df, zone_count, zone_source = C.zone_grid(events.rows, zones, zone_source)
-    windows = C.window_table(covered_windows).cache()
-    windows.count()
+    # B3 reads the coverage grid once. B2 owns the cache when they run together.
+    windows = C.window_table(covered_windows)
 
     day = C.current_day(spark, config.cutoff)
     expected = day.closed_window_starts()
@@ -192,7 +192,7 @@ def compute_daily_pickups(
         "coverage_status": coverage_status,
         "is_day_final": is_final,
     }
-    for df in (events.rows, zone_df, windows):
+    for df in (events.rows, zone_df):
         df.unpersist()
     status = C.STATUS_SUCCEEDED if usable else C.STATUS_INSUFFICIENT_DATA
     return DailyPickupResult(rows, status, quality, config.scope_id, config.batch_version)

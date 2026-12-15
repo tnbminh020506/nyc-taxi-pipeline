@@ -18,7 +18,7 @@ from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore, execute
 
 
 def run_query(store, config, topic, size, once):
-    from nyc_taxi_pipeline.pipeline.spark_session import build_spark
+    from nyc_taxi_pipeline.pipeline.spark_session import build_spark, warm_warehouse
     from nyc_taxi_pipeline.pipeline.stream.router import read_kafka_events
 
     settings = config.get("q1", {})
@@ -26,6 +26,9 @@ def run_query(store, config, topic, size, once):
     spark_options = {**config["spark"].get("conf", {}), **settings.get("spark_conf", {})}
     spark = build_spark("NYC Taxi Q1", settings.get("master", config["spark"]["master"]), spark_options)
     try:
+        spark.conf.set("spark.sql.adaptive.enabled", "false")
+        if os.getenv("TAXI_READY_DIR"):
+            spark.range(1, numPartitions=1).foreachPartition(partial(warm_warehouse, dsn=store.dsn))
         accepted = read_kafka_events(
             spark, ",".join(kafka["bootstrap_servers"]), topic,
             starting_offsets=settings.get("starting_offsets", "earliest"),

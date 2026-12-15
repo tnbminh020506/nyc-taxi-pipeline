@@ -18,6 +18,8 @@ replay:
   scope_id: parallel-demo-v1
   replay_id: parallel-demo-v1
 kafka:
+  partitions: 2
+  trigger: "2 seconds"
   topic: taxi.parallel.raw.v1
   accepted_topic: taxi.accepted.v1
   state_topic: taxi.dispatch.v1
