@@ -2,6 +2,8 @@
 import subprocess
 import sys
 import tempfile
+import time
+import requests
 from pathlib import Path
 from uuid import uuid4
 
@@ -53,8 +55,35 @@ def main():
         path=root/"config.yaml"
         path.write_text(yaml.safe_dump(config),encoding="utf8")
         manifest=publish_datasets(load_config(path))["manifest_uri"]
-        subprocess.run([sys.executable,"scripts/run_mvp.py","--config",str(path),"--manifest",manifest,
-                        "--until","2025-01-20T08:15:00-05:00"],check=True,timeout=650)
+        base = "http://127.0.0.1:8097/simulation/"
+        with subprocess.Popen([sys.executable,"scripts/run_mvp.py","--config",str(path),"--manifest",manifest,
+                               "--until","2025-01-20T08:15:00-05:00"]) as supervisor:
+            try:
+                deadline = time.monotonic() + 300
+                info = {}
+                while time.monotonic() < deadline and supervisor.poll() is None:
+                    try:
+                        info = requests.get(base+"status",timeout=3).json()
+                    except requests.ConnectionError:
+                        time.sleep(1)
+                        continue
+                    if info["status"] == "READY":
+                        break
+                    time.sleep(1)
+                assert info.get("status") == "READY" and info["ready"] == info["workers"], info
+                ops=ReplayStateStore.from_config(config)
+                assert not ops.select("admission") and not ops.select("admission_final")
+                assert requests.post(base+"start",timeout=5).ok
+                assert requests.post(base+"start",timeout=5).status_code == 409
+                paused = requests.post(base+"pause",timeout=5).json()
+                assert requests.post(base+"speed",json={"speed":10},timeout=5).ok
+                assert requests.get(base+"status",timeout=5).json()["now"] == paused["simulation_at"]
+                assert requests.post(base+"resume",timeout=5).ok
+                assert supervisor.wait(timeout=450) == 0
+                assert ops.get("run","simulation")["status"] == "STOPPED"
+            finally:
+                if supervisor.poll() is None:
+                    supervisor.terminate()
         db=ReplayStateStore.from_config(config,role="olap")
         with transaction(db.dsn) as conn:
             total=rows(conn,"SELECT sum(request_count) AS n FROM batch_window_counts WHERE scope_id=%s",(tag,))[0]["n"]

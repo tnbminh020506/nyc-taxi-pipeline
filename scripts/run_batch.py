@@ -352,6 +352,10 @@ def run_postgres(args):
         if args.interval_seconds <= 0:
             raise SystemExit("--interval-seconds phải dương")
         cutoffs = ReplayCutoffs(config, store, start)
+        from nyc_taxi_pipeline.shared.clock import worker_ready
+        if not args.once:
+            spark.range(1).count()
+            worker_ready()
         while True:
             failures = publish_pending_cutoffs(spark, cutoffs, settings, repository, history)
             _emit({"failures": failures}, args.report)

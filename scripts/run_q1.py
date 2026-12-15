@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from nyc_taxi_pipeline.ingestion.config import hdfs_root, load_config
 from nyc_taxi_pipeline.pipeline.stream import q1_worker
+from nyc_taxi_pipeline.shared.clock import worker_ready
 from nyc_taxi_pipeline.warehouse.connection import read_sql, transaction
 from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore, execute
 
@@ -41,7 +42,11 @@ def run_query(store, config, topic, size, once):
             writer = writer.trigger(availableNow=True)
         else:
             writer = writer.trigger(processingTime=settings.get("trigger", kafka["trigger"]))
-        writer.start().awaitTermination()
+        query = writer.start()
+        if os.getenv("TAXI_READY_DIR"):
+            query.processAllAvailable()
+            worker_ready()
+        query.awaitTermination()
     finally:
         spark.stop()
 
@@ -63,6 +68,7 @@ def write_loop(store, config, branch, size, once):
             future.get(timeout=config["kafka"].get("ack_timeout_seconds", 30))
 
     try:
+        worker_ready()
         while True:
             if branch == "s1":
                 worked = q1_worker.prepare_alerts(store, config, size)

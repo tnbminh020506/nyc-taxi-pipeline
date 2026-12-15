@@ -1,5 +1,6 @@
 """Consume raw Kafka events and publish durable Admission decisions."""
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -17,7 +18,12 @@ def main():
     config = load_config(args.config)
     spark = build_spark("taxi-admission", **config.get("spark", {}))
     try:
-        start(spark, config, available_now=args.available_now).awaitTermination()
+        query = start(spark, config, available_now=args.available_now)
+        if os.getenv("TAXI_READY_DIR"):
+            from nyc_taxi_pipeline.shared.clock import worker_ready
+            query.processAllAvailable()
+            worker_ready()
+        query.awaitTermination()
     finally:
         spark.stop()
 

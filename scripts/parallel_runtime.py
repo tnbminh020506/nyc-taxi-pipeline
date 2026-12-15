@@ -9,12 +9,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from kafka import KafkaConsumer, TopicPartition
 
 from nyc_taxi_pipeline.ingestion.kafka_publisher import prepare_topics
 from nyc_taxi_pipeline.ingestion.hdfs_store.manifest import publish_datasets
-from nyc_taxi_pipeline.parallel_cutoff import seal
+from nyc_taxi_pipeline.parallel_cutoff import seal, writers_ready
+from nyc_taxi_pipeline.shared.clock import SharedClock
 from nyc_taxi_pipeline.warehouse.connection import transaction, read_sql
 from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore, execute, rows
 from nyc_taxi_pipeline.warehouse.zone_loader import replay_zones
@@ -48,6 +50,26 @@ def stop_worker(worker):
         except subprocess.TimeoutExpired:
             worker.kill()
             worker.wait()
+
+
+def raw_ranges(consumer, parts, beginnings):
+    ends = consumer.end_offsets(parts)
+    return [dict(topic=p.topic, partition=p.partition, offset_start=beginnings[str(p.partition)],
+                 offset_end=end) for p, end in ends.items() if end > beginnings[str(p.partition)]]
+
+
+def drained(ops, analytics, spans, policy):
+    """Stop at the current instant, drain received events, leave future schedules durable."""
+    with transaction(ops.dsn) as conn:
+        busy = rows(conn, """
+            SELECT EXISTS (SELECT FROM dispatch_state_outbox WHERE scope_id=%s)
+              OR EXISTS (SELECT FROM q2_match_work WHERE scope_id=%s)
+              OR EXISTS (SELECT FROM mvp_state a WHERE scope_id=%s AND kind='admission'
+                  AND payload->'accepted_payload'->>'event_type'='ride_requested'
+                  AND NOT EXISTS (SELECT FROM ride_requests r WHERE r.replay_id=%s
+                      AND r.request_id=a.payload->'accepted_payload'->>'request_id')) AS pending
+        """, (ops.scope_id, ops.scope_id, ops.scope_id, ops.replay_id))[0]["pending"]
+    return not busy and writers_ready(ops, analytics, spans, policy)
 
 
 def run(config, path, start, manifest, until):
@@ -87,41 +109,52 @@ def run(config, path, start, manifest, until):
             manifest = manifest or publish_datasets(config)["manifest_uri"]
             beginnings = consumer.beginning_offsets(parts)
             launch = {"manifest":manifest,"identity":identity,
-                      "beginnings":{str(p.partition):n for p,n in beginnings.items()},
-                      "wall_start":config["clock"].get("wall_start") or
-                          (datetime.now(timezone.utc)+timedelta(seconds=config["startup_lead_seconds"])).isoformat()}
+                      "beginnings":{str(p.partition):n for p,n in beginnings.items()}}
 
         subprocess.run([sys.executable,str(ROOT/"scripts/run_batch.py"),"baseline",*args,"--manifest",launch["manifest"],"--cutoff",start.isoformat()],
                        check=True)
         if first_launch:
-            launch["wall_start"] = config["clock"].get("wall_start") or (
-                datetime.now(timezone.utc) + timedelta(seconds=config["startup_lead_seconds"])).isoformat()
             operational.put("run",[("launch",launch,None,None)])
         analytical.put("run",[("launch",launch,None,None)])
         zones = replay_zones(analytical.dsn,config)
         workers = {}
         invocations = dict(commands(config,path))
+        demo = config["mode"] == "demo"
+        clock = SharedClock(operational) if demo else None
+        env = os.environ.copy()
+        if demo:
+            ready_dir = Path(stack.enter_context(TemporaryDirectory(prefix="taxi-ready-")))
+            env["TAXI_READY_DIR"] = str(ready_dir)
+            clock.initialize(start, config["clock"]["speed"], [*invocations, "replay"])
+        previous_ready = set()
+        frontier = None
+
+        def advance(through):
+            nonlocal frontier
+            frontier = through
+
         def spawn(name):
             command = list(invocations[name])
             if name == "batch":
                 command += ["--range-start",start.isoformat()]
             worker = subprocess.Popen([sys.executable,str(ROOT/"scripts"/command[0]),*command[1:]],
-                                      env={**os.environ,"WAREHOUSE_POOL_SIZE":str(config.get("pool_sizes",{}).get(name,4))})
+                                      env={**env,"WAREHOUSE_POOL_SIZE":str(config.get("pool_sizes",{}).get(name,4))})
             stack.callback(stop_worker,worker)
             workers[name] = worker
         failures = {}
         retry_at = {}
         for name in invocations:
             spawn(name)
-        clock = operational.replay_clock(config)
         stop = threading.Event()
         pool = stack.enter_context(ThreadPoolExecutor(1))
         stack.callback(stop.set)
-        replay = (pool.submit(run_replay,config,operational,clock,launch["manifest"],stop)
-                  if config["mode"] == "demo" else None)
+        replay = (pool.submit(run_replay,config,operational,clock,launch["manifest"],stop,advance,until)
+                  if demo else None)
         with transaction(analytical.dsn) as conn:
             last = rows(conn,"SELECT max(cutoff) AS cutoff FROM mvp_cutoffs WHERE scope_id=%s",(analytical.scope_id,))[0]
         cutoff = (last["cutoff"] or start) + timedelta(minutes=15)
+        stable = None
+        stopping = False
         while True:
             for name, worker in workers.items():
                 if worker.poll() is None:
@@ -135,20 +168,53 @@ def run(config, path, start, manifest, until):
                 elif time.monotonic() >= retry_at[name]:
                     spawn(name)
                     del retry_at[name]
-            if replay and replay.done():
-                replay.result()
+            if demo:
+                if replay.done():
+                    replay.result()
+                ready = {name for name, worker in workers.items()
+                         if worker.poll() is None and (ready_dir / str(worker.pid)).exists()}
+                if frontier is not None or replay.done():
+                    ready.add("replay")
+                if ready != previous_ready:
+                    state = clock.ready(ready)
+                    previous_ready = ready
+                    LOG.info("Simulation %s, ready %s/%s", state, len(ready), len(workers)+1)
+                    if state == "READY":
+                        LOG.info("Send POST /simulation/start to start replay")
+                status = clock.status()
+                if status["status"] not in ("RUNNING", "STOPPING"):
+                    time.sleep(0.2)
+                    continue
+                now = datetime.fromisoformat(status["now"])
+                if status["status"] == "STOPPING" and not stopping:
+                    stop.set()
+                    stopping = True
+                    # Do not invent confirmed coverage for a partial last window.
+                    complete = now.replace(minute=now.minute // 15 * 15,second=0,microsecond=0)
+                    until = min(until, complete) if until else complete
+                if not replay.done() and (stopping or frontier is None or frontier < cutoff):
+                    time.sleep(0.1)
+                    continue
+            else:
+                now = datetime.now(timezone.utc)
             if until and cutoff > until:
                 with transaction(analytical.dsn) as conn:
-                    if rows(conn,"SELECT 1 FROM batch_runs WHERE scope_id=%s AND cutoff=%s AND publication_status='published'",
-                            (analytical.scope_id,until)):
-                        return 0
-            elif (clock.now() if replay else datetime.now(timezone.utc)) >= cutoff:
+                    done = until <= start or rows(conn,"SELECT 1 FROM batch_runs WHERE scope_id=%s AND cutoff=%s AND publication_status='published'",
+                                                    (analytical.scope_id,until))
+                if done:
+                    if demo:
+                        spans = raw_ranges(consumer, parts, launch["beginnings"])
+                        if stable != spans or not drained(operational, analytical, spans, config["admission_policy_version"]):
+                            stable = spans
+                            time.sleep(1)
+                            continue
+                        clock.finish()
+                    return 0
+            elif now >= cutoff:
                 key = cutoff.isoformat()
                 pin = operational.get("parallel_pin",key)
                 if pin is None:
-                    ends = consumer.end_offsets(parts)
-                    pin = [{"topic":p.topic,"partition":p.partition,"offset_start":launch["beginnings"][str(p.partition)],
-                            "offset_end":ends[p]} for p in parts if ends[p] > launch["beginnings"][str(p.partition)]]
+                    pin = raw_ranges(consumer, parts, launch["beginnings"])
                     operational.put("parallel_pin",[(key,pin,None,None)],replace=True)
                 state = seal(config,operational,analytical,start,cutoff,pin,zones)
                 if state is not None:
@@ -158,8 +224,6 @@ def run(config, path, start, manifest, until):
                         # Include requests accepted while pending, or a pickup resolving an early dropoff.
                         previous = tuple((r["partition"],r["offset_end"]) for r in pin)
                         operational.put("parallel_pin_history",[((key,previous),pin,None,None)])
-                        ends = consumer.end_offsets(parts)
-                        extended = [{"topic":p.topic,"partition":p.partition,"offset_start":launch["beginnings"][str(p.partition)],
-                                     "offset_end":ends[p]} for p in parts if ends[p] > launch["beginnings"][str(p.partition)]]
+                        extended = raw_ranges(consumer, parts, launch["beginnings"])
                         operational.put("parallel_pin",[(key,extended,None,None)],replace=True)
-            stop.wait(2)
+            time.sleep(0.5 if demo else 2)

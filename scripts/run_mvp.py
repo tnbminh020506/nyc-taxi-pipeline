@@ -34,13 +34,19 @@ from nyc_taxi_pipeline.warehouse.zone_loader import load_manifest_zones
 LOG = logging.getLogger(__name__)
 
 
-def run_replay(config, store, clock, manifest_uri, stop):
+def run_replay(config, store, clock, manifest_uri, stop, progress=None, until=None):
     if store.get("run", "replay_done"):
         return
     with TaxiPublisher.from_config(config) as publisher, WebHDFS(config) as hdfs:
         source = iter_requests(hdfs, manifest_uri, store.replay_id, store.scope_id,
                                seed=config["replay"]["coordinate_seed"])
-        count = publish_replay(source, publisher, clock, stop=stop)
+        if progress:
+            from itertools import takewhile
+            if not publisher.producer.partitions_for(publisher.topic):
+                raise RuntimeError("Replay producer could not load the raw topic")
+            if until:
+                source = takewhile(lambda e: parse_iso_timestamp(e["event_at"]) < until, source)
+        count = publish_replay(source, publisher, clock, stop=stop, progress=progress)
     if not stop.is_set():
         store.put("run", [("replay_done", {"request_count": count}, None, None)])
 

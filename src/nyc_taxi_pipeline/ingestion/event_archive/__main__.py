@@ -11,6 +11,7 @@ from nyc_taxi_pipeline.ingestion.cli import config_parser
 from nyc_taxi_pipeline.ingestion.config import hdfs_root, load_config, warehouse_repository
 from nyc_taxi_pipeline.ingestion.event_archive import archive_journal, archive_poll, publish_snapshot
 from nyc_taxi_pipeline.ingestion.hdfs_store import WebHDFS
+from nyc_taxi_pipeline.shared.clock import worker_ready
 
 
 def main():
@@ -52,9 +53,13 @@ def main():
                                fetch_min_bytes=archive.get("fetch_min_bytes", 65536),
                                enable_auto_commit=False, auto_offset_reset="earliest")) as consumer:
                 last_report = 0
+                ready = False
                 while True:
                     for receipt in archive_poll(consumer, store, root, repository=repository, max_records=limit):
                         print(json.dumps({k: receipt[k] for k in ("kind","row_count","receipt_uri")}), flush=True)
+                    if not ready and consumer.assignment():
+                        worker_ready()
+                        ready = True
                     if time.monotonic() - last_report >= 30:
                         ends = consumer.end_offsets(list(consumer.assignment()))
                         lag = sum(max(0, end - consumer.position(tp)) for tp, end in ends.items())
@@ -67,8 +72,12 @@ def main():
             if type(lease) is not int or lease <= 0:
                 raise ValueError("archive.journal_lease_seconds must be positive")
             last_report = 0
+            ready = False
             while True:
                 receipts = archive_journal(repository, store, root, limit=limit, lease_seconds=lease)
+                if not ready:
+                    worker_ready()
+                    ready = True
                 for receipt in receipts:
                     print(json.dumps({k: receipt[k] for k in ("kind","row_count","receipt_uri")}), flush=True)
                 if hasattr(repository, "admission_backlog") and time.monotonic() - last_report >= 30:
