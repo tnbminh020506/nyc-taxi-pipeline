@@ -1,6 +1,7 @@
 """Archive Kafka events, drain the warehouse journal, or pin a batch snapshot."""
 
 from contextlib import closing
+from datetime import datetime, timezone
 import json
 import time
 from pathlib import Path
@@ -52,26 +53,29 @@ def main():
                                group_id=archive.get("group_id", f"taxi-event-archive-v3.{scope}.{replay}"),
                                fetch_min_bytes=archive.get("fetch_min_bytes", 65536),
                                enable_auto_commit=False, auto_offset_reset="earliest")) as consumer:
-                last_report = 0
+                last_report, archived = time.monotonic(), 0
                 ready = False
                 while True:
                     for receipt in archive_poll(consumer, store, root, repository=repository, max_records=limit):
+                        archived += receipt["row_count"]
                         print(json.dumps({k: receipt[k] for k in ("kind","row_count","receipt_uri")}), flush=True)
                     if not ready and consumer.assignment():
                         worker_ready()
                         ready = True
-                    if time.monotonic() - last_report >= 30:
+                    elapsed = time.monotonic() - last_report
+                    if elapsed >= 30 or args.once:
                         ends = consumer.end_offsets(list(consumer.assignment()))
                         lag = sum(max(0, end - consumer.position(tp)) for tp, end in ends.items())
-                        print(json.dumps({"archive_raw_backlog": lag}), flush=True)
-                        last_report = time.monotonic()
+                        print(json.dumps({"at": datetime.now(timezone.utc).isoformat(), "archive_raw_backlog": lag,
+                                          "records_per_second": archived / elapsed}), flush=True)
+                        last_report, archived = time.monotonic(), 0
                     if args.once:
                         return
         else:
             lease = archive.get("journal_lease_seconds", 90)
             if type(lease) is not int or lease <= 0:
                 raise ValueError("archive.journal_lease_seconds must be positive")
-            last_report = 0
+            last_report, archived = time.monotonic(), 0
             ready = False
             while True:
                 receipts = archive_journal(repository, store, root, limit=limit, lease_seconds=lease)
@@ -79,10 +83,14 @@ def main():
                     worker_ready()
                     ready = True
                 for receipt in receipts:
+                    archived += receipt["row_count"]
                     print(json.dumps({k: receipt[k] for k in ("kind","row_count","receipt_uri")}), flush=True)
-                if hasattr(repository, "admission_backlog") and time.monotonic() - last_report >= 30:
-                    print(json.dumps({"archive_decision_backlog": repository.admission_backlog()}), flush=True)
-                    last_report = time.monotonic()
+                elapsed = time.monotonic() - last_report
+                if hasattr(repository, "admission_backlog") and (elapsed >= 30 or args.once):
+                    print(json.dumps({"at": datetime.now(timezone.utc).isoformat(),
+                                      "archive_decision_backlog": repository.admission_backlog(),
+                                      "records_per_second": archived / elapsed}), flush=True)
+                    last_report, archived = time.monotonic(), 0
                 if args.once:
                     return
                 if not receipts:

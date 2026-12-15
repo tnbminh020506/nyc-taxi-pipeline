@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from nyc_taxi_pipeline.ingestion.config import hdfs_root, load_config
 from nyc_taxi_pipeline.pipeline.stream import q1_worker
 from nyc_taxi_pipeline.shared.clock import worker_ready
 from nyc_taxi_pipeline.warehouse.connection import read_sql, transaction
-from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore, execute
+from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore, execute, rows
 
 
 def run_query(store, config, topic, size, once):
@@ -72,13 +73,15 @@ def write_loop(store, config, branch, size, once):
 
     try:
         worker_ready()
+        delivered = 0
+        reported = time.monotonic()
         while True:
             if branch == "s1":
                 worked = q1_worker.prepare_alerts(store, config, size)
                 if worked:
                     from kafka.errors import KafkaError
                     try:
-                        q1_worker.deliver_alerts(store, publish)
+                        delivered += q1_worker.deliver_alerts(store, publish)
                     except KafkaError:
                         if once:
                             raise
@@ -87,6 +90,17 @@ def write_loop(store, config, branch, size, once):
                         time.sleep(1)
             else:
                 worked = q1_worker.lifecycle_step(store, size)
+                delivered += worked
+            elapsed = time.monotonic() - reported
+            if elapsed >= 10:
+                with transaction(store.dsn) as conn:
+                    lag = rows(conn, """
+                        SELECT count(*) AS n FROM q1_delivery d JOIN q1_work w ON w.id=d.work_id
+                        WHERE NOT d.done AND d.branch=%s AND w.scope_id=%s AND w.replay_id=%s
+                    """, (branch, store.scope_id, store.replay_id))[0]["n"]
+                print(json.dumps({"at": datetime.now(timezone.utc).isoformat(), "role": branch,
+                                  "records_per_second": delivered / elapsed, "pending": lag}), flush=True)
+                delivered, reported = 0, time.monotonic()
             if not worked:
                 if once:
                     return

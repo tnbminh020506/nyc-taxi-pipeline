@@ -124,7 +124,9 @@ def customer_page(store, api, policy, executor, now, active, cursor, limit):
     def submit(pair):
         if active():
             send_decision(api, store.replay_id, *pair)
+            return 1
+        return 0
 
     actions = [(row, action) for row in page if (action := policy.decide(row, now))]
-    list(executor.map(submit, actions))
-    return page[-1]["request_id"] if len(page) == limit else ""
+    attempted = sum(executor.map(submit, actions))
+    return (page[-1]["request_id"] if len(page) == limit else ""), attempted

@@ -28,7 +28,7 @@ def emit_state(store, producer, topic, limit):
             future.get(timeout=30)
         if records:
             execute(conn,"DELETE FROM dispatch_state_outbox WHERE sequence=ANY(%s)", ([r["sequence"] for r in records],))
-        return bool(records)
+        return len(records)
 
 
 def save_schedule(conn, store, record, pickup):
@@ -149,11 +149,14 @@ def main(argv=None):
                 repository.expire_requests(store.replay_id, instant)
                 next_expiry_check = time.monotonic() + tick_ms / 1000
             if role == "customer":
-                cursor = customer_page(store, api_url, policy, pool, now(), active, cursor, limit)
+                cursor, decisions = customer_page(store, api_url, policy, pool, now(), active, cursor, limit)
+                consumed += decisions
                 if not cursor and not args.once:
                     time.sleep(0.05)
             elif role == "outbox":
-                if not emit_state(store,publisher.producer,state,limit) and not args.once:
+                emitted = emit_state(store,publisher.producer,state,limit)
+                consumed += emitted
+                if not emitted and not args.once:
                     time.sleep(0.1)
             else:
                 batches = pending or consumer.poll(timeout_ms=tick_ms if role == "intake" else 100,max_records=limit)
@@ -189,13 +192,6 @@ def main(argv=None):
                 if batches:
                     consumer.commit()
                     consumed += sum(map(len, batches.values()))
-                elapsed = time.monotonic() - reported
-                if elapsed >= 10:
-                    ends = consumer.end_offsets(consumer.assignment())
-                    lag = sum(max(0, end - consumer.position(tp)) for tp, end in ends.items())
-                    print(json.dumps({"at": datetime.now(timezone.utc).isoformat(), "role": role,
-                                      "records_per_second": consumed / elapsed, "lag": lag}), flush=True)
-                    reported, consumed = time.monotonic(), 0
                 if role == "q2":
                     for _ in range(limit):
                         if not active() or not h3_matching.propose_one(store,api_url,now(),session):
@@ -204,6 +200,19 @@ def main(argv=None):
                     for _ in range(limit):
                         if not active() or not publish_dropoff(schedule,publisher,clock):
                             break
+            elapsed = time.monotonic() - reported
+            if elapsed >= 10:
+                sample = {"at": datetime.now(timezone.utc).isoformat(), "role": role}
+                if consumer is not None:
+                    ends = consumer.end_offsets(consumer.assignment())
+                    sample["lag"] = sum(max(0, end - consumer.position(tp)) for tp, end in ends.items())
+                elif role == "outbox":
+                    with transaction(store.dsn) as conn:
+                        sample["pending"] = rows(conn, "SELECT count(*) AS n FROM dispatch_state_outbox WHERE scope_id=%s",
+                                                 (store.scope_id,))[0]["n"]
+                sample["decisions_per_second" if role == "customer" else "records_per_second"] = consumed / elapsed
+                print(json.dumps(sample), flush=True)
+                reported, consumed = time.monotonic(), 0
             if args.once:
                 break
 
