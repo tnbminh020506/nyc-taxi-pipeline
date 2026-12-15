@@ -8,7 +8,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -17,6 +17,7 @@ from kafka import KafkaConsumer, TopicPartition
 from nyc_taxi_pipeline.ingestion.kafka_publisher import prepare_topics
 from nyc_taxi_pipeline.ingestion.hdfs_store.manifest import publish_datasets
 from nyc_taxi_pipeline.parallel_cutoff import seal, writers_ready
+from nyc_taxi_pipeline.replay_coordinator import WINDOW
 from nyc_taxi_pipeline.shared.clock import SharedClock
 from nyc_taxi_pipeline.warehouse.connection import transaction, read_sql
 from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore, execute, rows
@@ -128,14 +129,38 @@ def write_summary(directory, ops, analytics, clock, failures, elapsed):
         """, (ops.scope_id, ops.replay_id))
     published = [b for b in summary["batches"] if b["publication_status"] == "published"]
     if published:
-        start = published[-1]["cutoff"] - timedelta(minutes=15)
+        start = published[-1]["cutoff"] - WINDOW
         result = StreamRepository(analytics, None).read_reconciliation(ops.scope_id, start)
         summary["last_window"] = {k: result[k] for k in ("window_start", "reconciliation_status", "global")}
     (directory / "summary.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
     LOG.info("Requests %s, trips %s, backlog %s", summary["requests"], summary["trips"], summary["backlog"])
 
 
-def run(config, path, start, manifest, until):
+def floor_window(instant):
+    return instant.replace(minute=instant.minute // 15 * 15, second=0, microsecond=0)
+
+
+def coverage_start(start):
+    aligned = floor_window(start)
+    return aligned if aligned == start else aligned + WINDOW
+
+
+def pending_windows(analytics, first, end):
+    """A successful later batch does not cover a failed earlier publication."""
+    last = floor_window(end)
+    if last <= first:
+        return 0
+    with transaction(analytics.dsn) as conn:
+        return rows(conn, """
+            SELECT count(*) AS pending
+            FROM generate_series(%s::timestamptz,%s::timestamptz,interval '15 minutes') AS t(cutoff)
+            WHERE NOT EXISTS (SELECT 1 FROM batch_runs b
+                WHERE b.scope_id=%s AND b.replay_id=%s AND b.cutoff=t.cutoff
+                  AND b.publication_status='published')
+        """, (first + WINDOW, last, analytics.scope_id, analytics.replay_id))[0]["pending"]
+
+
+def run(config, path, start, manifest, until, *, auto_start=False):
     from scripts.run_mvp import run_replay
 
     if config["mode"] not in ("demo","live"):
@@ -175,9 +200,12 @@ def run(config, path, start, manifest, until):
             launch = {"manifest":manifest,"identity":identity,
                       "beginnings":{str(p.partition):n for p,n in beginnings.items()}}
 
+        # Keep the clock and raw replay exact, but publish only whole windows.
+        first = coverage_start(start)
         LOG.info("Preparing baseline before worker startup")
         with (directory / "baseline.log").open("a") as output:
-            subprocess.run([sys.executable,str(ROOT/"scripts/run_batch.py"),"baseline",*args,"--manifest",launch["manifest"],"--cutoff",start.isoformat()],
+            subprocess.run([sys.executable, str(ROOT / "scripts/run_batch.py"), "baseline", *args,
+                            "--manifest", launch["manifest"], "--cutoff", floor_window(start).isoformat()],
                            check=True, stdout=output, stderr=subprocess.STDOUT)
         if first_launch:
             operational.put("run",[("launch",launch,None,None)])
@@ -202,7 +230,7 @@ def run(config, path, start, manifest, until):
         def spawn(name):
             command = list(invocations[name])
             if name == "batch":
-                command += ["--range-start",start.isoformat()]
+                command += ["--range-start",first.isoformat()]
             with (directory / f"{name}.log").open("a") as output:
                 worker = subprocess.Popen([sys.executable,str(ROOT/"scripts"/command[0]),*command[1:]],
                                           stdout=output, stderr=subprocess.STDOUT,
@@ -220,9 +248,10 @@ def run(config, path, start, manifest, until):
                   if demo else None)
         with transaction(analytical.dsn) as conn:
             last = rows(conn,"SELECT max(cutoff) AS cutoff FROM mvp_cutoffs WHERE scope_id=%s",(analytical.scope_id,))[0]
-        cutoff = (last["cutoff"] or start) + timedelta(minutes=15)
+        cutoff = (last["cutoff"] or first) + WINDOW
         stable = None
         stopping = False
+        next_progress = 0
         while True:
             for name, worker in workers.items():
                 if worker.poll() is None:
@@ -247,20 +276,29 @@ def run(config, path, start, manifest, until):
                     state = clock.ready(ready)
                     previous_ready = ready
                     LOG.info("Simulation %s, ready %s/%s", state, len(ready), len(workers)+1)
-                    if state == "READY":
+                    if state == "READY" and auto_start:
+                        clock.command("start")
+                        LOG.info("E2E started at %gx through %s", config["clock"]["speed"], until)
+                    elif state == "READY":
                         LOG.info("Send POST /simulation/start to start replay")
                 status = clock.status()
                 if status["status"] not in ("RUNNING", "STOPPING"):
                     time.sleep(0.2)
                     continue
                 now = datetime.fromisoformat(status["now"])
+                if auto_start and time.monotonic() >= next_progress:
+                    phase = "Draining" if now >= until else "Replaying TLC"
+                    expected = max(0, (until - first) // WINDOW)
+                    published = expected - pending_windows(analytical, first, until)
+                    LOG.info("%s | clock %s | Batch %d/%d", phase, now, published, expected)
+                    next_progress = time.monotonic() + 20
                 if status["status"] == "STOPPING" and not stopping:
                     stop.set()
                     stopping = True
                     # Do not invent confirmed coverage for a partial last window.
                     # If the source is behind, only buckets it crossed after Kafka ACKs are complete.
                     through = now if operational.get("run", "replay_done") else min(now, frontier or start)
-                    complete = through.replace(minute=through.minute // 15 * 15,second=0,microsecond=0)
+                    complete = floor_window(through)
                     until = min(until, complete) if until else complete
                 if not replay.done() and (stopping or frontier is None or frontier < cutoff):
                     time.sleep(0.1)
@@ -268,10 +306,7 @@ def run(config, path, start, manifest, until):
             else:
                 now = datetime.now(timezone.utc)
             if until and cutoff > until:
-                with transaction(analytical.dsn) as conn:
-                    done = until <= start or rows(conn,"SELECT 1 FROM batch_runs WHERE scope_id=%s AND cutoff=%s AND publication_status='published'",
-                                                    (analytical.scope_id,until))
-                if done:
+                if now >= until and not pending_windows(analytical, first, until):
                     if demo:
                         spans = raw_ranges(consumer, parts, launch["beginnings"])
                         if stable != spans or not drained(operational, analytical, spans, config["admission_policy_version"], now):
@@ -280,6 +315,8 @@ def run(config, path, start, manifest, until):
                             continue
                         clock.finish()
                     write_summary(directory, operational, analytical, clock, failures, time.monotonic()-started)
+                    if auto_start:
+                        LOG.info("Finished. Run docker compose run --rm report --replay-id %s", operational.replay_id)
                     return 0
             elif now >= cutoff:
                 key = cutoff.isoformat()
@@ -287,11 +324,11 @@ def run(config, path, start, manifest, until):
                 if pin is None:
                     pin = raw_ranges(consumer, parts, launch["beginnings"])
                     operational.put("parallel_pin",[(key,pin,None,None)],replace=True)
-                state = seal(config,operational,analytical,start,cutoff,pin,zones)
+                state = seal(config,operational,analytical,first,cutoff,pin,zones)
                 if state is not None:
                     if state:
                         LOG.info("Published Q1 cutoff %s", cutoff)
-                        cutoff += timedelta(minutes=15)
+                        cutoff += WINDOW
                     else:
                         # Include requests accepted while pending, or a pickup resolving an early dropoff.
                         previous = tuple((r["partition"],r["offset_end"]) for r in pin)

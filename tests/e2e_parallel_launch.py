@@ -41,6 +41,64 @@ def test_clock_controls():
             transition(running, "speed", wall, speed)
 
 
+def test_tlc_cli_creates_isolated_runs_after_ready(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from scripts import run_mvp, parallel_runtime
+    from nyc_taxi_pipeline.ingestion.config import dataset_ranges
+
+    base = run_mvp.ROOT / "configs/parallel.example.yaml"
+    monkeypatch.setattr(run_mvp, "ROOT", tmp_path)
+    launches = []
+
+    def capture(config, path, start, manifest, until, *, auto_start):
+        assert auto_start and manifest is None and load_config(path) == config
+        assert path.parent.name == config["replay"]["replay_id"] == config["replay"]["scope_id"]
+        assert config["source"]["kind"] == "tlc_parquet"
+        assert (start, until) == dataset_ranges(config)["replay"]
+        launches.append(config)
+
+    monkeypatch.setattr(parallel_runtime, "run", capture)
+    args = ["--e2e", "--config", str(base)]
+    run_mvp.main(args)
+    run_mvp.main(args + ["--start", "2025-03-15T08:00:00-04:00", "--speed", "30", "--duration", "300"])
+    default, other = launches
+    assert default["clock"]["speed"] == 60
+    assert dataset_ranges(default) == dataset_ranges(load_config(base))
+    assert default["baseline_scope_id"] != other["baseline_scope_id"]
+    assert other["q1"]["checkpoint"] is None
+    assert default["archive"]["group_id"] != other["archive"]["group_id"]
+    for key in ("topic", "accepted_topic", "state_topic", "alerts_topic"):
+        assert default["kafka"][key] != other["kafka"][key]
+    ranges = dataset_ranges(other)
+    assert other["clock"]["speed"] == 30
+    assert ranges["replay"][1] - ranges["replay"][0] == timedelta(hours=2, minutes=30)
+    # 08:00 in New York lies on different sides of DST for history and replay.
+    assert ranges["history"][0].isoformat() == "2025-03-01T13:00:00+00:00"
+    assert ranges["replay"][0].isoformat() == "2025-03-15T12:00:00+00:00"
+    assert other["source"]["source_version"] == "2025-03"
+
+
+def test_tlc_cli_rejects_invalid_timing_before_launch():
+    import pytest
+    from scripts.run_mvp import main
+
+    for args in (["--speed", "nan"], ["--duration", "-1"], ["--speed", "0"],
+                 ["--start", "2025-03-15T08:00:00"], ["--until", "2025-03-15T09:00:00-04:00"]):
+        with pytest.raises(SystemExit) as exc:
+            main(["--e2e", *args])
+        assert exc.value.code == 2
+
+
+def test_only_whole_windows_are_published():
+    from datetime import datetime, timedelta, timezone
+    from scripts.parallel_runtime import coverage_start, floor_window
+
+    start = datetime(2025, 1, 20, 13, tzinfo=timezone.utc)
+    assert coverage_start(start) == start
+    assert coverage_start(start + timedelta(minutes=1)) == start + timedelta(minutes=15)
+    assert floor_window(start + timedelta(minutes=44)) == start + timedelta(minutes=30)
+
+
 def main(manual_stop=False):
     config=load_config("configs/parallel.example.yaml")
     tag=uuid4().hex[:12]
