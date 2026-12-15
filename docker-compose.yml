@@ -35,7 +35,7 @@ services:
       timeout: 3s
       retries: 20
 
-  mvp:
+  mvp: &mvp
     build:
       context: docker/spark
       additional_contexts:
@@ -65,6 +65,25 @@ services:
     ports:
       - '127.0.0.1:8080:8080'
     command: ["python", "scripts/run_mvp.py", "--config", "configs/parallel.example.yaml"]
+
+  # One-off commands share the MVP image and never start on a plain compose up.
+  e2e: &cli
+    <<: *mvp
+    profiles: ["tools"]
+    image: ${COMPOSE_PROJECT_NAME}-mvp
+    pull_policy: never
+    ports: []
+    entrypoint: ["python", "scripts/run_mvp.py", "--e2e"]
+    command: []
+
+  report:
+    <<: *cli
+    depends_on:
+      postgres:
+        condition: service_healthy
+      analytics:
+        condition: service_healthy
+    entrypoint: ["python", "scripts/run_report.py"]
 
 volumes:
   analytics-data:

@@ -4,7 +4,49 @@ Workspace chia việc cho hệ thống nhu cầu đặt xe và ghép xe NYC: **b
 
 Bắt đầu từ [bản đồ giao việc](docs/guide/README.md), [sơ đồ tổng thể](docs/guide/giao-viec-demo-taxi.md) và [hợp đồng chung](docs/guide/contracts.md).
 
-## Chạy kiến trúc song song
+## Chạy E2E với dữ liệu TLC thật
+
+Từ thư mục có `docker-compose.yml`, chạy lần lượt hai lệnh sau.
+
+```powershell
+docker compose run --rm e2e
+docker compose run --rm report
+```
+
+Lệnh đầu khởi động các dịch vụ cần thiết, tải dữ liệu Yellow Taxi, chuẩn bị baseline và chờ tất cả worker báo `READY`. Đồng hồ tự chạy **120 giây ở tốc độ 60×**, tương ứng 08:00–10:00 ngày 20/01/2025 theo giờ New York. Request lấy từ TLC. Các quyết định của khách, đón và trả khách do simulator phát. Khi đồng hồ dừng, hệ thống xử lý nốt dữ liệu đã nhận và đợi Batch công bố đủ 8 cửa sổ. Thời gian chuẩn bị và chờ công bố nằm ngoài 120 giây.
+
+Mỗi lần chạy tạo ID riêng cho phiên, topic Kafka, nhóm consumer và checkpoint. Có thể chạy lại mà không xóa volume hay chỉnh YAML. Xem ID trong terminal và cấu hình, log, `summary.json` trong `output/runs/<replay_id>/`. Các dịch vụ hạ tầng tiếp tục chạy khi lệnh kết thúc.
+
+### Thay đổi thời gian
+
+Mỗi dòng dưới đây chạy một phiên mới. `--duration` tính bằng giây thực sau READY, `--speed` là số giây nghiệp vụ trong một giây thực. `--start` nhận thời điểm ISO 8601 kèm độ lệch UTC.
+
+```powershell
+docker compose run --rm e2e --duration 300 --speed 30
+docker compose run --rm e2e --start 2025-03-15T08:00:00-04:00 --duration 120 --speed 60
+```
+
+Thời điểm kết thúc bằng thời điểm bắt đầu cộng `duration × speed` giây. Hệ thống chọn các file TLC theo tháng ở New York. Khi đổi ngày chạy, khoảng lịch sử cũng dịch theo lịch địa phương. Với cấu hình mặc định, lịch sử bắt đầu trước 14 ngày ở đầu khung 15 phút tương ứng và kéo dài 2 giờ. Nếu chạy lệch mốc 15 phút, các phần cửa sổ chưa trọn ở đầu và cuối vẫn mở. Ví dụ chạy 08:02–08:46 chỉ đối soát hai cửa sổ 08:15–08:30 và 08:30–08:45.
+
+### Tra cứu kết quả
+
+`report` mặc định chọn phiên TLC mới nhất trong kho, hiển thị ID và trạng thái. Lệnh chỉ cần hai dịch vụ PostgreSQL. Dùng `--replay-id` để xem lại một phiên cụ thể.
+
+| Lệnh | Nội dung |
+|---|---|
+| `docker compose run --rm report requests` | Số khách theo trạng thái và lượt gia hạn |
+| `docker compose run --rm report trips` | Chuyến ghép, đi riêng, đang chạy, hoàn tất và đã hủy |
+| `docker compose run --rm report matching` | Kết quả đề xuất ghép và số lần gia hạn |
+| `docker compose run --rm report admission` | Số sự kiện theo quyết định và lý do |
+| `docker compose run --rm report batch` | Công bố từng cửa sổ, độ phủ, trạng thái B1–B3 và thời gian xử lý |
+| `docker compose run --rm report reconcile` | Năm chỉ số Batch/Stream cho toàn hệ thống theo từng cửa sổ và tổng |
+| `docker compose run --rm report reconcile --zone 161` | Đối soát riêng vùng 161 |
+| `docker compose run --rm report performance` | Tốc độ Spark, độ trễ Kafka, p95/p99 API và hàng đợi khi dừng |
+| `docker compose run --rm report --replay-id tlc-20261215-104252` | Báo cáo tổng hợp của một phiên theo ID |
+
+`requests` và `trips` phản ánh trạng thái vận hành ở 3A. Một chuyến ghép hoàn tất có thể trả hai khách. `reconcile` so sánh các sự kiện trong cửa sổ nửa mở `[đầu, cuối)` ở 3B. Sự kiện đúng mốc kết thúc thuộc cửa sổ tiếp theo. Các ô hiện theo thứ tự **Batch/Stream**. Dấu `-` biểu thị thiếu số liệu, `pending` là chưa đủ bằng chứng, `equal` là khớp và `mismatch` là có sai lệch.
+
+## Điều khiển kiến trúc song song bằng API
 
 ```sh
 docker compose up -d --build mvp
@@ -17,7 +59,7 @@ Compose dùng `configs/parallel.example.yaml` cho demo. PostgreSQL/PostGIS 3A �
 
 Supervisor chuẩn bị dữ liệu, baseline, Spark, các consumer và simulator. Đồng hồ đứng yên cho đến khi log báo `READY` và API nhận lệnh Start. Nhấn Ctrl+C để thoát màn hình theo dõi log. Các container đã chạy nền tiếp tục hoạt động.
 
-Ví dụ PowerShell chạy 120 giây thực ở tốc độ 60× sau khi hệ thống sẵn sàng.
+Ví dụ PowerShell để chủ động bắt đầu và dừng phiên thủ công sau khi hệ thống sẵn sàng.
 
 ```powershell
 $sim = 'http://127.0.0.1:8080/simulation'
@@ -33,7 +75,7 @@ Invoke-RestMethod -Method Post -Uri "$sim/stop"
 
 Xem `output/runs/<replay_id>/` trên máy host. `supervisor.log` ghi quá trình khởi động và các mốc chốt, từng worker có file `.log` riêng. `admission.jsonl` và `q1.jsonl` ghi số dòng, tốc độ, thời gian từng nhịp Spark và độ trễ offset Kafka. Các log S1, S2, Q2, outbox và Archive ghi tốc độ xử lý và công việc còn chờ. `customer.log` ghi số lần thử gửi quyết định mỗi giây. `api.log` ghi thời gian xử lý từng yêu cầu. Sau khi dừng bình thường, `summary.json` tổng hợp quyết định Admission, số request và chuyến theo trạng thái, lượng việc còn chờ, các lần công bố Batch và đối soát cửa sổ gần nhất. Có thể tiếp tục truy vấn SQL khi container `mvp` đã dừng.
 
-Để chạy phiên mới sau `STOPPED`, đổi `replay.scope_id`, `replay.replay_id`, các topic Kafka và `archive.group_id` trong cấu hình. Giữ nguyên các giá trị này khi khởi động lại phiên bị gián đoạn. Demo mặc định tạo topic với hai partition và đặt trigger hai giây. Các topic đã tồn tại giữ nguyên số partition.
+Riêng khi điều khiển `mvp` thủ công, để chạy phiên mới sau `STOPPED`, đổi `replay.scope_id`, `replay.replay_id`, các topic Kafka và `archive.group_id` trong cấu hình. Giữ nguyên các giá trị này khi khởi động lại phiên bị gián đoạn. Demo mặc định tạo topic với hai partition và đặt trigger hai giây. Các topic đã tồn tại giữ nguyên số partition.
 
 | Tiến trình | Dữ liệu đọc | Đầu ra bền |
 | --- | --- | --- |
