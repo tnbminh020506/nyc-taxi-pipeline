@@ -122,6 +122,13 @@ def test_report_skips_partial_windows_and_uses_published_global_counts(monkeypat
     report.reconcile(store, ends, 1)
     assert "pending" in capsys.readouterr().out
 
+    # A missing zero row must remain visible even when the global counts agree.
+    evidence["rows"].append({"zone_id": 265, "reconciliation_status": "mismatch",
+                             "reconciliation_reason": "missing_stream_row"})
+    report.reconcile(store, ends, None)
+    output = " ".join(capsys.readouterr().out.split())
+    assert "equal" in output and "265 mismatch missing_stream_row" in output
+
     # Opposing differences in two windows cannot cancel out the mismatch.
     def comparison(self, scope, lo):
         pair = dict(counts, batch_request_count=2, stream_request_count=1 if lo == start else 3,

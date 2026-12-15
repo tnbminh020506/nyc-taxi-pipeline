@@ -104,13 +104,15 @@ def cutoffs(start, end):
 def reconcile(store, ends, zone):
     repo = StreamRepository(store, None)
     results = []
+    issues = []
     for end in ends:
         answer = repo.read_reconciliation(store.scope_id, end - WINDOW)
         if zone is None:
             counts = answer["global"]  # A trip may finish in two zones at the same instant.
-            issues = Counter(r["reconciliation_status"] for r in answer["rows"] if r["reconciliation_status"] != "equal")
-            if issues and (counts["reconciliation_status"] != "pending" or "mismatch" in issues):
-                print(f"{local(end)}   Vùng cần kiểm tra   " + "   ".join(f"{k}={n}" for k, n in issues.items()))
+            for row in answer["rows"]:
+                state = row["reconciliation_status"]
+                if state == "mismatch" or (state == "pending" and counts["reconciliation_status"] != "pending"):
+                    issues.append((local(end), row["zone_id"], state, row["reconciliation_reason"]))
         else:
             counts = next((r for r in answer["rows"] if r["zone_id"] == zone), {})
         results.append((local(end), counts))
@@ -131,6 +133,8 @@ def reconcile(store, ends, zone):
     area = f"vùng {zone}" if zone else "toàn hệ thống"
     table(f"Đối soát {area} (Batch/Stream)", ["Cuối cửa sổ (NYC)", "Request", "Pickup",
           "Dropoff", "Completed", "Shared", "Kết quả"], data)
+    if issues:
+        table("Vùng cần kiểm tra", ["Cuối cửa sổ (NYC)", "Vùng", "Kết quả", "Lý do"], issues)
 
 
 def publications(store, section, start, end, zone):

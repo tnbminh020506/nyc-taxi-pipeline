@@ -46,6 +46,8 @@ Thời điểm kết thúc bằng thời điểm bắt đầu cộng `duration �
 
 `requests` và `trips` phản ánh trạng thái vận hành ở 3A. Một chuyến ghép hoàn tất có thể trả hai khách. `reconcile` so sánh các sự kiện trong cửa sổ nửa mở `[đầu, cuối)` ở 3B. Sự kiện đúng mốc kết thúc thuộc cửa sổ tiếp theo. Các ô hiện theo thứ tự **Batch/Stream**. Dấu `-` biểu thị thiếu số liệu, `pending` là chưa đủ bằng chứng, `equal` là khớp và `mismatch` là có sai lệch.
 
+Tổng toàn hệ thống có thể khớp dù một vùng thiếu dòng dữ liệu. Khi đó bảng **Vùng cần kiểm tra** cho biết mốc thời gian, mã vùng và lý do. Dùng `report reconcile --zone` với mã vùng này để xem chi tiết.
+
 ## Điều khiển kiến trúc song song bằng API
 
 ```sh
