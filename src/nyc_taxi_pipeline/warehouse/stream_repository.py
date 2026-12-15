@@ -15,6 +15,21 @@ def timed_payload(row, field):
     return {**row["payload"], field: row["event_at"]}
 
 
+def _global_reconciliation(run):
+    """Compare two independent per-cutoff totals. Never infer a trip total from zones."""
+    batch, stream = run.get("batch_global"), run.get("stream_global")
+    if batch is None or stream is None:
+        return {"reconciliation_status": "pending", "reconciliation_reason": "awaiting_global_evidence"}
+    result = {}
+    for name in traffic_view.MINUTE_COUNTS:
+        left, right = batch.get(name), stream.get(name)
+        result["batch_" + name], result["stream_" + name] = left, right
+        result["delta_" + name] = None if left is None or right is None else right - left
+    equal = all(result["delta_" + name] == 0 for name in traffic_view.MINUTE_COUNTS)
+    return {**result, "reconciliation_status": "equal" if equal else "mismatch",
+            "reconciliation_reason": "exact_match" if equal else "count_divergence"}
+
+
 def baseline_snapshot(row):
     snapshot = {key: row.get(key) for key in SNAPSHOT_COLUMNS}
     for kind in ("all_days", "same_weekday"):
@@ -203,8 +218,13 @@ class StreamRepository:
     def read_reconciliation(self, scope, start):
         with transaction(self.store.dsn) as conn:
             runs = rows(conn, """
-                SELECT batch_version FROM batch_runs WHERE scope_id = %s AND cutoff = %s
-                    AND publication_status = 'published' ORDER BY published_at, batch_version LIMIT 1
+                SELECT b.batch_version, b.global_counts AS batch_global, q.global_counts AS stream_global
+                FROM batch_runs b LEFT JOIN q1_publication q
+                  ON (q.scope_id,q.cutoff,q.snapshot_id,q.policy_version,q.raw_ranges,q.replay_id)
+                   = (b.scope_id,b.cutoff,b.input_snapshot_id,b.admission_policy_version,b.archive_offset_ranges,b.replay_id)
+                 AND b.coverage->>'status'='confirmed'
+                WHERE b.scope_id = %s AND b.cutoff = %s AND b.publication_status = 'published'
+                ORDER BY b.published_at, b.batch_version LIMIT 1
             """, (scope, start + timedelta(minutes=15)))
             version = runs[0]["batch_version"] if runs else None
             result = rows(conn, read_sql("queries/reconcile_views.sql"), {
@@ -213,7 +233,11 @@ class StreamRepository:
         statuses = {r["reconciliation_status"] for r in result}
         status = ("pending" if not statuses or "pending" in statuses else
                   "mismatch" if "mismatch" in statuses else "equal")
+        global_result = _global_reconciliation(runs[0] if runs else {})
+        if global_result["reconciliation_status"] == "mismatch":
+            status = "mismatch"
         return {"scope_id": scope, "window_start": start, "batch_version": version,
+                "global": global_result,
                 "reconciliation_status": status, "rows": result}
 
     def close_window(self, conn, cutoff, zones):

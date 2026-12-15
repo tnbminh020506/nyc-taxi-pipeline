@@ -175,6 +175,8 @@ class DispatchRepository:
             "state": state, "version": 1 + bool(pickup) + sum(bool(m["dropoff_completed_at"]) for m in members),
             "request_ids": [m["request_id"] for m in members],
             "picked_up_at": pickup and pickup["at"], "completed_at": completed and completed.isoformat(),
+            "completed_zone_ids": record["completed_zone_ids"] or (
+                [record["completed_zone_id"]] if record["completed_zone_id"] is not None else []),
             "dropoffs": {m["request_id"]: m["dropoff_completed_at"] and m["dropoff_completed_at"].isoformat()
                          for m in members},
         }
@@ -345,7 +347,7 @@ class DispatchRepository:
 
         return self._operation(replay, now, key, ("solo", request, consent, version), start)
 
-    def record_pickup(self, replay, trip, ids, at):
+    def record_pickup(self, replay, trip, ids, at, *, dropoff_ordered=False):
         with self.store.locked("trip:" + trip) as conn:
             try:
                 state = self.get_trip(replay, trip, conn=conn)
@@ -355,13 +357,15 @@ class DispatchRepository:
                 return dispatch.MEMBER_MISMATCH
             if state["picked_up_at"]:
                 return dispatch.DUPLICATE
-            self.store.put("pickup_seen", [(trip, {"at": at}, at, trip)], conn=conn)
+            order = list(ids) if dropoff_ordered else []
+            self.store.put("pickup_seen", [(trip, {"at": at, "order": order}, at, trip)], conn=conn)
             if self.target:
                 pending = rows(conn, "DELETE FROM dispatch_pending_dropoff WHERE scope_id=%s AND trip_id=%s RETURNING *", (self.store.scope_id, trip))
                 for item in pending:
                     if item["request_id"] in ids:
                         complete_request(conn, replay_id=replay, trip_id=trip, request_id=item["request_id"],
-                                         completed_at=item["event_at"], dropoff_zone_id=item["zone"], event_id=item["event_id"])
+                                         completed_at=item["event_at"], dropoff_zone_id=item["zone"],
+                                         event_id=item["event_id"], dropoff_order=order)
                     else:
                         self.store.put("invalid_dropoff", [(item["event_id"], {"reason":"member_mismatch"}, item["event_at"], trip)], conn=conn)
             return dispatch.APPLIED
@@ -369,12 +373,13 @@ class DispatchRepository:
     def record_dropoff(self, replay, trip, request, at, *, zone=None, event_id=None):
         self._replay(replay)
         with self.store.locked("trip:" + trip) as conn:
-            if self.target and not self.store.get("pickup_seen", trip, conn=conn):
+            pickup = self.store.get("pickup_seen", trip, conn=conn)
+            if self.target and not pickup:
                 execute(conn, """INSERT INTO dispatch_pending_dropoff(scope_id,trip_id,request_id,event_at,zone,event_id)
                     VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""", (self.store.scope_id, trip, request, at, zone, event_id))
                 return "pending_pickup"
             result = complete_request(conn, replay_id=replay, trip_id=trip, request_id=request, completed_at=at,
-                                      dropoff_zone_id=zone, event_id=event_id)
+                                      dropoff_zone_id=zone, event_id=event_id, dropoff_order=(pickup or {}).get("order"))
             if not result.get("trip_found", True):
                 return dispatch.MEMBER_MISMATCH
             return dispatch.DUPLICATE if result["idempotent_replay"] else dispatch.APPLIED

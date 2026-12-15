@@ -165,6 +165,10 @@ CREATE TABLE IF NOT EXISTS q1_publication (
     snapshot_id text NOT NULL, policy_version text NOT NULL, raw_ranges jsonb NOT NULL,
     PRIMARY KEY(scope_id, cutoff, snapshot_id)
 );
+-- One independent five-counter projection for [cutoff-15min,cutoff).
+-- Existing versions without global evidence must remain distinguishable from zero.
+ALTER TABLE batch_runs ADD COLUMN IF NOT EXISTS global_counts JSONB;
+ALTER TABLE q1_publication ADD COLUMN IF NOT EXISTS global_counts JSONB;
 CREATE TABLE IF NOT EXISTS q1_published_window (
     scope_id text NOT NULL, cutoff timestamptz NOT NULL, snapshot_id text NOT NULL,
     zone_id integer NOT NULL, projection jsonb NOT NULL,
@@ -438,6 +442,8 @@ CREATE TABLE IF NOT EXISTS trips (
     CONSTRAINT chk_trips_completed_zone CHECK (completed_zone_id IS NULL OR completed_zone_id > 0),
     CONSTRAINT chk_trips_status CHECK (status IN ('active', 'completed', 'cancelled'))
 );
+
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS completed_zone_ids INTEGER[];
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_trips_replay_idempotency
     ON trips (replay_id, idempotency_key)

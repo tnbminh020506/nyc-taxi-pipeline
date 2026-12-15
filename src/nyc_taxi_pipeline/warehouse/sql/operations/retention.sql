@@ -7,7 +7,7 @@
 -- 3. Không có request thành viên nào còn đang chờ/gia hạn.
 -- Lưu ý: Tuyệt đối KHÔNG xóa dedup_ledger, stream_minute_counts hay batch/stream_window_counts.
 
-SELECT t.trip_id
+SELECT t.trip_id, t.completed_at, coalesce(t.completed_zone_ids, ARRAY[t.completed_zone_id])
 FROM trips t
 WHERE t.replay_id = %(replay_id)s
   AND COALESCE(t.scope_id, %(scope_id)s) = %(scope_id)s
@@ -64,7 +64,10 @@ WHERE t.replay_id = %(replay_id)s
       JOIN batch_window_counts b ON (b.scope_id,b.batch_version) = (r.scope_id,r.batch_version)
       WHERE f.scope_id = %(scope_id)s AND q.replay_id = t.replay_id AND f.trip_id = t.trip_id
         AND r.publication_status='published' AND r.coverage->>'status'='confirmed'
-        AND b.zone_id = t.completed_zone_id AND b.window_end = f.cutoff
+        AND b.zone_id = ANY(coalesce(t.completed_zone_ids, ARRAY[t.completed_zone_id]))
+        AND b.window_end = f.cutoff
         AND b.window_start <= t.completed_at AND t.completed_at < b.window_end
         AND b.coverage_status='confirmed' AND b.is_final AND b.completed_trip_count > 0
+      GROUP BY b.batch_version
+      HAVING count(*) = cardinality(coalesce(t.completed_zone_ids, ARRAY[t.completed_zone_id]))
   );

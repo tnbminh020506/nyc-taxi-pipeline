@@ -151,16 +151,22 @@ def freeze_projection(conn, store, cutoff, snapshot, zones):
         return False
     sid = snapshot["input_snapshot_id"]
     execute(conn, """
-        INSERT INTO q1_publication(scope_id,replay_id,cutoff,snapshot_id,policy_version,raw_ranges)
-        VALUES (%s,%s,%s,%s,%s,%s)
-    """, (*identity,cutoff,sid,snapshot["admission_policy_version"],json_value(ranges)))
-    execute(conn, """
         CREATE TEMP TABLE pinned_facts ON COMMIT DROP AS
         SELECT f.* FROM q1_fact f WHERE f.scope_id=%s AND f.replay_id=%s
         AND f.event_time >= %s AND f.event_time < %s
         AND NOT EXISTS (SELECT 1 FROM unnest(f.dependencies) dep(id)
                         WHERE NOT EXISTS (SELECT 1 FROM pinned_work w WHERE w.id=dep.id))
     """, (*identity,start,cutoff))
+    execute(conn, """
+        INSERT INTO q1_publication(scope_id,replay_id,cutoff,snapshot_id,policy_version,raw_ranges,global_counts)
+        SELECT %s,%s,%s,%s,%s,%s,jsonb_build_object(
+          'request_count',count(*) FILTER (WHERE measure='request_count'),
+          'pickup_trip_count',count(*) FILTER (WHERE measure='pickup_trip_count'),
+          'dropoff_request_count',count(*) FILTER (WHERE measure='dropoff_request_count'),
+          'completed_trip_count',count(*) FILTER (WHERE measure='completed_trip_count'),
+          'shared_trip_count',count(*) FILTER (WHERE measure='shared_trip_count'))
+        FROM pinned_facts WHERE contributes_global
+    """, (*identity,cutoff,sid,snapshot["admission_policy_version"],json_value(ranges)))
     execute(conn, """
         WITH zones AS (SELECT unnest(%s::int[]) AS zone_id UNION SELECT zone_id FROM pinned_facts)
         INSERT INTO q1_published_window
@@ -178,7 +184,7 @@ def freeze_projection(conn, store, cutoff, snapshot, zones):
     execute(conn, """
         INSERT INTO q1_final_trip
         SELECT f.scope_id,%s,%s,w.payload->>'trip_id' FROM pinned_facts f JOIN q1_work w ON w.id=f.work_id
-        WHERE f.measure='completed_trip_count'
+        WHERE f.measure='completed_trip_count' AND f.contributes_global
     """, (cutoff,sid))
     execute(conn, """
         WITH zones AS (SELECT unnest(%s::int[]) AS zone_id UNION SELECT zone_id FROM pinned_facts),

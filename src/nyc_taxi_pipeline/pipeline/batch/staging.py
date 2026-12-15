@@ -98,7 +98,8 @@ class BatchStagingRepository(Protocol):
         ...
 
     def publish_batch_run(
-        self, scope_id: str, batch_version: str, statuses: Mapping[str, str], window_counts: List[Row]
+        self, scope_id: str, batch_version: str, statuses: Mapping[str, str], window_counts: List[Row],
+        *, global_counts: Mapping[str, int] | None = None,
     ) -> bool:
         """Công bố nguyên bộ trong một giao dịch: kiểm hết rồi mới ghi.
 
@@ -209,7 +210,8 @@ class InMemoryStagingRepository:
             record[f"{branch.lower()}_status"] = BRANCH_FAILED
 
     def publish_batch_run(
-        self, scope_id: str, batch_version: str, statuses: Mapping[str, str], window_counts: List[Row]
+        self, scope_id: str, batch_version: str, statuses: Mapping[str, str], window_counts: List[Row],
+        *, global_counts: Mapping[str, int] | None = None,
     ) -> bool:
         key = (scope_id, batch_version)
         record = self._runs.get(key)
@@ -242,6 +244,7 @@ class InMemoryStagingRepository:
         counts = _copy(window_counts)
 
         self._window_counts[key] = counts
+        record["global_counts"] = dict(global_counts) if global_counts is not None else None
         record.update({f"{branch.lower()}_status": statuses[branch] for branch in BRANCHES})
         record["publication_status"] = RUN_PUBLISHED
         self._published.append(key)

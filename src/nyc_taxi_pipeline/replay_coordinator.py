@@ -121,10 +121,17 @@ class ReplayCutoffs:
         scope, replay = self.store.scope_id, self.store.replay_id
         sid = snapshot["input_snapshot_id"]
         execute(conn, """
-            INSERT INTO q1_publication(scope_id,replay_id,cutoff,snapshot_id,policy_version,raw_ranges)
-            VALUES (%s,%s,%s,%s,%s,%s)
+            INSERT INTO q1_publication(scope_id,replay_id,cutoff,snapshot_id,policy_version,raw_ranges,global_counts)
+            SELECT %s,%s,%s,%s,%s,%s,jsonb_build_object(
+                'request_count',count(*) FILTER (WHERE payload->>'event_type'='ride_requested'),
+                'pickup_trip_count',count(*) FILTER (WHERE payload->>'event_type'='pickup_completed'),
+                'shared_trip_count',count(*) FILTER (WHERE payload->>'event_type'='pickup_completed'
+                    AND payload->'request_ids'->1 IS NOT NULL),
+                'dropoff_request_count',count(*) FILTER (WHERE payload->>'event_type'='dropoff_completed'),
+                'completed_trip_count',count(*) FILTER (WHERE kind='completion'))
+            FROM mvp_state WHERE scope_id=%s AND kind IN ('event','completion') AND event_at >= %s AND event_at < %s
         """, (scope, replay, cutoff, sid, snapshot["admission_policy_version"],
-              json_value(snapshot["archive_offset_ranges"])))
+              json_value(snapshot["archive_offset_ranges"]), scope, cutoff - WINDOW, cutoff))
         execute(conn, """
             INSERT INTO q1_published_window(scope_id,cutoff,snapshot_id,zone_id,projection)
             SELECT scope_id,window_end,%s,zone_id,to_jsonb(w) FROM stream_window_counts w
@@ -133,18 +140,19 @@ class ReplayCutoffs:
         # Only retain per-trip proof for a complete set of stream completions.
         execute(conn, """
             WITH completed AS (
-                SELECT entity_id AS trip_id, (payload->>'zone_id')::int AS zone_id,
-                       count(*) OVER (PARTITION BY payload->>'zone_id') AS total
-                FROM mvp_state
+                SELECT entity_id AS trip_id, z.id::int AS zone_id, count(*) OVER (PARTITION BY z.id) AS total
+                FROM mvp_state CROSS JOIN LATERAL jsonb_array_elements_text(
+                    coalesce(payload->'zone_ids',jsonb_build_array(payload->'zone_id'))) z(id)
                 WHERE scope_id=%s AND kind='completion' AND event_at >= %s AND event_at < %s
             )
             INSERT INTO q1_final_trip(scope_id,cutoff,snapshot_id,trip_id)
-            SELECT w.scope_id, w.cutoff, w.snapshot_id, c.trip_id
-            FROM completed c JOIN q1_published_window w ON w.zone_id=c.zone_id
-            WHERE w.scope_id=%s AND w.cutoff=%s AND w.snapshot_id=%s
-              AND (w.projection->>'is_final')::boolean
-              AND (w.projection->>'completed_trip_count')::bigint=c.total
-        """, (scope, cutoff - WINDOW, cutoff, scope, cutoff, sid))
+            SELECT %s, %s, %s, c.trip_id
+            FROM completed c LEFT JOIN q1_published_window w ON w.zone_id=c.zone_id
+                AND w.scope_id=%s AND w.cutoff=%s AND w.snapshot_id=%s
+            GROUP BY c.trip_id
+            HAVING bool_and(coalesce((w.projection->>'is_final')::boolean
+              AND (w.projection->>'completed_trip_count')::bigint=c.total, false))
+        """, (scope, cutoff - WINDOW, cutoff, scope, cutoff, sid, scope, cutoff, sid))
 
 
 def follow_cutoffs(cutoffs, stream, clock, query, *, until=None, on_tick=None, finished=None, timeout=None):

@@ -73,8 +73,7 @@ def test_offset_ranges_stop_at_the_pinned_kafka_prefix():
         offset_ranges([receipt(1, 3), receipt(4, 8)], bounds)
 
 
-def test_trip_completion_follows_the_saved_dropoff_order():
-    # IDs alone would pick z at the same timestamp, but z is the shorter scheduled leg.
+def test_trip_completion_counts_every_tied_zone_once():
     at = datetime.fromisoformat("2025-01-20T08:20:00-05:00")
     first = {"request_id": "z", "event_time": at, "zone_id": 161}
     last = {"request_id": "a", "event_time": at, "zone_id": 230}
@@ -82,7 +81,14 @@ def test_trip_completion_follows_the_saved_dropoff_order():
             "dropoffs": [last]}
     assert _completion(trip) is None
     trip["dropoffs"].append(first)
-    assert _completion(trip) == {"trip_id": "trip", "scope_id": "scope", "completed_at": at, "zone_id": 230}
+    assert _completion(trip) == {"trip_id": "trip", "scope_id": "scope", "completed_at": at,
+                                 "zone_id": 230, "zone_ids": [161, 230]}
+    trip["pickup"]["dropoff_ordered"] = False
+    assert _completion(trip)["zone_ids"] == [161, 230]
+    first["zone_id"] = 230
+    assert _completion(trip)["zone_ids"] == [230]
+    first.update(zone_id=161, event_time=datetime.fromisoformat("2025-01-20T08:19:59-05:00"))
+    assert _completion(trip)["zone_ids"] == [230]
 
 
 def test_snapshot_requires_coverage_range_and_keeps_quarantined_offset():

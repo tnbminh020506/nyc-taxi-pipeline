@@ -236,6 +236,7 @@ def complete_request(
     completed_at: Any,
     dropoff_zone_id: Optional[int] = None,
     event_id: Optional[str] = None,
+    dropoff_order: Optional[list[str]] = None,
 ) -> Dict[str, Any]:
     """Cập nhật trả khách cho từng thành viên; trip ghép CHỈ đóng 'completed' khi đủ tất cả thành viên."""
     rid = replay_id.strip()
@@ -321,24 +322,30 @@ def complete_request(
                     SELECT dropoff_zone_id, dropoff_completed_at
                     FROM trip_requests tr
                     JOIN pickup_outbox po USING (trip_id)
-                    WHERE tr.trip_id = %s
-                    ORDER BY CASE WHEN po.payload->>'dropoff_ordered' = 'true' THEN tr.member_order END DESC,
+                    WHERE tr.trip_id = %(trip)s
+                    ORDER BY CASE
+                        WHEN %(order)s::text[] IS NOT NULL THEN array_position(%(order)s::text[], tr.request_id)
+                        WHEN po.payload->>'dropoff_ordered' = 'true' THEN tr.member_order END DESC,
                              tr.dropoff_completed_at DESC, tr.request_id ASC
-                    LIMIT 1
                     """,
-                    (tid,),
+                    {"trip": tid, "order": dropoff_order},
                 )
-                last_zone, last_at = cur.fetchone()
+                members = cur.fetchall()
+                last_zone, last_at = members[0]
+                # The scalar remains available to legacy clients. Every distinct
+                # zone at the final instant counts, regardless of arrival order.
+                zones = sorted({zone for zone, at in members if at == last_at and zone is not None})
                 cur.execute(
                     """
                     UPDATE trips
                     SET status = 'completed',
                         completed_at = %s,
                         completed_zone_id = %s,
+                        completed_zone_ids = %s,
                         updated_at = NOW()
                     WHERE trip_id = %s
                     """,
-                    (last_at, last_zone, tid),
+                    (last_at, last_zone, zones, tid),
                 )
 
     return {

@@ -424,6 +424,7 @@ def run_batch_cycle(
             version,
             {"B1": report.b1_status, "B2": report.b2_status, "B3": report.b3_status},
             window_rows,
+            global_counts=counts.global_counts,
         )
     except Exception as error:
         _record_failure(spark, repository, report, step, error)

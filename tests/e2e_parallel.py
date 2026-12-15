@@ -69,6 +69,9 @@ def main():
     with transaction(db.dsn) as conn:
         assert freeze_projection(conn,db,cutoff,dict(archive_offset_ranges=spans,input_snapshot_id="snap",
                                                        admission_policy_version="v1"),[1,2])
+        totals = rows(conn, "SELECT global_counts FROM q1_publication WHERE scope_id=%s", (scope,))[0]
+        assert totals["global_counts"]["completed_trip_count"] == 4  # Same-zone tie counts once.
+        assert rows(conn,"SELECT count(*) n FROM q1_final_trip WHERE scope_id=%s",(scope,))[0]["n"] == 4
     from nyc_taxi_pipeline.warehouse.batch_repository import PostgresBatchRepository
     from nyc_taxi_pipeline.warehouse.stream_repository import StreamRepository
     api = StreamRepository(db,PostgresBatchRepository(db,"history"))
@@ -80,6 +83,7 @@ def main():
             (scope,scope,cutoff,json.dumps(spans)))
     mismatch = api.read_reconciliation(scope,start)
     assert mismatch["reconciliation_status"]=="mismatch"
+    assert mismatch["global"]["reconciliation_status"]=="pending"
     assert {r["reconciliation_reason"] for r in mismatch["rows"]}=={"missing_batch_row"}
     print("PASS: five metrics 5/4/5/4/1, early and invalid members, replay, S1 outage, both writer receipts")
 

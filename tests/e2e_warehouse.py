@@ -342,6 +342,18 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
         self.assertEqual(repo.get_trip(replay, trip)["trip_mode"], "shared")
         self.assertEqual(repo.finalize_ready(replay, after), 0)
 
+    def test_live_completion_uses_pickup_evidence_and_all_tied_zones(self) -> None:
+        for ordered, gap, expected in ((False, 0, [161, 230]), (False, 2, [161]), (True, 2, [230])):
+            repo, replay, pid, now = self._dispatch_pair()
+            repo.commit_dispatch(replay, pid, now, 1, "both", {"a": "A", "b": "B"})
+            repo.finalize_ready(replay, now + timedelta(seconds=2))
+            trip = repo.get_proposal(replay, pid)["trip_id"]
+            end = now + timedelta(minutes=2)
+            repo.record_dropoff(replay, trip, "b", end, zone=230, event_id="early")
+            repo.record_pickup(replay, trip, ["a", "b"], now, dropoff_ordered=ordered)
+            repo.record_dropoff(replay, trip, "a", end + timedelta(seconds=gap), zone=161)
+            self.assertEqual(repo.get_trip(replay, trip)["completed_zone_ids"], expected)
+
     def test_direct_dispatch_retry_survives_retention(self) -> None:
         from nyc_taxi_pipeline.warehouse.connection import transaction
         from nyc_taxi_pipeline.warehouse.replay_state import execute
@@ -493,8 +505,9 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
                                                  completed_trip_count,is_final,request_is_final,lifecycle_is_final)
                 VALUES (%s,%s,230,%s,%s,1,true,true,true)
             """, (scope, scope, start, end))
-        def eligible():
+        def eligible(analytics_dsn=None):
             return cleanup_operational_data(self.dsn, scope_id=scope, replay_id=scope, cutoff=end,
+                                            analytics_dsn=analytics_dsn,
                                             dry_run=True, require_journal_receipt=False)["eligible_trip_ids"]
         self.assertEqual(eligible(), [])
         StreamRepository(store, None).record_completed_trips(scope, [
@@ -504,6 +517,11 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
         with transaction(self.dsn) as conn:
             ReplayCutoffs(config, store, start)._record_publication(conn, end, snapshot)
         self.assertEqual(eligible(), trips[:1])
+        self.assertEqual(eligible(self.dsn), trips[:1])
+        with transaction(self.dsn) as conn:
+            execute(conn, "UPDATE trips SET completed_zone_ids=ARRAY[161,230] WHERE trip_id=%s", (trips[0],))
+        self.assertEqual(eligible(), [])
+        self.assertEqual(eligible(self.dsn), [])
 
     def test_full_warehouse_v2_flow(self) -> None:
         run_tag = uuid.uuid4().hex[:8]

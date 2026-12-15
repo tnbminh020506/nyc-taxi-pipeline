@@ -20,7 +20,7 @@ Năm số đếm
 * ``dropoff_request_count``: dropoff theo ``(replay_id, trip_id, request_id)``, tại ``completed_at`` và
   vùng trả;
 * ``completed_trip_count``: trip đã có dropoff cho **mọi** ``request_ids`` của pickup, tại
-  lượt trả của thành viên xếp cuối trong pickup (G14). Dùng mọi
+  lượt trả cuối, mỗi vùng cùng thời điểm được tính một lần, toàn hệ thống một lần. Dùng mọi
   pickup và dropoff của snapshot, kể cả pickup trước ``range_start``.
 
 Độ phủ (G15)
@@ -113,6 +113,7 @@ class WindowCountResult:
     quality: Dict[str, Any]
     scope_id: str
     batch_version: str
+    global_counts: Optional[Dict[str, int]] = None
 
     def release(self) -> None:
         """Bỏ cache của ``rows``. Dùng ``rows`` sau đó sẽ phải tính lại từ nguồn."""
@@ -125,10 +126,11 @@ def _unique(df: DataFrame, key: Sequence[str], content: Sequence[str]) -> DataFr
 
 
 def _facts(df: DataFrame, measure: str, time_col: str, zone_col: str) -> DataFrame:
-    """Mỗi dòng là một lượt đếm: ``measure``, ``zone_id``, ``window_start``."""
+    """One row per global fact. Expand its zone set only for per-zone output."""
     return df.select(
         F.lit(measure).alias("measure"),
-        F.col(zone_col).cast("int").alias(C.ZONE_ID),
+        (F.col(zone_col) if measure == COMPLETED_TRIP_COUNT else
+         F.array(F.col(zone_col).cast("int"))).alias("zones"),
         P.window_struct(F.col(time_col)).start.alias(P.WINDOW_START),
     )
 
@@ -181,13 +183,17 @@ def compute_window_counts(
         .agg(
             F.count(F.lit(1)).alias("returned"),
             F.first(F.size("members")).alias("size"),
+            F.collect_list(F.struct("completed_at", "dropoff_zone_id")).alias("legs"),
             F.max(F.struct(
                 F.coalesce(F.col("request_id") == F.col("last_member"), F.lit(False)).alias("scheduled_last"),
                 "completed_at", "request_id", "dropoff_zone_id",
             )).alias("last"),
         )
         .filter(F.col("returned") == F.col("size"))
-        .select("last.completed_at", "last.dropoff_zone_id")
+        .select("last.completed_at", F.expr("""
+            array_distinct(transform(filter(legs, leg -> leg.completed_at = last.completed_at),
+                                     leg -> cast(leg.dropoff_zone_id as int)))
+        """).alias("final_zones"))
     )
     unmatched = drops.agg(
         C.count_if(~has_pickup).alias("without_pickup"),
@@ -216,7 +222,7 @@ def compute_window_counts(
         _facts(pickups, PICKUP_TRIP_COUNT, "picked_up_at", "pickup_zone_id"),
         _facts(pickups.filter(size == 2), SHARED_TRIP_COUNT, "picked_up_at", "pickup_zone_id"),
         _facts(drops.filter(valid_drop), DROPOFF_REQUEST_COUNT, "completed_at", "dropoff_zone_id"),
-        _facts(completed, COMPLETED_TRIP_COUNT, "completed_at", "dropoff_zone_id"),
+        _facts(completed, COMPLETED_TRIP_COUNT, "completed_at", "final_zones"),
     ]
     epoch = F.unix_timestamp(F.col(P.WINDOW_START))
     placement: Column = (
@@ -232,7 +238,15 @@ def compute_window_counts(
         .cache()
     )
     cached.append(facts)
-    tally = {(r["measure"], r["placement"]): r["count"] for r in facts.groupBy("measure", "placement").count().collect()}
+    current = last_end - P.WINDOW_SECONDS
+    totals = facts.groupBy("measure", "placement").agg(
+        F.count("*").alias("count"), C.count_if(epoch == current).alias("current")
+    ).collect()
+    tally = {(r["measure"], r["placement"]): r["count"] for r in totals}
+    global_counts = None
+    if current in covered:
+        global_counts = dict.fromkeys(COUNT_COLUMNS, 0)
+        global_counts.update({r["measure"]: r["current"] for r in totals if r["placement"] == COUNTED})
 
     # Lưới vùng: danh sách truyền vào hợp với vùng đếm được quan sát trong toàn snapshot.
     observed_zones = reduce(
@@ -250,7 +264,10 @@ def compute_window_counts(
         C.zone_table(spark, all_zones) if all_zones else spark.createDataFrame([], "zone_id int")
     )
 
-    counts = facts.filter(F.col("placement") == COUNTED).groupBy(C.ZONE_ID, P.WINDOW_START).agg(
+    zonal = facts.filter(F.col("placement") == COUNTED).select(
+        "measure", P.WINDOW_START, F.explode("zones").alias(C.ZONE_ID)
+    )
+    counts = zonal.groupBy(C.ZONE_ID, P.WINDOW_START).agg(
         *[C.count_if(F.col("measure") == name).alias(name) for name in COUNT_COLUMNS]
     )
     values = {
@@ -289,7 +306,7 @@ def compute_window_counts(
     for df in cached:
         df.unpersist()
     status = C.STATUS_SUCCEEDED if covered else C.STATUS_INSUFFICIENT_DATA
-    return WindowCountResult(rows, status, quality, config.scope_id, config.batch_version)
+    return WindowCountResult(rows, status, quality, config.scope_id, config.batch_version, global_counts)
 
 
 def staging_rows(result: WindowCountResult) -> List[Dict[str, Any]]:

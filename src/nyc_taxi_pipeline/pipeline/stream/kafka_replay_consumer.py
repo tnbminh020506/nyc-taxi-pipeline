@@ -96,7 +96,8 @@ class KafkaReplayConsumer:
             kind = event["event_type"]
             if kind == events.PICKUP_COMPLETED:
                 self.matching.record_pickup(replay, event["trip_id"], event["request_ids"],
-                                            parse_iso_timestamp(event["event_time"]))
+                                            parse_iso_timestamp(event["event_time"]),
+                                            dropoff_ordered=event.get("dropoff_ordered"))
             elif kind == events.DROPOFF_COMPLETED:
                 self.matching.record_dropoff(replay, event["trip_id"], event["request_id"],
                                              parse_iso_timestamp(event["event_time"]),

@@ -410,6 +410,7 @@ def _completion(trip: Row) -> Optional[Row]:
     return {
         "trip_id": pickup["trip_id"], "scope_id": pickup["scope_id"],
         "completed_at": last["event_time"], "zone_id": last["zone_id"],
+        "zone_ids": sorted({d["zone_id"] for d in returned if d["event_time"] == last["event_time"]}),
     }
 
 
@@ -458,7 +459,8 @@ def _facts(events: Sequence[Event], trips: Sequence[Row]) -> Iterable[Tuple[str,
             measures = (PICKUP_TRIP_COUNT,)
         yield event["scope_id"], event["zone_id"], event["event_time"], measures
     for trip in trips:
-        yield trip["scope_id"], trip["zone_id"], trip["completed_at"], (COMPLETED_TRIP_COUNT,)
+        for zone in trip.get("zone_ids", [trip["zone_id"]]):
+            yield trip["scope_id"], zone, trip["completed_at"], (COMPLETED_TRIP_COUNT,)
 
 
 def _process_session(

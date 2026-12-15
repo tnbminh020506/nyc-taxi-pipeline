@@ -49,3 +49,5 @@ CREATE TABLE IF NOT EXISTS q1_fact (
  PRIMARY KEY(scope_id,replay_id,measure,work_id)
 );
 CREATE INDEX IF NOT EXISTS q1_fact_window ON q1_fact(scope_id,replay_id,event_time);
+-- One row per final zone. Only the primary contribution counts at system scope.
+ALTER TABLE q1_fact ADD COLUMN IF NOT EXISTS contributes_global boolean NOT NULL DEFAULT true;

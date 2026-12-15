@@ -135,6 +135,8 @@ def main():
         assert found["batch_version"], found
         columns = ("request_count", "pickup_trip_count", "dropoff_request_count", "completed_trip_count", "shared_trip_count")
         assert all(row["reconciliation_status"] == "equal" for row in found["rows"]), found
+        assert found["global"]["reconciliation_status"] == "equal", found["global"]
+        assert [found["global"][f"stream_{column}"] for column in columns] == [5, 4, 5, 4, 1]
         totals = [sum(row[f"batch_{column}"] for row in found["rows"]) for column in columns]
         assert totals == [5, 4, 5, 4, 1], found
         assert next(row for row in found["rows"] if row["zone_id"] == 2)["stream_completed_trip_count"] == 1

@@ -44,7 +44,8 @@ def main():
         prepare_topics(cfg["kafka"])
         events=[fixture.ride(r,fixture.local("08:01"),zone=1) for r in "abcd"]
         for group in ("ab","c","d","e"):
-            events.extend(fixture.dropoff(group,r,fixture.local("08:04"),zone=1) for r in group)
+            # Two simultaneous dropoffs in different zones, arriving before their pickup.
+            events.extend(fixture.dropoff(group,r,fixture.local("08:04"),zone=2 if r=="b" else 1) for r in group)
             events.append(fixture.pickup(group,list(group),fixture.local("08:02"),zone=1))
         events.append(events[0])
         # Simulate a valid request arriving after the coordinator sampled Kafka
@@ -102,10 +103,15 @@ def main():
         assert uri == pin["snapshot_uri"]
         run("run_batch.py","cycle","--snapshot",uri,"--range-start",start.isoformat(),"--zones","1,2")
         repository=StreamRepository(db,PostgresBatchRepository(db,cfg["baseline_scope_id"]))
-        result=repository.read_reconciliation(tag,start)["rows"]
+        answer = repository.read_reconciliation(tag,start)
+        result = answer["rows"]
         assert [(r["zone_id"],r["reconciliation_status"]) for r in result]==[(1,"equal"),(2,"equal")],result
-        assert [result[0]["batch_"+k+"_count"] for k in ("request","pickup_trip","dropoff_request","completed_trip","shared_trip")]==[5,4,5,4,1]
-        print("PASS Kafka -> Admission -> Q1 and HDFS -> Batch: equal for fixture and empty zone")
+        assert [r["batch_completed_trip_count"] for r in result] == [4, 1]
+        assert answer["global"]["reconciliation_status"] == "equal", answer
+        assert [answer["global"]["batch_"+k+"_count"] for k in ("request","pickup_trip","dropoff_request","completed_trip","shared_trip")]==[5,4,5,4,1]
+        with transaction(db.dsn) as conn:
+            assert rows(conn,"SELECT count(*) n FROM q1_final_trip WHERE scope_id=%s",(tag,))[0]["n"] == 4
+        print("PASS W09: two final zones, one shared completion globally, independent Batch/Stream counts")
 
         producer=KafkaProducer(bootstrap_servers=cfg["kafka"]["bootstrap_servers"],acks="all")
         for request, clock in [("after-final","08:12"), ("next","08:15")]:
@@ -132,7 +138,13 @@ def main():
                      (tag,second))[0]["snapshot_uri"]
         run("run_batch.py","cycle","--snapshot",uri,"--range-start",start.isoformat(),"--zones","1,2")
         for window, expected in [(start,5),(cutoff,1)]:
-            zone=repository.read_reconciliation(tag,window)["rows"][0]
+            comparison = repository.read_reconciliation(tag,window)
+            assert comparison["global"]["reconciliation_status"]=="equal",comparison
+            assert comparison["global"]["stream_request_count"]==expected
+            if window==cutoff:
+                assert comparison["rows"][1]["batch_completed_trip_count"] == 0
+                assert comparison["global"]["stream_completed_trip_count"] == 0
+            zone=comparison["rows"][0]
             assert zone["reconciliation_status"]=="equal" and zone["batch_request_count"]==expected,zone
         with transaction(db.dsn) as conn:
             counts = rows(conn, """

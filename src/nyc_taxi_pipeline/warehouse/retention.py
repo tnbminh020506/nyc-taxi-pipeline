@@ -5,6 +5,7 @@ Tasks thực hiện (docs/guide/warehouse/):
 """
 from __future__ import annotations
 
+import json
 import logging
 from datetime import timedelta
 from typing import Any, Dict, List, Optional, Union
@@ -39,7 +40,7 @@ def cleanup_operational_data(
     eligible_sql = read_sql("operations/retention.sql")
 
     if analytics_dsn:
-        eligible_sql = eligible_sql.split("-- @publication_proof")[0]
+        eligible_sql, publication_proof = eligible_sql.split("-- @publication_proof")
 
     with transaction(conn_or_dsn) as conn:
         with conn.cursor() as cur:
@@ -77,19 +78,21 @@ def cleanup_operational_data(
                 {"scope_id": sid, "replay_id": rid, "eligible_before": eligible_before.isoformat(),
                  "require_journal_receipt": require_journal_receipt},
             )
-            trip_ids: List[str] = [r[0] for r in cur.fetchall()]
-            if analytics_dsn and trip_ids:
-                confirmed = []
+            trip_ids: List[str] = []
+            if analytics_dsn:
+                # Check the same snapshot and every completion zone in both deployments.
                 with transaction(analytics_dsn) as analytics, analytics.cursor() as proof:
-                    for pos in range(0,len(trip_ids),1000):
+                    while candidates := cur.fetchmany(1000):
+                        payload = [dict(trip_id=trip, completed_at=at, completed_zone_ids=zones, replay_id=rid)
+                                   for trip, at, zones in candidates]
                         proof.execute("""
-                            SELECT DISTINCT t.trip_id FROM q1_final_trip t JOIN batch_runs b
-                            ON (t.scope_id,t.cutoff,t.snapshot_id)=(b.scope_id,b.cutoff,b.input_snapshot_id)
-                            WHERE t.scope_id=%s AND b.replay_id=%s AND b.publication_status='published'
-                            AND t.trip_id=ANY(%s)
-                        """,(sid,rid,trip_ids[pos:pos+1000]))
-                        confirmed.extend(row[0] for row in proof.fetchall())
-                trip_ids = confirmed
+                            SELECT t.trip_id FROM jsonb_to_recordset(%(payload)s::jsonb)
+                            AS t(trip_id text, completed_at timestamptz, completed_zone_ids int[],
+                                 completed_zone_id int, replay_id text) WHERE true
+                        """ + publication_proof, {"scope_id": sid, "payload": json.dumps(payload, default=str)})
+                        trip_ids.extend(row[0] for row in proof.fetchall())
+            else:
+                trip_ids = [r[0] for r in cur.fetchall()]
             if not trip_ids or dry_run:
                 return {
                     "executed": not dry_run,

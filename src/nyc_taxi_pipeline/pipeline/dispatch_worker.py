@@ -58,7 +58,8 @@ def intake(repository, event, wait):
             fields[name] = event.get(name)
         repository.register_requests([fields],wait)
     elif kind == "pickup_completed":
-        repository.record_pickup(event["replay_id"],event["trip_id"],event["request_ids"],event["picked_up_at"])
+        repository.record_pickup(event["replay_id"],event["trip_id"],event["request_ids"],event["picked_up_at"],
+                                 dropoff_ordered=event.get("dropoff_ordered"))
     elif kind == "dropoff_completed":
         repository.record_dropoff(event["replay_id"],event["trip_id"],event["request_id"],event["completed_at"],
                                   zone=event["dropoff_zone_id"],event_id=event["event_id"])

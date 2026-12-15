@@ -358,6 +358,7 @@ def publish_batch_run(
     scope_id: str,
     batch_version: str,
     window_counts: Iterable[Mapping[str, Any]] = (),
+    global_counts: Optional[Mapping[str, int]] = None,
 ) -> Dict[str, Any]:
     """Công bố nguyên tử toàn bộ batch_run sau khi cả B1, B2 và B3 đã hoàn tất (staged / insufficient_data)."""
     upsert_win_sql = read_sql("load/batch_windows.sql")
@@ -425,10 +426,12 @@ def publish_batch_run(
                 """
                 UPDATE batch_runs
                 SET publication_status = 'published',
+                    global_counts = %(global_counts)s::jsonb,
                     published_at = NOW()
                 WHERE scope_id = %(scope_id)s AND batch_version = %(batch_version)s
                 """,
-                {"scope_id": scope_id.strip(), "batch_version": batch_version.strip()},
+                {"scope_id": scope_id.strip(), "batch_version": batch_version.strip(),
+                 "global_counts": _to_json_str(global_counts) if global_counts is not None else None},
             )
 
     return {
@@ -670,7 +673,7 @@ class PostgresBatchRepository:
         run["snapshot_cutoff"] = run["snapshot_cutoff"] or run["cutoff"]
         return run
 
-    def publish_batch_run(self, scope, version, statuses, window_counts):
+    def publish_batch_run(self, scope, version, statuses, window_counts, *, global_counts=None):
         staged = self.staged.pop((scope, version))
         with self.store.locked("batch") as conn:
             run = rows(conn, "SELECT publication_status FROM batch_runs WHERE scope_id = %s AND batch_version = %s",
@@ -697,7 +700,7 @@ class PostgresBatchRepository:
                 """, [(r["covered_window_count"], r["expected_window_count"], r["coverage_status"],
                        scope, version, r["zone_id"], r["business_date"]) for r in staged["B3"]])
             publish_batch_run(
-                conn, scope_id=scope, batch_version=version,
+                conn, scope_id=scope, batch_version=version, global_counts=global_counts,
                 window_counts=[{**r, "replay_id": self.store.replay_id,
                                 "coverage_status": r["coverage"], "coverage": {}, "is_final": r["is_final"]}
                                for r in window_counts],
