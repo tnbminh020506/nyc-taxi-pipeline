@@ -32,7 +32,7 @@ def commands(config, path):
         yield "archive_" + mode, ["run_event_archive.py",mode,*args]
     roles = ["intake","q2","outbox"]
     if config["mode"] == "demo":
-        roles.extend(("pickup","dropoff"))
+        roles.extend(("pickup", "dropoff", "customer"))
     for role in roles:
         yield role, ["run_dispatch_worker.py","--role",role,*args]
     yield "api", ["run_api.py","--dispatch","--api-host",config["api"]["host"],

@@ -168,3 +168,81 @@ def test_file_retry_adds_history_without_replacing_serving_cutoff(monkeypatch):
     assert repo.read_baseline_pair("s", [key])[key]["all_days_batch_version"] == "run-new"
     data.pop("out/latest")
     assert watch.watch_once(None, "in", "out", config, None).latest == "run-new"
+
+
+def test_customer_simulates_choosing_and_changing_mind_in_business_time():
+    from nyc_taxi_pipeline.ingestion.customer_simulator import CustomerPolicy
+
+    row = dict(request_id="r", status="waiting", requested_at=fixture.at("08:00"),
+               version=1, expires_at=fixture.at("08:03"), extension_count=0)
+    timing = dict(min_delay_seconds=5, max_delay_seconds=5)
+    solo = CustomerPolicy(wait_probability=0, **timing)
+    assert solo.decide(row, fixture.at("08:00:04")) is None
+    assert solo.decide(row, fixture.at("08:00:05")) == "solo"
+    reserved = dict(row, status="reserved", version=2, reserved_at=fixture.at("08:01"), has_consent=False)
+    accept = CustomerPolicy(wait_probability=1, consent_probability=1, extension_probability=1, **timing)
+    assert accept.decide(row, fixture.at("08:00:30")) is None
+    assert accept.decide(reserved, fixture.at("08:01:04")) is None
+    assert accept.decide(reserved, fixture.at("08:01:05")) == "consent"
+    assert accept.decide(dict(reserved, has_consent=True), fixture.at("08:01:06")) is None
+    reject = CustomerPolicy(wait_probability=1, consent_probability=0, **timing)
+    assert reject.decide(reserved, fixture.at("08:01:05")) == "reject"
+    change = CustomerPolicy(wait_probability=1, change_to_solo_probability=1, **timing)
+    assert change.decide(row, fixture.at("08:00:10")) == "solo"
+    assert change.decide(reserved, fixture.at("08:01")) == "solo"
+    assert change.decide(dict(row, status="matched"), fixture.at("08:01")) is None
+    expired = dict(row, status="awaiting_extension")
+    assert accept.decide(expired, fixture.at("08:03:04")) is None
+    assert accept.decide(expired, fixture.at("08:03:05")) == "extension"
+    assert accept.decide(dict(expired, extension_count=1), fixture.at("08:03:05")) == "extension"
+    assert accept.decide(dict(expired, extension_count=2), fixture.at("08:03:05")) == "solo"
+
+
+def test_customer_seed_validation_and_retry(monkeypatch):
+    from nyc_taxi_pipeline.ingestion import customer_simulator as customer
+
+    for invalid in ({"max_extensions": -1}, {"min_delay_seconds": 40}, {"workers": 0},
+                    {"extension_probability": -0.1}, {"wait_probability": 1.2}, {"seed": False}):
+        with pytest.raises(ValueError):
+            customer.CustomerPolicy(**invalid)
+    requests = [dict(request_id=str(i), source_record_id=f"month#{i}", status="waiting",
+                     requested_at=fixture.at("08:00")) for i in range(100)]
+    def decisions(data, seed):
+        policy = customer.CustomerPolicy(seed=seed)
+        return {r["source_record_id"]: policy.decide(r, fixture.at("08:01")) for r in data}
+    # Replay IDs, input order and worker restarts do not reseed individual passengers.
+    again = [dict(r, request_id="next-" + r["request_id"]) for r in reversed(requests)]
+    assert decisions(requests, 9) == decisions(again, 9)
+    assert decisions(requests, 9) != decisions(requests, 10)
+    sent = []
+    def post(url, json, timeout):
+        sent.append((url, json))
+        if len(sent) == 1:
+            raise customer.requests.Timeout()
+        return SimpleNamespace(status_code=409)
+    monkeypatch.setattr(customer.requests, "post", post)
+    row = dict(request_id="a/1", version=3, proposal_id="p", proposal_version=1)
+    for action in ("solo", "solo", "reject", "consent", "extension"):
+        customer.send_decision("http://local", "scope", row, action)
+    assert sent[0] == sent[1]
+    assert sent[0][0].endswith("/requests/a%2F1/solo") and sent[0][1]["expected_version"] == 3
+    assert sent[2][0].endswith("/proposals/p/decision") and sent[2][1]["expected_version"] == 1
+    assert sent[2][1]["decision"] == "reject"
+    assert "consent_reference" in sent[3][1] and "consent_reference" not in sent[4][1]
+    assert len({body["idempotency_key"] for _, body in sent}) == 4
+
+
+def test_dispatch_preserves_warmup_records_and_source_id():
+    from nyc_taxi_pipeline.pipeline.dispatch_worker import intake, wait_for_run
+
+    events = {1: ["first"]}
+    states = iter((False, True))
+    paused = set()
+    consumer = SimpleNamespace(assignment=lambda: {1}, pause=paused.add, paused=lambda: paused,
+                               poll=lambda timeout_ms: {1: ["second"]}, resume=paused.remove)
+    wait_for_run(consumer, lambda: next(states), events)
+    assert events == {1: ["first", "second"]} and not paused
+    seen = []
+    intake(SimpleNamespace(register_requests=lambda requests, wait: seen.extend(requests)),
+           fixture.ride("example", fixture.local("08:00"), source_record_id="month#5"), None)
+    assert seen[0]["source_record_id"] == "month#5"

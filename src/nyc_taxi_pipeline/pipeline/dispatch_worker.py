@@ -2,14 +2,17 @@
 import argparse
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from nyc_taxi_pipeline.ingestion.config import load_config
+from nyc_taxi_pipeline.ingestion.customer_simulator import CustomerPolicy, customer_page
 from nyc_taxi_pipeline.ingestion.dropoff_simulator import publish_dropoff
 from nyc_taxi_pipeline.ingestion.kafka_publisher import TaxiPublisher
 from nyc_taxi_pipeline.pipeline.stream import h3_matching
+from nyc_taxi_pipeline.shared.clock import worker_active, worker_ready
 from nyc_taxi_pipeline.warehouse.connection import transaction
 from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore, execute, json_value, rows
 from nyc_taxi_pipeline.warehouse.schedule_repository import ScheduleRepository
@@ -51,7 +54,8 @@ def intake(repository, event, wait):
     kind = event["event_type"]
     if kind == "ride_requested":
         fields = {name:event.get(name) for name in REQUEST_FIELDS}
-        fields["consent_reference"] = event.get("consent_reference")
+        for name in ("consent_reference", "source_record_id", "source_file"):
+            fields[name] = event.get(name)
         repository.register_requests([fields],wait)
     elif kind == "pickup_completed":
         repository.record_pickup(event["replay_id"],event["trip_id"],event["request_ids"],event["picked_up_at"])
@@ -60,13 +64,28 @@ def intake(repository, event, wait):
                                   zone=event["dropoff_zone_id"],event_id=event["event_id"])
 
 
+def wait_for_run(consumer, active, pending):
+    """Keep group membership during a pause. Preserve any records from assignment/rebalance."""
+    while not active():
+        if consumer is None:
+            time.sleep(0.1)
+            continue
+        assigned = consumer.assignment()
+        if assigned:
+            consumer.pause(*assigned)
+        for partition, records in consumer.poll(timeout_ms=100).items():
+            pending.setdefault(partition, []).extend(records)
+    if consumer is not None and consumer.paused():
+        consumer.resume(*consumer.paused())
+
+
 def main(argv=None):
     from kafka import KafkaConsumer
     from requests import Session
     from nyc_taxi_pipeline.warehouse.dispatch_repository import DispatchRepository
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--role",required=True,choices=("intake","q2","outbox","pickup","dropoff"))
+    parser.add_argument("--role",required=True,choices=("intake","q2","outbox","pickup","dropoff","customer"))
     parser.add_argument("--config",required=True,type=Path)
     parser.add_argument("--once",action="store_true")
     args = parser.parse_args(argv)
@@ -82,9 +101,13 @@ def main(argv=None):
     if not 1 <= limit <= 10000:
         raise ValueError("dispatch.batch_size must be in 1..10000")
     live = config.get("mode") == "live"
-    if live and role in ("pickup","dropoff"):
+    if live and role in ("pickup","dropoff","customer"):
         raise ValueError("Demo workers require replay mode")
-    now = (lambda: datetime.now(timezone.utc)) if live else store.replay_clock(config).now
+    sim_clock = None if live else store.replay_clock(config)
+    now = (lambda: datetime.now(timezone.utc)) if live else sim_clock.now
+    def active():
+        return worker_active(sim_clock)
+
     from types import SimpleNamespace
     clock = SimpleNamespace(now=now)
     wait = timedelta(seconds=config["hyperparameters"]["initial_wait_seconds"])
@@ -96,23 +119,42 @@ def main(argv=None):
     with ExitStack() as stack:
         session = stack.enter_context(Session())
         publisher = stack.enter_context(TaxiPublisher.from_config(config)) if role in ("outbox","pickup","dropoff") else None
+        consumer, pending = None, {}
+        if role == "customer":
+            policy = CustomerPolicy(**config.get("customer_simulator", {}))
+            pool = stack.enter_context(ThreadPoolExecutor(max_workers=policy.workers))
+            cursor = ""
         if role in topics:
             consumer = KafkaConsumer(*topics[role],bootstrap_servers=kafka["bootstrap_servers"],
                 group_id=f"taxi.{role}.v1.{store.scope_id}.{store.replay_id}",enable_auto_commit=False,
                 auto_offset_reset="earliest",isolation_level="read_committed",max_poll_records=limit)
             stack.callback(consumer.close)
+            while not consumer.assignment() and not pending:
+                pending = consumer.poll(timeout_ms=100)
+        worker_ready()
         next_expiry_check = 0
+        # Check the solo grace period on the business clock, including accelerated demo runs.
+        tick_ms = 100
         while True:
+            wait_for_run(consumer, active, pending)
             if role == "intake" and time.monotonic() >= next_expiry_check:
                 instant = now()
+                if sim_clock is not None:
+                    speed = sim_clock.speed if hasattr(sim_clock, "speed") else sim_clock.state()["speed"]
+                    tick_ms = max(10, int(100 / max(speed, 1)))
                 repository.finalize_ready(store.replay_id, instant)
                 repository.expire_requests(store.replay_id, instant)
-                next_expiry_check = time.monotonic() + 0.1
-            if role == "outbox":
+                next_expiry_check = time.monotonic() + tick_ms / 1000
+            if role == "customer":
+                cursor = customer_page(store, api_url, policy, pool, now(), active, cursor, limit)
+                if not cursor and not args.once:
+                    time.sleep(0.05)
+            elif role == "outbox":
                 if not emit_state(store,publisher.producer,state,limit) and not args.once:
                     time.sleep(0.1)
             else:
-                batches = consumer.poll(timeout_ms=100,max_records=limit)
+                batches = pending or consumer.poll(timeout_ms=tick_ms if role == "intake" else 100,max_records=limit)
+                pending = {}
                 for records in batches.values():
                     for record in records:
                         try:
@@ -145,11 +187,11 @@ def main(argv=None):
                     consumer.commit()
                 if role == "q2":
                     for _ in range(limit):
-                        if not h3_matching.propose_one(store,api_url,now(),session):
+                        if not active() or not h3_matching.propose_one(store,api_url,now(),session):
                             break
                 elif role == "dropoff":
                     for _ in range(limit):
-                        if not publish_dropoff(schedule,publisher,clock):
+                        if not active() or not publish_dropoff(schedule,publisher,clock):
                             break
             if args.once:
                 break

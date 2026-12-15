@@ -65,3 +65,7 @@ FOR EACH ROW EXECUTE FUNCTION dispatch_preserve_identity();
 
 ALTER TABLE q2_match_work ADD COLUMN IF NOT EXISTS available_at timestamptz NOT NULL DEFAULT now();
 CREATE INDEX IF NOT EXISTS q2_work_available ON q2_match_work(scope_id,available_at,request_id);
+
+-- Replay customers page only through requests that can still receive decisions.
+CREATE INDEX IF NOT EXISTS customer_active_request ON ride_requests(scope_id,replay_id,request_id)
+    WHERE status IN ('waiting','reserved','awaiting_extension');

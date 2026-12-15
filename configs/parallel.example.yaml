@@ -4,6 +4,16 @@ mode: demo
 admission_policy_version: parallel-v1
 hyperparameters:
   solo_priority_window_seconds: 1
+customer_simulator:
+  seed: 2025
+  wait_probability: 0.80
+  consent_probability: 0.85
+  extension_probability: 0.40
+  change_to_solo_probability: 0.0
+  min_delay_seconds: 5
+  max_delay_seconds: 30
+  max_extensions: 2
+  workers: 4
 replay:
   scope_id: parallel-demo-v1
   replay_id: parallel-demo-v1
