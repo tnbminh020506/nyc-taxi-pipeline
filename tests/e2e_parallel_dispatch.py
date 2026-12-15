@@ -60,13 +60,17 @@ def main():
             producer.send("accepted."+tag,value=json.dumps(event).encode(),partition=i).get(timeout=10)
         producer.close()
         proposal=wait("SELECT * FROM match_proposals WHERE replay_id=%s AND status='pending'")[0]
-        response=requests.post(f"http://localhost:8099/replays/{tag}/proposals/{proposal['proposal_id']}/decision",
-            json=dict(decision="accept",expected_version=proposal["version"],idempotency_key="fixture",
-                      consent_references=dict(a="A",b="B")),timeout=10)
+        url = f"http://localhost:8099/replays/{tag}/proposals/{proposal['proposal_id']}"
+        decision = dict(decision="accept", expected_version=proposal["version"], idempotency_key="fixture",
+                        consent_references=dict(a="A", b="B"))
+        response = requests.post(url + "/decision", json=decision, timeout=10)
         assert response.ok,response.text
         accepted = response.json()
         assert accepted["trip"] is None and accepted["proposal"]["solo_until"], accepted
         wait("SELECT 1 FROM scheduled_events WHERE replay_id=%s GROUP BY replay_id HAVING count(*)=2")
+        assert requests.get(url, timeout=10).json()["trip"] is not None
+        retry = requests.post(url + "/decision", json=decision, timeout=10)
+        assert retry.ok and retry.json() == accepted, retry.text
         proc=children.pop("dropoff")
         proc.terminate()
         proc.wait(timeout=10)

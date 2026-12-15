@@ -251,13 +251,20 @@ class DispatchRepository:
             return None
         return self.get_trip(replay, result["trip_id"], conn=conn)
 
-    def commit_dispatch(self, replay, proposal, now, expected_version, idempotency_key, consent_references=None):
+    def commit_dispatch(self, replay, proposal, now, expected_version, idempotency_key, consent_references=None,
+                        *, with_proposal=False):
         def commit(conn):
             record = self.get_proposal(replay, proposal, conn=conn)
-            return self._dispatch(conn, replay, record, now, expected_version, idempotency_key, consent_references)
+            trip = self._dispatch(conn, replay, record, now, expected_version, idempotency_key, consent_references)
+            # The grace period can end between commit and the HTTP reply. Save both views under the lock.
+            return {"proposal": self.get_proposal(replay, proposal, conn=conn), "trip": trip}
 
-        return self._operation(replay, now, idempotency_key,
-                               ("dispatch", proposal, expected_version, consent_references), commit)
+        result = self._operation(replay, now, idempotency_key,
+                                 ("dispatch", proposal, expected_version, consent_references), commit)
+        if result and "proposal" in result:
+            return result if with_proposal else result["trip"]
+        # Older operations stored just the trip.
+        return {"proposal": self.get_proposal(replay, proposal), "trip": result} if with_proposal else result
 
     def submit_consent(self, replay, request, consent, now, version, key):
         def submit(conn):

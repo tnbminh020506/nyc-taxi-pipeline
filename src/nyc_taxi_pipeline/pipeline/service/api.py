@@ -212,10 +212,11 @@ class DispatchService:
                 raise M.DispatchError(M.INVALID_REQUEST, "consent_references phải là đối tượng {request_id: đồng ý}")
             for request_id, reference in consent_references.items():
                 _text("request_id", request_id), _text(f"consent_references[{request_id}]", reference)
-        trip = self.repository.commit_dispatch(
-            replay_id, proposal_id, self.clock.now(), expected_version, idempotency_key,
-            consent_references=consent_references,
-        )
+        args = (replay_id, proposal_id, self.clock.now(), expected_version, idempotency_key)
+        if getattr(self.repository, "target", False):
+            result = self.repository.commit_dispatch(*args, consent_references=consent_references, with_proposal=True)
+            return self._response(result["proposal"], proposal=result["proposal"], trip=result["trip"])
+        trip = self.repository.commit_dispatch(*args, consent_references=consent_references)
         proposal = self.repository.get_proposal(replay_id, proposal_id)  # đã dispatched: không đổi nữa
         return self._response(proposal, proposal=proposal, trip=trip)
 
