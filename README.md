@@ -7,10 +7,33 @@ Bắt đầu từ [bản đồ giao việc](docs/guide/README.md), [sơ đồ t�
 ## Chạy kiến trúc song song
 
 ```sh
-docker compose up --build mvp
+docker compose up -d --build mvp
+docker compose logs -f mvp
 ```
 
 Compose dùng `configs/parallel.example.yaml` cho demo. PostgreSQL/PostGIS 3A ở cổng 5432 giữ request, consent, thành viên, transaction outbox và lịch vận hành. 3B ở cổng 5433 giữ baseline, số liệu phút, cửa sổ và phiên bản công bố. Trong container, hai DSN được cấp qua `POSTGRES_OLTP_DSN` và `POSTGRES_OLAP_DSN`. Khi chạy trên host, cấu hình hai DSN và địa chỉ Kafka/HDFS cho máy đó.
+
+### Điều khiển demo
+
+Supervisor chuẩn bị dữ liệu, baseline, Spark, các consumer và simulator. Đồng hồ đứng yên cho đến khi log báo `READY` và API nhận lệnh Start. Nhấn Ctrl+C để thoát màn hình theo dõi log. Các container đã chạy nền tiếp tục hoạt động.
+
+Ví dụ PowerShell chạy 120 giây thực ở tốc độ 60× sau khi hệ thống sẵn sàng.
+
+```powershell
+$sim = 'http://127.0.0.1:8080/simulation'
+$state = Invoke-RestMethod "$sim/status"
+if ($state.status -ne 'READY') { throw "Demo đang ở trạng thái $($state.status)" }
+Invoke-RestMethod -Method Post -Uri "$sim/speed" -ContentType 'application/json' -Body '{"speed":60}'
+Invoke-RestMethod -Method Post -Uri "$sim/start"
+Start-Sleep -Seconds 120
+Invoke-RestMethod -Method Post -Uri "$sim/stop"
+```
+
+`POST /simulation/pause` và `POST /simulation/resume` tạm dừng và tiếp tục đồng hồ. Có thể đổi tốc độ khi sẵn sàng, đang chạy hoặc tạm dừng. Hệ thống giữ tốc độ đã chọn cả khi worker xử lý chậm. Lệnh Stop đóng băng giờ nghiệp vụ, ngừng phát request mới và đợi xử lý dữ liệu đã nhận. Cửa sổ cuối chưa đủ 15 phút hoặc chưa có đủ bằng chứng vẫn để mở. Vì vậy thời gian khởi động và chờ Batch khi dừng nằm ngoài 120 giây trên.
+
+Xem `output/runs/<replay_id>/` trên máy host. `supervisor.log` ghi quá trình khởi động và các mốc chốt, từng worker có file `.log` riêng. `admission.jsonl` và `q1.jsonl` ghi số dòng, tốc độ, thời gian từng nhịp Spark và độ trễ offset Kafka. Các log S1, S2, Q2, outbox và Archive ghi tốc độ xử lý và công việc còn chờ. `customer.log` ghi số lần thử gửi quyết định mỗi giây. `api.log` ghi thời gian xử lý từng yêu cầu. Sau khi dừng bình thường, `summary.json` tổng hợp quyết định Admission, số request và chuyến theo trạng thái, lượng việc còn chờ, các lần công bố Batch và đối soát cửa sổ gần nhất. Có thể tiếp tục truy vấn SQL khi container `mvp` đã dừng.
+
+Để chạy phiên mới sau `STOPPED`, đổi `replay.scope_id`, `replay.replay_id`, các topic Kafka và `archive.group_id` trong cấu hình. Giữ nguyên các giá trị này khi khởi động lại phiên bị gián đoạn. Demo mặc định tạo topic với hai partition và đặt trigger hai giây. Các topic đã tồn tại giữ nguyên số partition.
 
 | Tiến trình | Dữ liệu đọc | Đầu ra bền |
 | --- | --- | --- |
@@ -19,6 +42,7 @@ Compose dùng `configs/parallel.example.yaml` cho demo. PostgreSQL/PostGIS 3A �
 | S1 | Hàng đợi S1 | Cảnh báo theo ID ổn định, số request và snapshot baseline sau ack |
 | S2 | Hàng đợi S2 | Số đếm phút, state theo chuyến và các bản ghi đóng góp vào năm chỉ số |
 | Intake, Q2, API | Accepted và topic trạng thái | Đăng ký request, tìm hai đầu trong 500 m bằng H3/PostGIS, giữ cặp và chốt chuyến ở 3A |
+| Customer (demo) | Trạng thái request và đề xuất trong 3A | Gọi API đồng ý, từ chối, gia hạn hoặc đi riêng |
 | Outbox, pickup demo, simulator | Trạng thái sau commit và pickup đọc lại từ Kafka | Pickup trên raw, lịch trả từng khách ở 3A, dropoff trên raw |
 | Archive events và journal | Kafka raw và ledger đã commit | Lô HDFS bất biến và receipt sau khi ghi |
 | Batch | Snapshot HDFS được ghim | Ba nhánh tính song song, công bố trong một transaction ở 3B |
@@ -35,9 +59,13 @@ python scripts/run_event_archive.py journal --config configs/parallel.example.ya
 python scripts/run_dispatch_worker.py --role q2 --config configs/parallel.example.yaml
 ```
 
-Các role điều phối còn lại là `intake`, `outbox`, `pickup` và `dropoff`. Profile live chỉ chạy ba role đầu của tuyến vận hành là `intake`, `q2` và `outbox`. Tài xế phát pickup/dropoff schema v2 với `source_kind=live`. Đặt `scope_id` và `replay_id` nhất quán trên từng sự kiện. Trong demo, client gọi API consent hoặc đi riêng để chốt chuyến. Simulator lưu lịch sau khi thấy đúng pickup trên raw và lấy tiếp các lịch chưa ack sau restart.
+Các role điều phối còn lại là `intake`, `outbox`, `customer`, `pickup` và `dropoff`. Profile live chạy `intake`, `q2` và `outbox` theo giờ thực, nhận quyết định từ ứng dụng và pickup/dropoff schema v2 với `source_kind=live`. Đặt `scope_id` và `replay_id` nhất quán trên từng sự kiện. Các lệnh điều khiển đồng hồ chỉ dành cho demo.
+
+Trong demo, `customer_simulator` dùng seed 2025 và độ trễ 5–30 giây nghiệp vụ. Ban đầu 80% khách chờ ghép và 20% chọn đi riêng. Khi có đề xuất, mỗi khách chờ ghép có xác suất đồng ý 85%. Khi hết hạn, xác suất gia hạn là 40%, tối đa hai lần, sau đó khách chọn đi riêng. Có thể tăng `change_to_solo_probability` từ 0 để mô phỏng người đang chờ đổi ý trước hạn. Ứng dụng luôn có thể gọi API đi riêng trong lúc chờ, kể cả khi đã có đề xuất. Sau khi đủ hai đồng ý, hệ thống ưu tiên đi riêng đến hết giây nghiệp vụ tiếp theo. Simulator lưu lịch sau khi thấy đúng pickup trên raw và lấy tiếp các lịch chưa ack sau restart.
 
 ### Cutoff và đối soát
+
+Khi hai khách trả cùng lúc tại hai vùng khác nhau, mỗi vùng ghi nhận một chuyến hoàn tất. Nếu cùng vùng thì vùng đó chỉ ghi nhận một chuyến. Trong cả hai trường hợp, tổng toàn hệ thống là một. Đọc `rows` theo vùng và `global` cho cả hệ thống trên API đối soát. Batch và Stream tính tổng độc lập, không cộng `completed_trip_count` giữa các vùng.
 
 `pickup_wait_v1` giữ dropoff đến sớm theo khóa scope/replay/trip/request. Pickup xác nhận thành viên. Một pickup có event time muộn hơn hoặc bằng thời điểm dropoff cộng 24 giờ hết quyền giải quyết dropoff đó. Khi watermark Admission đã vượt hạn và S2 đã ghi đủ dải tương ứng, cutoff có thể ghi kết quả `pickup_timeout`. Một cutoff đang đợi pickup có thể mở rộng dải offset để chứa pickup đến sau. Những dải đã thử được giữ để truy nguyên.
 
@@ -55,6 +83,7 @@ docker compose run --rm mvp python tests/e2e_parallel.py
 docker compose run --rm mvp python tests/e2e_parallel_transport.py
 docker compose run --rm mvp python tests/e2e_parallel_dispatch.py
 docker compose run --rm mvp python tests/e2e_parallel_launch.py
+docker compose run --rm mvp python tests/e2e_parallel_launch.py --manual-stop
 ```
 
 `run_mvp.py --config configs/parallel.example.yaml --manifest <uri> --until <cutoff>` chạy đến khi Batch công bố cutoff đã chọn. Restart dùng lại manifest, điểm đầu Kafka, ID phiên và checkpoint của từng query. Khi chuyển từ đường tích hợp, dừng nguồn cũ ở cutoff đã công bố, khởi tạo scope/replay và topic raw mới rồi phát phần dữ liệu tiếp theo. Mỗi query mới dùng thư mục checkpoint phiên bản riêng trên HDFS. Giữ lại scope cũ để đối soát hoặc chạy lại đường tích hợp bằng `configs/replay.example.yaml` với `POSTGRES_DSN` và topic riêng. Hệ thống chưa tự sao chép các chuyến đang vận hành giữa hai scope.

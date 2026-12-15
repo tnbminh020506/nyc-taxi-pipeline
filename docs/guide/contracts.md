@@ -27,7 +27,7 @@ Hợp đồng đích schema_version=2 cho mô hình ba sự kiện. Bản schema
 
 Tất cả loại có event_at bằng thời gian nghiệp vụ tương ứng. Lat/lon WGS84; đưa vào PostGIS theo (lon,lat). Thiếu/lỗi dữ liệu ghép không loại nhu cầu nếu thời gian/vùng đón hợp lệ. source_duration_seconds không âm. Trip không đồng nghĩa xe phân biệt; một pickup cho cả trip ghép. Số khách trả đếm theo request, không đếm theo trip.
 
-Trip hoàn tất khi có dropoff của đủ `request_ids`. Trip mới lưu thứ tự trả tăng dần theo `(source_duration_seconds, request_id)`; pickup đặt `dropoff_ordered=true` và mang thứ tự này trong `request_ids`. `completed_trip_count` tăng một lần tại thời điểm và vùng của khách xếp cuối. `shared_trip_count` đếm tại pickup. Batch đọc cả pickup trước cửa sổ hiện tại. Stream giữ các lượt trả đến trước pickup để ghép đủ thành viên.
+Trip hoàn tất khi có dropoff của đủ `request_ids`. Pickup demo đặt `dropoff_ordered=true` và mang thứ tự trả tăng dần theo `(source_duration_seconds, request_id)`. Khi pickup có thứ tự, lấy thời điểm trả của khách xếp cuối. Khi thiếu thứ tự, lấy thời điểm trả muộn nhất. Mỗi vùng có khách trả tại thời điểm đó tăng `completed_trip_count` đúng một lần. Kho vận hành lưu các vùng trong `completed_zone_ids`. Tổng toàn hệ thống tăng một lần cho cả chuyến, kể cả khi có hai vùng. `shared_trip_count` đếm tại pickup. Batch đọc cả pickup trước cửa sổ hiện tại. Stream giữ các lượt trả đến trước pickup để ghép đủ thành viên.
 
 ## Grain và bảng phân tích — Mạnh ↔ Bảo
 
@@ -68,9 +68,13 @@ Consumer khử trùng alert_id. Không tuyên bố exactly-once xuyên Kafka/Pos
 
 ## Điều phối, pickup outbox và lịch trả
 
+Trong kiến trúc song song, `POST /replays/{replay_id}/requests/{request_id}/solo` nhận `expected_version`, `idempotency_key` và `consent_reference` khi request đang chờ ghép, đã giữ cặp hoặc đang chờ gia hạn. Nếu đã giữ cặp, giao dịch hủy đề xuất, bỏ consent của cặp và trả người còn lại về hạn chờ cũ. Khi hai khách cùng chọn đi riêng, mỗi người có thể nhận một chuyến riêng.
+
+Khi đủ hai đồng ý, đề xuất vẫn ở trạng thái `pending` và trả `solo_until` cùng `trip=null`. Đến hết `solo_until` (mặc định một giây nghiệp vụ), hành động đi riêng được ưu tiên. Sau hạn này, intake chốt cặp còn hiệu lực và tạo pickup đúng một lần. Có thể đọc lại đề xuất bằng GET để lấy kết quả mới nhất. Gửi lại cùng lệnh và khóa idempotency trả phản hồi ban đầu. Giới hạn hai lần gia hạn chỉ áp dụng cho khách mô phỏng.
+
 Cache Stream 3 không là nguồn quyết định bền vững. Kho giữ request theo (replay_id,request_id), state/version, hạn và consent_reference từ phía người dùng. Cặp đồng ý đã có trước khi điều phối; `commit_dispatch` xác minh bằng chứng cho hai thành viên và tính hợp lệ dưới khóa, không yêu cầu UI hỏi thêm lần nữa. Các giao diện find_candidates/reserve_pair, reject_pair, extend_request, start_solo và expire_requests vẫn giữ nguyên mục tiêu.
 
-Cả hai bán kính <=500m, geography; không lọc theo zone. Khóa theo thứ tự ID để tránh deadlock, chốt duy nhất một trip cho request. Cùng transaction tạo trips/trip_requests, một pickup outbox event với request_ids và lịch trả từng người. Publisher Chính đọc outbox qua schedule_repository, phát pickup rồi acknowledge; crash sau gửi thì retry cùng event_id. Kho bảo đảm dropoff không được phát trước khi pickup có ack; consumer vẫn chịu được arrival khác thứ tự. trip_started_at=picked_up_at trong demo, due_at=trip_started_at+thời lượng nguồn từng request. Không quản lý xe rảnh/vehicle_id.
+Cả hai bán kính đều tối đa 500 m theo geography, không lọc theo zone. Khóa theo thứ tự ID để tránh deadlock, chốt duy nhất một trip cho request. Cùng transaction tạo trips/trip_requests và một pickup outbox event với request_ids. Trong demo song song, kế hoạch trả từng người đi cùng outbox. Simulator chỉ tạo lịch khi đã đọc được đúng pickup trên Kafka. Nếu tiến trình gặp lỗi sau khi gửi, lần thử lại giữ nguyên event_id. Consumer vẫn xử lý được dropoff đến trước pickup. Trong demo, `trip_started_at=picked_up_at` và `due_at` bằng thời điểm khởi hành cộng thời lượng nguồn của từng request. Thời hạn giữ việc của worker tính bằng giờ thực để worker khác có thể lấy lại việc khi đồng hồ mô phỏng dừng. Không quản lý xe rảnh/vehicle_id.
 
 Từ chối cặp chuẩn hóa ID không thứ tự; hết hạn không ghi cặp bị từ chối. Hạn ban đầu 3 phút độc lập, không reset khi tạo đề xuất; gia hạn không giới hạn số lần với duration cấu hình. Không tự đi riêng khi im lặng. Các chuyển trạng thái dùng expected_version và idempotency_key; retry trả cùng trip, không tạo pickup hoặc lịch thứ hai.
 
@@ -94,6 +98,6 @@ Ví dụ 5 request, một cặp ghép và ba trip riêng, tất cả đón/trả
 
 ## Retention
 
-Mỗi chuyến cần có bằng chứng theo `trip_id` trong `q1_final_trip` gắn với snapshot Batch đã công bố. Tổng số chuyến hoàn tất của cùng vùng và cửa sổ không đủ để xác định chuyến nào được dọn.
+Mỗi chuyến cần có bằng chứng theo `trip_id` trong `q1_final_trip` gắn với snapshot Batch đã công bố và đủ dòng xác nhận cho mọi vùng hoàn tất. Tổng số chuyến hoàn tất của cùng vùng và cửa sổ không đủ để xác định chuyến nào được dọn.
 
 Chỉ dọn chi tiết vận hành kết thúc sau khi số liệu bền vững, raw/journal có receipt, lịch đã xử lý và dedup bảo vệ retry. Không dọn request chờ/gia hạn hoặc trip chưa xong. Retention này không áp dụng stream_minute_counts hay lịch sử batch/stream phân tích: PostgreSQL giữ toàn bộ theo yêu cầu hiện tại. Cache/serving chỉ giữ 60 phút không kéo theo xóa dữ liệu kho.
