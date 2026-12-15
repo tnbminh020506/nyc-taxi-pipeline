@@ -553,8 +553,9 @@ def commit_dispatch(
     idempotency_key: str,
     expected_version: Optional[int] = None,
     defer_schedule: bool = False,
+    solo_priority_window_seconds: float = 0,
 ) -> Dict[str, Any]:
-    """Xác nhận ghép 1-1 sau khi có đủ hai consent_reference; tạo trip + outbox + 2 lịch trả trong 1 transaction."""
+    """Giữ cặp đã đồng ý trong thời gian ưu tiên đi riêng, sau đó mới tạo chuyến và outbox."""
     rid = replay_id.strip()
     pid = proposal_id.strip()
     ikey = idempotency_key.strip()
@@ -571,7 +572,7 @@ def commit_dispatch(
 
             cur.execute(
                 """
-                SELECT request_a_id, request_b_id, status, version
+                SELECT request_a_id, request_b_id, status, version, solo_until, consent_a_ref, consent_b_ref
                 FROM match_proposals
                 WHERE proposal_id = %s AND replay_id = %s
                 FOR UPDATE
@@ -587,6 +588,13 @@ def commit_dispatch(
                 return {"ok": False, "conflict_reason": "version_mismatch", "current_status": prop_status, "current_version": prop_ver}
             if prop_status != "pending":
                 return {"ok": False, "conflict_reason": "proposal_not_pending", "current_status": prop_status, "current_version": prop_ver}
+
+            solo_until = prop[4]
+            if solo_until is not None:
+                if (consent_a_ref.strip(), consent_b_ref.strip()) != prop[5:7]:
+                    return {"ok": False, "conflict_reason": "invalid_consent"}
+                if now_dt <= solo_until:
+                    return {"ok": True, "trip_id": None, "solo_until": solo_until.isoformat()}
 
             low_id, high_id = (ra, rb) if ra < rb else (rb, ra)
             cur.execute(
@@ -623,13 +631,27 @@ def commit_dispatch(
 
             for req_key, consent in ((ra, consent_a_ref.strip()), (rb, consent_b_ref.strip())):
                 st = req_rows.get(req_key)
-                if st is None or st["status"] != "reserved" or st["expires_at"] <= now_dt:
+                # The wait deadline applies to the decision, not to the worker that
+                # commits an already-approved pair after its priority interval.
+                if st is None or st["status"] != "reserved" or (solo_until is None and st["expires_at"] <= now_dt):
                     return {"ok": False, "conflict_reason": "request_expired_or_invalid", "states": {k: v["status"] for k, v in req_rows.items()}}
                 if st["consent_reference"] and st["consent_reference"] != consent:
                     return {"ok": False, "conflict_reason": "invalid_consent"}
 
             req_rows[ra]["consent_reference"] = consent_a_ref.strip()
             req_rows[rb]["consent_reference"] = consent_b_ref.strip()
+
+            if solo_until is None and solo_priority_window_seconds > 0:
+                solo_until = now_dt + timedelta(seconds=solo_priority_window_seconds)
+                cur.execute("""
+                    UPDATE match_proposals SET solo_until=%s, consent_a_ref=%s, consent_b_ref=%s,
+                        version=version+1, updated_at=now()
+                    WHERE proposal_id=%s
+                """, (solo_until, consent_a_ref.strip(), consent_b_ref.strip(), pid))
+                _write_journal(cur, replay_id=rid, entity_type="match_proposal", entity_id=pid,
+                               action="both_consented", from_status="pending", to_status="pending",
+                               occurred_at=now_dt.isoformat(), details={"solo_until": solo_until.isoformat()})
+                return {"ok": True, "trip_id": None, "solo_until": solo_until.isoformat()}
 
             created = _create_trip_outbox_and_schedules(
                 cur,
@@ -703,12 +725,14 @@ def start_solo(
 
             # Lock a pending proposal before either member, as in commit_dispatch.
             cur.execute("""
-                SELECT proposal_id, request_a_id, request_b_id FROM match_proposals
+                SELECT proposal_id, request_a_id, request_b_id, solo_until FROM match_proposals
                 WHERE replay_id = %s AND status = 'pending' AND %s IN (request_a_id, request_b_id)
                 ORDER BY proposal_id FOR UPDATE
             """, (rid, req_id))
             proposals = cur.fetchall()
-            members = [req_id] + [member for _, a, b in proposals for member in (a, b) if member != req_id]
+            if any(until and now_dt > until for _, _, _, until in proposals):
+                return {"ok": False, "conflict_reason": "solo_window_closed"}
+            members = [req_id] + [member for _, a, b, _ in proposals for member in (a, b) if member != req_id]
             cur.execute(
                 """
                 SELECT
@@ -726,21 +750,23 @@ def start_solo(
                 return {"ok": False, "conflict_reason": "request_not_found"}
             status, ver = r[10], int(r[12])
             if expected_version is not None and ver != expected_version:
-                # Both passengers can choose solo from the same reservation. The first
-                # transaction releases its partner and advances that version exactly once.
+                # A solo request can race either the same passenger's consent or
+                # the partner's solo action. Accept only that specific transition.
+                allowed = {"waiting": "partner_started_solo", "awaiting_extension": "partner_started_solo",
+                           "reserved": "consented"}
                 cur.execute("""
                     SELECT 1 FROM transition_journal
                     WHERE replay_id=%s AND entity_type='ride_request' AND entity_id=%s
-                      AND action='partner_started_solo' AND details->>'version'=%s
-                """, (rid, req_id, str(ver)))
-                if ver != expected_version + 1 or status not in ("waiting", "awaiting_extension") or not cur.fetchone():
+                      AND action=%s AND details->>'version'=%s
+                """, (rid, req_id, allowed.get(status), str(ver)))
+                if ver != expected_version + 1 or not cur.fetchone():
                     return {"ok": False, "conflict_reason": "version_mismatch", "current_status": status, "current_version": ver}
             if status not in ("waiting", "reserved", "awaiting_extension"):
                 return {"ok": False, "conflict_reason": "invalid_request_status", "current_status": status, "current_version": ver}
 
             if status == "reserved" and not proposals:
                 return {"ok": False, "conflict_reason": "version_mismatch", "current_version": ver}
-            for prop_id, ra, rb in proposals:
+            for prop_id, ra, rb, _ in proposals:
                 partner_id = rb if ra == req_id else ra
                 cur.execute(
                     "UPDATE match_proposals SET status = 'cancelled', version = version + 1, updated_at = NOW() WHERE proposal_id = %s",
@@ -824,7 +850,7 @@ def reject_pair(
     with transaction(conn_or_dsn) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT request_a_id, request_b_id, status, version FROM match_proposals WHERE proposal_id = %s AND replay_id = %s FOR UPDATE",
+                "SELECT request_a_id, request_b_id, status, version, solo_until FROM match_proposals WHERE proposal_id = %s AND replay_id = %s FOR UPDATE",
                 (pid, rid),
             )
             prop = cur.fetchone()
@@ -833,7 +859,7 @@ def reject_pair(
             ra, rb, status, ver = prop[0], prop[1], prop[2], int(prop[3])
             if expected_version is not None and ver != expected_version:
                 return {"ok": False, "conflict_reason": "version_mismatch", "current_status": status, "current_version": ver}
-            if status != "pending":
+            if status != "pending" or prop[4] is not None:
                 return {"ok": False, "conflict_reason": "proposal_not_pending", "current_status": status, "current_version": ver}
 
             low_id, high_id = (ra, rb) if ra < rb else (rb, ra)
@@ -962,7 +988,7 @@ def expire_requests(
             # A busy pair stays intact for the next sweep if the other writer aborts.
             cur.execute("""
                 SELECT p.proposal_id, p.request_a_id, p.request_b_id FROM match_proposals p
-                WHERE p.replay_id=%s AND p.status='pending' AND EXISTS (
+                WHERE p.replay_id=%s AND p.status='pending' AND p.solo_until IS NULL AND EXISTS (
                     SELECT 1 FROM ride_requests r WHERE r.replay_id=p.replay_id
                     AND r.request_id IN (p.request_a_id,p.request_b_id) AND r.status='reserved'
                     AND r.expires_at <= %s::timestamptz

@@ -2,6 +2,8 @@ ingestion_config: replay.example.yaml
 topology: parallel
 mode: demo
 admission_policy_version: parallel-v1
+hyperparameters:
+  solo_priority_window_seconds: 1
 replay:
   scope_id: parallel-demo-v1
   replay_id: parallel-demo-v1

@@ -88,7 +88,8 @@ def main(argv=None):
     from types import SimpleNamespace
     clock = SimpleNamespace(now=now)
     wait = timedelta(seconds=config["hyperparameters"]["initial_wait_seconds"])
-    repository = DispatchRepository(store,target=True)
+    priority = config["hyperparameters"].get("solo_priority_window_seconds", 1)
+    repository = DispatchRepository(store, target=True, solo_priority_window_seconds=priority)
     schedule = ScheduleRepository(store.dsn, scope_id=store.scope_id)
     api = config.get("api",{})
     api_url = api.get("url",f"http://127.0.0.1:{api.get('port',8080)}")
@@ -103,8 +104,10 @@ def main(argv=None):
         next_expiry_check = 0
         while True:
             if role == "intake" and time.monotonic() >= next_expiry_check:
-                repository.expire_requests(store.replay_id,now())
-                next_expiry_check = time.monotonic() + 1
+                instant = now()
+                repository.finalize_ready(store.replay_id, instant)
+                repository.expire_requests(store.replay_id, instant)
+                next_expiry_check = time.monotonic() + 0.1
             if role == "outbox":
                 if not emit_state(store,publisher.producer,state,limit) and not args.once:
                     time.sleep(0.1)

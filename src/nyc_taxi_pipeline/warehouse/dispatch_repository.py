@@ -34,8 +34,13 @@ def require(result):
 
 
 class DispatchRepository:
-    def __init__(self, store, *, target=False):
+    def __init__(self, store, *, target=False, solo_priority_window_seconds=1):
+        if (isinstance(solo_priority_window_seconds, bool)
+                or not isinstance(solo_priority_window_seconds, (int, float))
+                or not math.isfinite(solo_priority_window_seconds) or solo_priority_window_seconds < 0):
+            raise ValueError("solo_priority_window_seconds must be finite and nonnegative")
         self.target = target
+        self.solo_priority = solo_priority_window_seconds if target else 0
         self.store = store
 
     def _replay(self, replay):
@@ -87,10 +92,12 @@ class DispatchRepository:
         self._replay(replay)
         with transaction(conn or self.store.dsn) as tx:
             return rows(tx, """
-                SELECT r.*, p.proposal_id, tr.trip_id
+                SELECT r.*, p.proposal_id, p.pair_consent, tr.trip_id
                 FROM ride_requests r LEFT JOIN trip_requests tr USING (replay_id, request_id)
                 LEFT JOIN LATERAL (
-                    SELECT proposal_id FROM match_proposals
+                    SELECT proposal_id, CASE WHEN r.request_id=request_a_id THEN consent_a_ref
+                                             ELSE consent_b_ref END AS pair_consent
+                    FROM match_proposals
                     WHERE replay_id = r.replay_id AND status = 'pending'
                       AND r.request_id IN (request_a_id, request_b_id) LIMIT 1
                 ) p ON TRUE
@@ -102,7 +109,7 @@ class DispatchRepository:
     def _request_view(row):
         return {key: row[key] for key in ("replay_id", "request_id", "version", "match_eligible", "proposal_id", "trip_id")} | {
             "state": _REQUEST_STATES.get(row["status"], row["status"]), "deadline": row["expires_at"].isoformat(),
-            "has_consent": bool(row["consent_reference"]),
+            "has_consent": bool(row["consent_reference"] or row["pair_consent"]),
         }
 
     def _request(self, replay, request, *, conn=None):
@@ -133,6 +140,7 @@ class DispatchRepository:
         return {key: row[key] for key in ("replay_id", "proposal_id", "version", "trip_id")} | {
             "state": state, "request_ids": [row["request_a_id"], row["request_b_id"]],
             "cancel_reason": "expired" if row["status"] == "expired" else None,
+            "solo_until": row["solo_until"].isoformat() if state == "pending" and row["solo_until"] else None,
         }
 
     def get_proposal(self, replay, proposal, *, conn=None):
@@ -176,6 +184,24 @@ class DispatchRepository:
         with transaction(self.store.dsn) as conn:
             return warehouse.expire_requests(conn, replay_id=replay, now=now)["expired_requests"]
 
+    def finalize_ready(self, replay, now, limit=100):
+        """Commit fully consented pairs after the inclusive solo deadline, even after restart."""
+        self._replay(replay)
+        with transaction(self.store.dsn) as conn:
+            ready = rows(conn, """
+                SELECT proposal_id, consent_a_ref, consent_b_ref, version FROM match_proposals
+                WHERE replay_id=%s AND status='pending' AND solo_until < %s
+                ORDER BY solo_until, proposal_id LIMIT %s FOR UPDATE SKIP LOCKED
+            """, (replay, now, limit))
+            for proposal in ready:
+                pid = proposal["proposal_id"]
+                require(warehouse.commit_dispatch(
+                    conn, replay_id=replay, proposal_id=pid, now=now, expected_version=proposal["version"],
+                    consent_a_ref=proposal["consent_a_ref"], consent_b_ref=proposal["consent_b_ref"],
+                    idempotency_key="system:finalize:" + pid, defer_schedule=self.target,
+                ))
+            return len(ready)
+
     def reserve_pair(self, replay, ids, now, versions, key):
         first, second = ids
 
@@ -208,7 +234,8 @@ class DispatchRepository:
             raise dispatch.DispatchError(dispatch.INVALID_CONSENT, "Consent belongs to another request")
         values = []
         for request in ids:
-            saved = self._request(replay, request, conn=conn)["consent_reference"]
+            record = self._request(replay, request, conn=conn)
+            saved = record["consent_reference"] or record["pair_consent"]
             supplied = references.get(request)
             if saved and supplied and supplied != saved:
                 raise dispatch.DispatchError(dispatch.INVALID_CONSENT, "Consent reference conflicts with saved value")
@@ -218,7 +245,10 @@ class DispatchRepository:
         result = require(warehouse.commit_dispatch(
             conn, replay_id=replay, proposal_id=proposal["proposal_id"], consent_a_ref=values[0],
             consent_b_ref=values[1], now=now, idempotency_key=key, expected_version=version, defer_schedule=self.target,
+            solo_priority_window_seconds=self.solo_priority,
         ))
+        if result["trip_id"] is None:
+            return None
         return self.get_trip(replay, result["trip_id"], conn=conn)
 
     def commit_dispatch(self, replay, proposal, now, expected_version, idempotency_key, consent_references=None):
@@ -245,6 +275,10 @@ class DispatchRepository:
             if record["status"] not in ("waiting", "reserved"):
                 code = dispatch.EXPIRED_ERROR if record["status"] == "awaiting_extension" else dispatch.INVALID_STATE
                 raise dispatch.DispatchError(code, "Request cannot accept shared consent")
+            if record["pair_consent"]:
+                raise dispatch.DispatchError(dispatch.INVALID_STATE, "Both passengers have already consented")
+            if record["expires_at"] <= now:
+                raise dispatch.DispatchError(dispatch.EXPIRED_ERROR, "Request has expired")
             if record["consent_reference"] and record["consent_reference"] != consent:
                 raise dispatch.DispatchError(dispatch.INVALID_CONSENT, "Request already has a different consent")
             if not record["consent_reference"]:
@@ -256,6 +290,7 @@ class DispatchRepository:
                     warehouse._write_journal(
                         cursor, replay_id=replay, entity_type="ride_request", entity_id=request, action="consented",
                         from_status=record["status"], to_status=record["status"], occurred_at=now.isoformat(),
+                        details={"version": version + 1},
                     )
             proposal = trip = None
             if record["proposal_id"]:

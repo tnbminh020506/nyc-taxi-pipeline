@@ -299,6 +299,49 @@ class TestWarehousePostgresIntegration(unittest.TestCase):
         self.assertNotEqual(a["trip_id"], b["trip_id"])
         self.assertEqual(repo.get_proposal(replay, pid)["state"], "cancelled")
 
+    def test_solo_priority_is_inclusive_and_never_emits_shared_pickup(self) -> None:
+        from nyc_taxi_pipeline.warehouse.connection import transaction
+        from nyc_taxi_pipeline.warehouse.replay_state import rows
+
+        repo, replay, pid, now = self._dispatch_pair()
+        repo.submit_consent(replay, "a", "A", now, 2, "a-consent")
+        pending = repo.submit_consent(replay, "b", "B", now, 2, "b-consent")
+        until = now + timedelta(seconds=1)
+        self.assertEqual(datetime.fromisoformat(pending["proposal"]["solo_until"]), until)
+        self.assertIsNone(pending["trip"])
+        self.assertEqual(repo.finalize_ready(replay, until), 0)
+        # The passenger sent solo with the version visible before the concurrent consent.
+        repo.start_solo(replay, "b", "solo", until, 2, "b-solo")
+        self.assertEqual(repo.finalize_ready(replay, until + timedelta(seconds=1)), 0)
+        self.assertEqual(repo.get_proposal(replay, pid)["state"], "cancelled")
+        self.assertEqual(repo.get_request(replay, "a")["state"], "waiting")
+        with transaction(self.dsn) as conn:
+            pickups = rows(conn, "SELECT payload FROM pickup_outbox WHERE replay_id=%s", (replay,))
+        self.assertEqual([p["payload"]["request_ids"] for p in pickups], [["b"]])
+
+    def test_approved_pair_survives_expiry_restart_and_competing_finalizers(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from nyc_taxi_pipeline.pipeline.stream.ride_matching import DispatchError
+        from nyc_taxi_pipeline.warehouse.dispatch_repository import DispatchRepository
+
+        repo, replay, pid, now = self._dispatch_pair()
+        approved = now + timedelta(seconds=179.5)
+        args = (replay, pid, approved, 1, "both", {"a": "A", "b": "B"})
+        self.assertIsNone(repo.commit_dispatch(*args))
+        self.assertIsNone(repo.commit_dispatch(*args))
+        self.assertTrue(repo.get_request(replay, "b")["has_consent"])
+        self.assertEqual(repo.expire_requests(replay, now + timedelta(seconds=180)), [])
+        after = approved + timedelta(seconds=1, microseconds=1)
+        with self.assertRaises(DispatchError):
+            repo.start_solo(replay, "a", "solo", after, 2, "late")
+        restarted = DispatchRepository(repo.store, target=True)
+        with ThreadPoolExecutor(2) as pool:
+            settled = list(pool.map(lambda worker: worker.finalize_ready(replay, after), [repo, restarted]))
+        self.assertEqual(sorted(settled), [0, 1])
+        trip = repo.get_proposal(replay, pid)["trip_id"]
+        self.assertEqual(repo.get_trip(replay, trip)["trip_mode"], "shared")
+        self.assertEqual(repo.finalize_ready(replay, after), 0)
+
     def test_direct_dispatch_retry_survives_retention(self) -> None:
         from nyc_taxi_pipeline.warehouse.connection import transaction
         from nyc_taxi_pipeline.warehouse.replay_state import execute

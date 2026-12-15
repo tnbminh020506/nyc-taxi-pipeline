@@ -72,7 +72,11 @@ def create_postgres_server(config, store, *, host, port, repository=None, matchi
     reads = API.ReadService(repository, replay_id=store.replay_id, scope_id=store.scope_id, zones=zones)
     dispatch = None
     if clock is not None:
-        dispatch = API.DispatchService(matching or DispatchRepository(store, target=config.get("topology") == "parallel"), clock, MatchingConfig.from_replay_config(config))
+        parallel = config.get("topology") == "parallel"
+        priority = config["hyperparameters"].get("solo_priority_window_seconds", 1) if parallel else 0
+        dispatch = API.DispatchService(matching or DispatchRepository(
+            store, target=parallel, solo_priority_window_seconds=priority,
+        ), clock, MatchingConfig.from_replay_config(config))
     server = API.make_server(dispatch, host, port, reads=reads)
     from nyc_taxi_pipeline.shared.clock import SharedClock
     if isinstance(clock, SharedClock):

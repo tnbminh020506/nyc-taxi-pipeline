@@ -64,6 +64,8 @@ def main():
             json=dict(decision="accept",expected_version=proposal["version"],idempotency_key="fixture",
                       consent_references=dict(a="A",b="B")),timeout=10)
         assert response.ok,response.text
+        accepted = response.json()
+        assert accepted["trip"] is None and accepted["proposal"]["solo_until"], accepted
         wait("SELECT 1 FROM scheduled_events WHERE replay_id=%s GROUP BY replay_id HAVING count(*)=2")
         proc=children.pop("dropoff")
         proc.terminate()

@@ -398,6 +398,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_match_proposals_active_req_b
     ON match_proposals (replay_id, request_b_id)
     WHERE status = 'pending';
 
+-- Both consents are durable during this inclusive, business-time solo window.
+ALTER TABLE match_proposals ADD COLUMN IF NOT EXISTS solo_until TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_proposals_ready ON match_proposals (replay_id, solo_until)
+    WHERE status = 'pending' AND solo_until IS NOT NULL;
+
 -- 3.3. Cặp đã chủ động từ chối (chuẩn hóa thứ tự ID để chặn cả B-A)
 CREATE TABLE IF NOT EXISTS rejected_pairs (
     replay_id               TEXT NOT NULL,
