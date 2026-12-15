@@ -109,7 +109,7 @@ def reconcile(store, ends, zone):
         if zone is None:
             counts = answer["global"]  # A trip may finish in two zones at the same instant.
             issues = Counter(r["reconciliation_status"] for r in answer["rows"] if r["reconciliation_status"] != "equal")
-            if issues:
+            if issues and (counts["reconciliation_status"] != "pending" or "mismatch" in issues):
                 print(f"{local(end)}   Vùng cần kiểm tra   " + "   ".join(f"{k}={n}" for k, n in issues.items()))
         else:
             counts = next((r for r in answer["rows"] if r["zone_id"] == zone), {})
@@ -153,6 +153,37 @@ def publications(store, section, start, end, zone):
             reconcile(store, ends, zone)
         else:
             print("\nChưa có cửa sổ trọn vẹn để đối soát (pending).")
+
+
+def worker_backlogs(directory):
+    # Last logged sample can predate shutdown. Only summary.json has final SQL counts.
+    samples = []
+    counters = {
+        **dict.fromkeys(("intake", "q2", "pickup", "dropoff"), "lag"),
+        **dict.fromkeys(("outbox", "q1_s1", "q1_s2"), "pending"),
+        "archive_events": "archive_raw_backlog", "archive_journal": "archive_decision_backlog",
+    }
+    for name, key in counters.items():
+        path = directory / f"{name}.log"
+        if not path.exists():
+            continue
+        peak = last = None
+        with path.open(encoding="utf-8") as source:
+            for line in source:
+                if not line.startswith("{") or key not in line or not line.endswith("\n"):
+                    continue
+                try:
+                    sample = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # Workers also write ordinary log messages to these files.
+                if "at" in sample and key in sample:
+                    last = sample[key]
+                    peak = max(peak or 0, last)
+        if last is not None:
+            metric = "Kafka lag" if key == "lag" else "Chờ xử lý"
+            samples.append((name, metric, peak, last))
+    if samples:
+        table("Hàng đợi theo các mẫu trong log", ["Worker", "Chỉ số", "Cao nhất", "Mẫu cuối"], samples)
 
 
 def performance(directory):
@@ -227,7 +258,10 @@ def main(argv=None):
                 end = SharedClock(source).now() if clock else None
                 print(f"Phiên {replay}   Scope {scope}")
                 if clock and start:
-                    print(f'{clock["status"]}   {local(start)} → {local(end)}   {clock["speed"]}×')
+                    phase = clock["status"]
+                    if phase == "RUNNING" and clock.get("until") and end >= parse_iso_timestamp(clock["until"]):
+                        phase += " (đồng hồ đã tới hạn, đang xử lý nốt dữ liệu)"
+                    print(f'{phase}   {local(start)} → {local(end)}   {clock["speed"]}×')
                 operations(source, args.section)
             if args.section in ("summary", "batch", "reconcile"):
                 publications(ReplayStateStore(analytics, scope, replay), args.section, start, end, args.zone)
@@ -236,7 +270,10 @@ def main(argv=None):
     except (ValueError, psycopg2.Error) as exc:
         parser.error(str(exc))
     if args.section in ("summary", "performance"):
-        performance(ROOT / "output" / "runs" / replay)
+        directory = ROOT / "output" / "runs" / replay
+        performance(directory)
+        if args.section == "performance":
+            worker_backlogs(directory)
 
 
 if __name__ == "__main__":

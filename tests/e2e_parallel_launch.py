@@ -134,6 +134,17 @@ def test_report_skips_partial_windows_and_uses_published_global_counts(monkeypat
     assert "4/4" in total and "mismatch" in total
 
 
+def test_report_shows_worker_peaks_separately_from_latest_samples(tmp_path, capsys):
+    from scripts.run_report import worker_backlogs
+
+    (tmp_path / "q2.log").write_text('INFO started\n{"at":1,"lag":17}\n{"at":2,"lag":0}\n{"at":3,"lag":')
+    (tmp_path / "archive_events.log").write_text('{"kind":"events"}\n{"at":1,"archive_raw_backlog":9}\n')
+    worker_backlogs(tmp_path)
+    output = " ".join(capsys.readouterr().out.split())
+    assert "q2 Kafka lag 17 0" in output
+    assert "archive_events Chờ xử lý 9 9" in output
+
+
 def main(manual_stop=False):
     config=load_config("configs/parallel.example.yaml")
     tag=uuid4().hex[:12]

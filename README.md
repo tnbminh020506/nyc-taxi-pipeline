@@ -41,7 +41,7 @@ Thời điểm kết thúc bằng thời điểm bắt đầu cộng `duration �
 | `docker compose run --rm report batch` | Công bố từng cửa sổ, độ phủ, trạng thái B1–B3 và thời gian xử lý |
 | `docker compose run --rm report reconcile` | Năm chỉ số Batch/Stream cho toàn hệ thống theo từng cửa sổ và tổng |
 | `docker compose run --rm report reconcile --zone 161` | Đối soát riêng vùng 161 |
-| `docker compose run --rm report performance` | Tốc độ Spark, độ trễ Kafka, p95/p99 API và hàng đợi khi dừng |
+| `docker compose run --rm report performance` | Tốc độ Spark, Kafka lag, p95/p99 API, hàng đợi theo mẫu log và số việc còn chờ khi dừng |
 | `docker compose run --rm report --replay-id tlc-20261215-104252` | Báo cáo tổng hợp của một phiên theo ID |
 
 `requests` và `trips` phản ánh trạng thái vận hành ở 3A. Một chuyến ghép hoàn tất có thể trả hai khách. `reconcile` so sánh các sự kiện trong cửa sổ nửa mở `[đầu, cuối)` ở 3B. Sự kiện đúng mốc kết thúc thuộc cửa sổ tiếp theo. Các ô hiện theo thứ tự **Batch/Stream**. Dấu `-` biểu thị thiếu số liệu, `pending` là chưa đủ bằng chứng, `equal` là khớp và `mismatch` là có sai lệch.
