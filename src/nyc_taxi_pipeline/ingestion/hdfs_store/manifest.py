@@ -45,11 +45,13 @@ def _publish_tlc_sources(config, window, stage, store, root, source_cache):
         if key not in source_cache:
             if isinstance(source, str):
                 filename = Path(urlsplit(source).path).name
+                LOG.info("Fetching TLC monthly file %s (%s)", month, filename)
                 artifact = store.import_http(source, f"{root}/raw/trips/files", filename)
                 path = stage.parent / "originals" / artifact["sha256"] / filename
                 store.download(artifact["uri"], path, artifact["sha256"])
             else:
                 path = source
+                LOG.info("Uploading local TLC monthly file %s (%s) to HDFS", month, path.name)
                 digest = file_sha256(path)
                 artifact = store.put(path, f"{root}/raw/trips/files/{digest}/{path.name}")
             tlc.validate_original(path)
@@ -88,6 +90,7 @@ def _publish_trips(config, role, window, stage, store, root, source_cache):
             uris[path] = artifact["uri"]
     raw_index = publish_json(store, f"{raw_root}/index.json", {**metadata, "files": raw_files})
     output = stage / "trips.parquet"
+    LOG.info("Normalizing %s trips into Parquet...", role)
     if kind == "api":
         source_api.write_parquet(pages, uris, output, config["business_timezone"], window)
     else:
@@ -150,6 +153,7 @@ def publish_datasets(config, roles=ROLES, *, store=None, status_path=None):
     try:
         with TemporaryDirectory(prefix="taxi-ingestion-") as directory:
             for active in roles:
+                LOG.info("Preparing dataset %s...", active)
                 stage = Path(directory) / active
                 stage.mkdir()
                 if active in windows:

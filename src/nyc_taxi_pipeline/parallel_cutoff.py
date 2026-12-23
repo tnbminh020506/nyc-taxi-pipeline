@@ -123,88 +123,129 @@ def freeze_projection(conn, store, cutoff, snapshot, zones):
     identity = (store.scope_id, store.replay_id)
     ranges = snapshot["archive_offset_ranges"]
     execute(conn, """
-        CREATE TEMP TABLE cutoff_ranges(topic text,partition int,offset_start bigint,offset_end bigint)
+        CREATE TEMP TABLE cutoff_ranges(topic text, partition int, offset_start bigint, offset_end bigint)
         ON COMMIT DROP
     """)
     execute(conn, """
         INSERT INTO cutoff_ranges SELECT * FROM jsonb_to_recordset(%s)
-        AS s(topic text,partition int,offset_start bigint,offset_end bigint)
-    """,(json_value(ranges),))
-    execute(conn, """
-        CREATE TEMP VIEW pinned_work AS SELECT w.id FROM q1_work w JOIN cutoff_ranges r
-        ON w.raw_topic=r.topic AND w.raw_partition=r.partition
-        AND w.raw_offset >= r.offset_start AND w.raw_offset < r.offset_end
-    """)
-    # An early dropoff can only become final against the pickup that settled it.
-    # The caller retries with an extended prefix if that pickup lies outside this snapshot.
+        AS s(topic text, partition int, offset_start bigint, offset_end bigint)
+    """, (json_value(ranges),))
+    # An early dropoff can only become final against the pickup that settled it inside this snapshot.
     unresolved = rows(conn, """
-        SELECT 1 FROM q1_dropoff d JOIN pinned_work w ON w.id=d.work_id
-        WHERE d.scope_id=%s AND d.replay_id=%s AND d.event_time < %s AND
-        (d.status='pending' OR (d.status IN ('valid','wrong_member') AND NOT EXISTS (
-          SELECT 1 FROM q1_work p JOIN pinned_work included ON included.id=p.id
-          WHERE p.scope_id=d.scope_id AND p.replay_id=d.replay_id
-          AND p.payload->>'event_type'='pickup_completed' AND p.payload->>'trip_id'=d.trip_id)))
+        SELECT 1 FROM q1_dropoff d
+        JOIN cutoff_ranges r
+          ON d.raw_topic = r.topic AND d.raw_partition = r.partition
+         AND d.raw_offset >= r.offset_start AND d.raw_offset < r.offset_end
+        WHERE d.scope_id = %s AND d.replay_id = %s AND d.event_time < %s
+          AND (
+              d.status = 'pending'
+              OR (d.status IN ('valid', 'wrong_member') AND NOT EXISTS (
+                  SELECT 1 FROM q1_pickup p
+                  JOIN cutoff_ranges pr
+                    ON p.raw_topic = pr.topic AND p.raw_partition = pr.partition
+                   AND p.raw_offset >= pr.offset_start AND p.raw_offset < pr.offset_end
+                  WHERE p.scope_id = d.scope_id AND p.replay_id = d.replay_id AND p.trip_id = d.trip_id
+              ))
+          )
         LIMIT 1
     """, (*identity, cutoff))
     if unresolved:
-        execute(conn,"DROP VIEW pinned_work")
         return False
+
     sid = snapshot["input_snapshot_id"]
     execute(conn, """
-        CREATE TEMP TABLE pinned_facts ON COMMIT DROP AS
-        SELECT f.* FROM q1_fact f WHERE f.scope_id=%s AND f.replay_id=%s
-        AND f.event_time >= %s AND f.event_time < %s
-        AND NOT EXISTS (SELECT 1 FROM unnest(f.dependencies) dep(id)
-                        WHERE NOT EXISTS (SELECT 1 FROM pinned_work w WHERE w.id=dep.id))
-    """, (*identity,start,cutoff))
+        WITH win AS (
+            SELECT
+                coalesce(sum(request_count), 0) AS request_count,
+                coalesce(sum(pickup_trip_count), 0) AS pickup_trip_count,
+                coalesce(sum(dropoff_request_count), 0) AS dropoff_request_count,
+                coalesce(sum(shared_trip_count), 0) AS shared_trip_count
+            FROM stream_window_counts
+            WHERE scope_id = %s AND replay_id = %s AND window_start = %s
+        ),
+        comp AS (
+            SELECT count(*) AS completed_trip_count
+            FROM q1_completed_trip
+            WHERE scope_id = %s AND replay_id = %s AND completed_at >= %s AND completed_at < %s
+        )
+        INSERT INTO q1_publication(scope_id, replay_id, cutoff, snapshot_id, policy_version, raw_ranges, global_counts)
+        SELECT %s, %s, %s, %s, %s, %s, jsonb_build_object(
+            'request_count', win.request_count,
+            'pickup_trip_count', win.pickup_trip_count,
+            'dropoff_request_count', win.dropoff_request_count,
+            'completed_trip_count', comp.completed_trip_count,
+            'shared_trip_count', win.shared_trip_count
+        )
+        FROM win CROSS JOIN comp
+    """, (*identity, start, *identity, start, cutoff, *identity, cutoff, sid,
+          snapshot["admission_policy_version"], json_value(ranges)))
+
     execute(conn, """
-        INSERT INTO q1_publication(scope_id,replay_id,cutoff,snapshot_id,policy_version,raw_ranges,global_counts)
-        SELECT %s,%s,%s,%s,%s,%s,jsonb_build_object(
-          'request_count',count(*) FILTER (WHERE measure='request_count'),
-          'pickup_trip_count',count(*) FILTER (WHERE measure='pickup_trip_count'),
-          'dropoff_request_count',count(*) FILTER (WHERE measure='dropoff_request_count'),
-          'completed_trip_count',count(*) FILTER (WHERE measure='completed_trip_count'),
-          'shared_trip_count',count(*) FILTER (WHERE measure='shared_trip_count'))
-        FROM pinned_facts WHERE contributes_global
-    """, (*identity,cutoff,sid,snapshot["admission_policy_version"],json_value(ranges)))
-    execute(conn, """
-        WITH zones AS (SELECT unnest(%s::int[]) AS zone_id UNION SELECT zone_id FROM pinned_facts)
+        WITH zones AS (
+            SELECT unnest(%s::int[]) AS zone_id
+            UNION
+            SELECT zone_id FROM stream_window_counts
+            WHERE scope_id = %s AND replay_id = %s AND window_start = %s
+        )
         INSERT INTO q1_published_window
-        SELECT %s,%s,%s,z.zone_id,jsonb_build_object(
-          'scope_id',%s::text,'replay_id',%s::text,'zone_id',z.zone_id,'window_start',%s::timestamptz,
-          'window_end',%s::timestamptz,'request_is_final',true,'lifecycle_is_final',true,'is_final',true,
-          'request_coverage_status','confirmed','lifecycle_coverage_status','confirmed',
-          'request_count',count(*) FILTER (WHERE measure='request_count'),
-          'pickup_trip_count',count(*) FILTER (WHERE measure='pickup_trip_count'),
-          'dropoff_request_count',count(*) FILTER (WHERE measure='dropoff_request_count'),
-          'completed_trip_count',count(*) FILTER (WHERE measure='completed_trip_count'),
-          'shared_trip_count',count(*) FILTER (WHERE measure='shared_trip_count'))
-        FROM zones z LEFT JOIN pinned_facts f USING(zone_id) GROUP BY z.zone_id
-    """, (list(zones),store.scope_id,cutoff,sid,*identity,start,cutoff))
+        SELECT %s, %s, %s, z.zone_id, jsonb_build_object(
+            'scope_id', %s::text, 'replay_id', %s::text, 'zone_id', z.zone_id,
+            'window_start', %s::timestamptz, 'window_end', %s::timestamptz,
+            'request_is_final', true, 'lifecycle_is_final', true, 'is_final', true,
+            'request_coverage_status', 'confirmed', 'lifecycle_coverage_status', 'confirmed',
+            'request_count', coalesce(w.request_count, 0),
+            'pickup_trip_count', coalesce(w.pickup_trip_count, 0),
+            'dropoff_request_count', coalesce(w.dropoff_request_count, 0),
+            'completed_trip_count', coalesce(w.completed_trip_count, 0),
+            'shared_trip_count', coalesce(w.shared_trip_count, 0)
+        )
+        FROM zones z
+        LEFT JOIN stream_window_counts w
+          ON w.scope_id = %s AND w.zone_id = z.zone_id AND w.window_start = %s
+    """, (list(zones), *identity, start, store.scope_id, cutoff, sid,
+          *identity, start, cutoff, store.scope_id, start))
+
     execute(conn, """
-        INSERT INTO q1_final_trip
-        SELECT f.scope_id,%s,%s,w.payload->>'trip_id' FROM pinned_facts f JOIN q1_work w ON w.id=f.work_id
-        WHERE f.measure='completed_trip_count' AND f.contributes_global
-    """, (cutoff,sid))
+        UPDATE stream_window_counts
+        SET request_is_final = true, lifecycle_is_final = true, is_final = true,
+            request_coverage_status = 'confirmed', lifecycle_coverage_status = 'confirmed',
+            updated_at = now()
+        WHERE scope_id = %s AND window_start = %s
+    """, (store.scope_id, start))
+
     execute(conn, """
-        WITH zones AS (SELECT unnest(%s::int[]) AS zone_id UNION SELECT zone_id FROM pinned_facts),
-        minutes AS (SELECT generate_series(%s::timestamptz,%s::timestamptz - interval '1 minute',interval '1 minute') AS at)
-        INSERT INTO stream_minute_counts(scope_id,replay_id,zone_id,minute_start,minute_end,request_count,
-          pickup_trip_count,dropoff_request_count,completed_trip_count,shared_trip_count,coverage_status,is_final)
-        SELECT %s,%s,z.zone_id,m.at,m.at+interval '1 minute',
-          count(*) FILTER (WHERE f.measure='request_count'),count(*) FILTER (WHERE f.measure='pickup_trip_count'),
-          count(*) FILTER (WHERE f.measure='dropoff_request_count'),count(*) FILTER (WHERE f.measure='completed_trip_count'),
-          count(*) FILTER (WHERE f.measure='shared_trip_count'),'confirmed',true
-        FROM zones z CROSS JOIN minutes m LEFT JOIN pinned_facts f
-          ON f.zone_id=z.zone_id AND date_trunc('minute',f.event_time)=m.at
-        GROUP BY z.zone_id,m.at ORDER BY z.zone_id,m.at
-        ON CONFLICT(replay_id,zone_id,minute_start) DO UPDATE SET request_count=excluded.request_count,
-          pickup_trip_count=excluded.pickup_trip_count,dropoff_request_count=excluded.dropoff_request_count,
-          completed_trip_count=excluded.completed_trip_count,shared_trip_count=excluded.shared_trip_count,
-          is_final=true,coverage_status='confirmed',update_version=stream_minute_counts.update_version+1
+        INSERT INTO q1_final_trip(scope_id, cutoff, snapshot_id, trip_id)
+        SELECT scope_id, %s, %s, trip_id
+        FROM q1_completed_trip
+        WHERE scope_id = %s AND replay_id = %s AND completed_at >= %s AND completed_at < %s
+        ON CONFLICT DO NOTHING
+    """, (cutoff, sid, *identity, start, cutoff))
+
+    execute(conn, """
+        WITH zones AS (
+            SELECT unnest(%s::int[]) AS zone_id
+            UNION
+            SELECT zone_id FROM stream_minute_counts
+            WHERE scope_id = %s AND replay_id = %s AND minute_start >= %s AND minute_start < %s
+        ),
+        minutes AS (
+            SELECT generate_series(%s::timestamptz, %s::timestamptz - interval '1 minute', interval '1 minute') AS at
+        )
+        INSERT INTO stream_minute_counts(
+            scope_id, replay_id, zone_id, minute_start, minute_end,
+            request_count, pickup_trip_count, dropoff_request_count,
+            completed_trip_count, shared_trip_count, coverage_status, is_final
+        )
+        SELECT %s, %s, z.zone_id, m.at, m.at + interval '1 minute',
+               0, 0, 0, 0, 0, 'confirmed', true
+        FROM zones z CROSS JOIN minutes m
+        ORDER BY z.zone_id, m.at
+        ON CONFLICT (replay_id, zone_id, minute_start) DO UPDATE SET
+            is_final = true,
+            coverage_status = 'confirmed',
+            update_version = stream_minute_counts.update_version + 1
         WHERE NOT stream_minute_counts.is_final
-    """, (list(zones),start,cutoff,*identity))
-    execute(conn,"DROP VIEW pinned_work")
+    """, (list(zones), *identity, start, cutoff, start, cutoff, *identity))
     return True
 
 

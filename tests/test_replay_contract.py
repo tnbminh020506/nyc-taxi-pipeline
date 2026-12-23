@@ -252,3 +252,51 @@ def test_dispatch_preserves_warmup_records_and_source_id():
     intake(SimpleNamespace(register_requests=lambda requests, wait: seen.extend(requests)),
            fixture.ride("example", fixture.local("08:00"), source_record_id="month#5"), None)
     assert seen[0]["source_record_id"] == "month#5"
+
+
+def test_wait_for_topic_partitions_retries_until_ready_and_times_out():
+    from kafka import TopicPartition
+    from nyc_taxi_pipeline.ingestion.kafka_publisher import wait_for_topic_partitions
+
+    attempts = iter([None, set(), {1, 0}])
+    refreshes = []
+    consumer = SimpleNamespace(
+        partitions_for_topic=lambda topic: next(attempts),
+        topics=lambda: refreshes.append(True) or set(),
+    )
+    parts = wait_for_topic_partitions(consumer, "raw.demo", timeout_seconds=2.0, poll_seconds=0.01)
+    assert parts == [TopicPartition("raw.demo", 0), TopicPartition("raw.demo", 1)]
+    assert len(refreshes) == 2
+
+    empty = SimpleNamespace(partitions_for_topic=lambda topic: None, topics=lambda: set())
+    with pytest.raises(RuntimeError, match="no ready partitions"):
+        wait_for_topic_partitions(empty, "raw.missing", timeout_seconds=0.05, poll_seconds=0.01)
+
+
+def test_clock_frozen_detects_cutoff_and_stop():
+    from datetime import timedelta, timezone
+    from nyc_taxi_pipeline.shared.clock import SharedClock, clock_frozen
+
+    assert not clock_frozen(None)
+    wall = datetime.now(timezone.utc)
+    start = fixture.at("08:00")
+    until = start + timedelta(minutes=15)
+
+    class Store:
+        def __init__(self, state):
+            self.state = state
+
+        def get(self, kind, key):
+            return self.state
+
+    running = SharedClock(Store(dict(status="RUNNING", speed=20, wall_at=wall.isoformat(),
+                                     simulation_at=start.isoformat(), until=until.isoformat())))
+    assert not clock_frozen(running)
+
+    at_cutoff = SharedClock(Store(dict(status="RUNNING", speed=20, wall_at=(wall - timedelta(minutes=5)).isoformat(),
+                                       simulation_at=start.isoformat(), until=until.isoformat())))
+    assert clock_frozen(at_cutoff)
+
+    stopping = SharedClock(Store(dict(status="STOPPING", speed=20, wall_at=wall.isoformat(),
+                                      simulation_at=start.isoformat(), until=until.isoformat())))
+    assert clock_frozen(stopping)

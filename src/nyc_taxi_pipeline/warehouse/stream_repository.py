@@ -156,13 +156,64 @@ class StreamRepository:
                 WHERE replay_id = %s ORDER BY minute_start, zone_id
             """, (replay,))
 
-    def read_traffic_minutes(self, replay, as_of):
+    def rebuild_serving_60m(self, replay, as_of):
+        """Rebuild the rolling 60-minute Serving View from durable OLAP minute history."""
         with transaction(self.store.dsn) as conn:
+            execute(conn, "DELETE FROM stream_serving_60m WHERE scope_id = %s AND replay_id = %s",
+                    (self.store.scope_id, replay))
+            return execute(conn, """
+                INSERT INTO stream_serving_60m(
+                    scope_id, replay_id, zone_id, minute_start, minute_end,
+                    request_count, pickup_trip_count, dropoff_request_count,
+                    completed_trip_count, shared_trip_count
+                )
+                SELECT scope_id, replay_id, zone_id, minute_start, minute_end,
+                       request_count, pickup_trip_count, dropoff_request_count,
+                       completed_trip_count, shared_trip_count
+                FROM stream_minute_counts
+                WHERE replay_id = %s AND scope_id = %s
+                  AND minute_start >= %s::timestamptz - interval '60 minutes'
+                  AND minute_start <= %s::timestamptz
+            """, (replay, self.store.scope_id, as_of, as_of))
+
+    def read_traffic_minutes(self, replay, as_of):
+        """Serve current rolling 60m from stream_serving_60m; fall back to stream_minute_counts for as_of history."""
+        with transaction(self.store.dsn) as conn:
+            has_serving = rows(
+                conn,
+                "SELECT to_regclass('stream_serving_60m') IS NOT NULL AS ok",
+            )[0]["ok"]
+            if has_serving:
+                bounds = rows(
+                    conn,
+                    """
+                    SELECT min(minute_start) AS oldest, max(minute_start) AS newest
+                    FROM stream_serving_60m
+                    WHERE replay_id = %s AND scope_id = %s
+                    """,
+                    (replay, self.store.scope_id),
+                )[0]
+                if bounds["newest"] is not None:
+                    as_of_dt = parse_iso_timestamp(as_of)
+                    # Live rolling window is served straight from the compact 60m Serving View.
+                    if as_of_dt >= bounds["newest"] - timedelta(minutes=1):
+                        return rows(
+                            conn,
+                            """
+                            SELECT * FROM stream_serving_60m
+                            WHERE replay_id = %s AND scope_id = %s
+                              AND minute_start >= %s::timestamptz - interval '60 minutes'
+                              AND minute_start <= %s::timestamptz
+                            ORDER BY minute_start, zone_id
+                            """,
+                            (replay, self.store.scope_id, as_of, as_of),
+                        )
+            # Historical as_of or cold restart: rebuild/read from full OLAP minute history.
             return rows(conn, """
                 SELECT * FROM stream_minute_counts WHERE replay_id=%s AND scope_id=%s
                 AND minute_start >= %s::timestamptz - interval '60 minutes' AND minute_start <= %s
                 ORDER BY minute_start,zone_id
-            """, (replay,self.store.scope_id,as_of,as_of))
+            """, (replay, self.store.scope_id, as_of, as_of))
 
     def request_buckets(self, starts, width):
         if not starts:

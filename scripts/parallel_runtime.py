@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 
 from kafka import KafkaConsumer, TopicPartition
 
-from nyc_taxi_pipeline.ingestion.kafka_publisher import prepare_topics
+from nyc_taxi_pipeline.ingestion.kafka_publisher import prepare_topics, wait_for_topic_partitions
 from nyc_taxi_pipeline.ingestion.hdfs_store.manifest import publish_datasets
 from nyc_taxi_pipeline.parallel_cutoff import seal, writers_ready
 from nyc_taxi_pipeline.replay_coordinator import WINDOW
@@ -28,20 +28,22 @@ LOG = logging.getLogger(__name__)
 
 
 def commands(config, path):
-    args = ["--config",str(path)]
-    yield "admission", ["run_admission.py",*args]
-    for role in ("query","s1","s2"):
-        yield "q1_" + role, ["run_q1.py",role,*args]
-    for mode in ("events","journal"):
-        yield "archive_" + mode, ["run_event_archive.py",mode,*args]
-    roles = ["intake","q2","outbox"]
+    args = ["--config", str(path)]
+    yield "admission", ["run_admission.py", *args]
+    # V2: S1 and S2 run directly as independent Spark Structured Streaming jobs on taxi.accepted.v1 (no q1_query).
+    for role in ("s1", "s2"):
+        yield "q1_" + role, ["run_q1.py", role, *args]
+    for mode in ("events", "journal"):
+        yield "archive_" + mode, ["run_event_archive.py", mode, *args]
+    # V2: intake is embedded inside the Single-Writer Dispatch Service (api).
+    roles = ["q2", "outbox"]
     if config["mode"] == "demo":
         roles.extend(("pickup", "dropoff", "customer"))
     for role in roles:
-        yield role, ["run_dispatch_worker.py","--role",role,*args]
-    yield "api", ["run_api.py","--dispatch","--api-host",config["api"]["host"],
-                   "--api-port",str(config["api"]["port"]),*args]
-    yield "batch", ["run_batch.py","watch",*args,"--interval-seconds","5"]
+        yield role, ["run_dispatch_worker.py", "--role", role, *args]
+    yield "api", ["run_api.py", "--dispatch", "--api-host", config["api"]["host"],
+                  "--api-port", str(config["api"]["port"]), *args]
+    yield "batch", ["run_batch.py", "watch", *args, "--interval-seconds", "5"]
 
 
 def stop_worker(worker):
@@ -65,16 +67,13 @@ def drained(ops, analytics, spans, policy, now):
     with transaction(ops.dsn) as conn:
         busy = rows(conn, """
             SELECT EXISTS (SELECT FROM dispatch_state_outbox WHERE scope_id=%s)
-              OR EXISTS (SELECT FROM q2_match_work WHERE scope_id=%s)
               OR EXISTS (SELECT FROM pickup_outbox WHERE replay_id=%s AND status<>'acked')
-              OR EXISTS (SELECT FROM scheduled_events WHERE replay_id=%s AND due_at<=%s
-                         AND status IN ('pending','claimed'))
               OR EXISTS (SELECT FROM match_proposals WHERE replay_id=%s AND status='pending' AND solo_until<%s)
               OR EXISTS (SELECT FROM mvp_state a WHERE scope_id=%s AND kind='admission'
                   AND payload->'accepted_payload'->>'event_type'='ride_requested'
                   AND NOT EXISTS (SELECT FROM ride_requests r WHERE r.replay_id=%s
                       AND r.request_id=a.payload->'accepted_payload'->>'request_id')) AS pending
-        """, (ops.scope_id, ops.scope_id, ops.replay_id, ops.replay_id, now, ops.replay_id, now,
+        """, (ops.scope_id, ops.replay_id, ops.replay_id, now,
               ops.scope_id, ops.replay_id))[0]["pending"]
     return not busy and writers_ready(ops, analytics, spans, policy)
 
@@ -117,11 +116,8 @@ def write_summary(directory, ops, analytics, clock, failures, elapsed):
         """, (ops.replay_id,))
         summary["backlog"] = rows(conn, """
             SELECT (SELECT count(*) FROM dispatch_state_outbox WHERE scope_id=%s) AS state_outbox,
-                (SELECT count(*) FROM q2_match_work WHERE scope_id=%s) AS q2,
-                (SELECT count(*) FROM pickup_outbox WHERE replay_id=%s AND status<>'acked') AS pickups,
-                (SELECT count(*) FROM scheduled_events WHERE replay_id=%s AND status IN ('pending','claimed'))
-                    AS scheduled_dropoffs
-        """, (ops.scope_id, ops.scope_id, ops.replay_id, ops.replay_id))[0]
+                (SELECT count(*) FROM pickup_outbox WHERE replay_id=%s AND status<>'acked') AS pickups
+        """, (ops.scope_id, ops.replay_id))[0]
     with transaction(analytics.dsn) as conn:
         summary["batches"] = rows(conn, """
             SELECT cutoff, publication_status, extract(epoch FROM published_at-created_at)::float AS seconds
@@ -173,6 +169,7 @@ def run(config, path, start, manifest, until, *, auto_start=False):
     analytical.initialize()
     with transaction(analytical.dsn) as conn:
         execute(conn,read_sql("q1.sql"))
+    LOG.info("Preparing Kafka topics for replay %s", operational.replay_id)
     prepare_topics(config["kafka"])
     args = ["--config",str(path)]
     started = time.monotonic()
@@ -180,9 +177,8 @@ def run(config, path, start, manifest, until, *, auto_start=False):
         kafka = config["kafka"]
         consumer = stack.enter_context(closing(KafkaConsumer(bootstrap_servers=kafka["bootstrap_servers"],
                                                             enable_auto_commit=False)))
-        parts = [TopicPartition(kafka["topic"],p) for p in sorted(consumer.partitions_for_topic(kafka["topic"]) or ())]
-        if not parts:
-            raise RuntimeError("Raw topic has no partitions")
+        topic_timeout = kafka.get("topic_ready_timeout_seconds", kafka.get("ack_timeout_seconds", 30))
+        parts = wait_for_topic_partitions(consumer, kafka["topic"], timeout_seconds=topic_timeout)
         if config["mode"] == "live":
             saved = operational.get("run","launch")
             current = datetime.now(timezone.utc)
@@ -195,7 +191,9 @@ def run(config, path, start, manifest, until, *, auto_start=False):
             raise ValueError("Scope already pinned to a different launch")
         first_launch = not launch
         if first_launch:
-            manifest = manifest or publish_datasets(config)["manifest_uri"]
+            if not manifest:
+                LOG.info("Preparing and verifying HDFS datasets...")
+                manifest = publish_datasets(config)["manifest_uri"]
             beginnings = consumer.beginning_offsets(parts)
             launch = {"manifest":manifest,"identity":identity,
                       "beginnings":{str(p.partition):n for p,n in beginnings.items()}}
@@ -203,10 +201,23 @@ def run(config, path, start, manifest, until, *, auto_start=False):
         # Keep the clock and raw replay exact, but publish only whole windows.
         first = coverage_start(start)
         LOG.info("Preparing baseline before worker startup")
+        baseline_cmd = [sys.executable, str(ROOT / "scripts/run_batch.py"), "baseline", *args,
+                        "--manifest", launch["manifest"], "--cutoff", floor_window(start).isoformat()]
+        baseline_started = time.monotonic()
         with (directory / "baseline.log").open("a") as output:
-            subprocess.run([sys.executable, str(ROOT / "scripts/run_batch.py"), "baseline", *args,
-                            "--manifest", launch["manifest"], "--cutoff", floor_window(start).isoformat()],
-                           check=True, stdout=output, stderr=subprocess.STDOUT)
+            baseline_proc = subprocess.Popen(baseline_cmd, stdout=output, stderr=subprocess.STDOUT)
+            next_heartbeat = baseline_started + 20
+            while True:
+                try:
+                    code = baseline_proc.wait(timeout=1)
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= next_heartbeat:
+                        LOG.info("Preparing baseline... (%.0fs elapsed)", time.monotonic() - baseline_started)
+                        next_heartbeat = time.monotonic() + 20
+        if code != 0:
+            raise subprocess.CalledProcessError(code, baseline_cmd)
+        LOG.info("Baseline ready in %.1fs", time.monotonic() - baseline_started)
         if first_launch:
             operational.put("run",[("launch",launch,None,None)])
         analytical.put("run",[("launch",launch,None,None)])
@@ -252,6 +263,8 @@ def run(config, path, start, manifest, until, *, auto_start=False):
         stable = None
         stopping = False
         next_progress = 0
+        next_warmup_log = time.monotonic() + 20
+        all_worker_names = sorted([*invocations, "replay"])
         while True:
             for name, worker in workers.items():
                 if worker.poll() is None:
@@ -276,6 +289,7 @@ def run(config, path, start, manifest, until, *, auto_start=False):
                     state = clock.ready(ready)
                     previous_ready = ready
                     LOG.info("Simulation %s, ready %s/%s", state, len(ready), len(workers)+1)
+                    next_warmup_log = time.monotonic() + 20
                     if state == "READY" and auto_start:
                         clock.command("start")
                         LOG.info("E2E started at %gx through %s", config["clock"]["speed"], until)
@@ -283,6 +297,11 @@ def run(config, path, start, manifest, until, *, auto_start=False):
                         LOG.info("Send POST /simulation/start to start replay")
                 status = clock.status()
                 if status["status"] not in ("RUNNING", "STOPPING"):
+                    if status["status"] == "WARMING_UP" and time.monotonic() >= next_warmup_log:
+                        waiting = [name for name in all_worker_names if name not in ready]
+                        LOG.info("Simulation WARMING_UP, ready %s/%s, waiting for: %s",
+                                 len(ready), len(workers)+1, ", ".join(waiting))
+                        next_warmup_log = time.monotonic() + 20
                     time.sleep(0.2)
                     continue
                 now = datetime.fromisoformat(status["now"])

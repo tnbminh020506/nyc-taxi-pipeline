@@ -307,10 +307,25 @@ CREATE TABLE IF NOT EXISTS daily_pickup_averages (
 
 -- =============================================================================
 -- @oltp
--- 3. CỤM VẬN HÀNH — GHÉP XE POSTGIS, TRIP, OUTBOX, LỊCH TRẢ & RETENTION
+-- 3. CỤM VẬN HÀNH — KHO 3A OLTP THUẦN B-TREE (0 POSTGIS), TRIP, OUTBOX & RETENTION
 -- =============================================================================
 
--- 3.1. Yêu cầu đặt xe đang vận hành
+CREATE OR REPLACE FUNCTION haversine_meters(
+    lat1 DOUBLE PRECISION,
+    lon1 DOUBLE PRECISION,
+    lat2 DOUBLE PRECISION,
+    lon2 DOUBLE PRECISION
+) RETURNS DOUBLE PRECISION LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE AS $$
+    SELECT 2.0 * 6371008.8 * ASIN(
+        LEAST(1.0, SQRT(
+            POWER(SIN(RADIANS(lat2 - lat1) / 2.0), 2) +
+            COS(RADIANS(lat1)) * COS(RADIANS(lat2)) *
+            POWER(SIN(RADIANS(lon2 - lon1) / 2.0), 2)
+        ))
+    );
+$$;
+
+-- 3.1. Yêu cầu đặt xe đang vận hành (metadata gọn, thuần B-Tree, không PostGIS)
 CREATE TABLE IF NOT EXISTS ride_requests (
     replay_id               TEXT NOT NULL,
     request_id              TEXT NOT NULL,
@@ -324,8 +339,6 @@ CREATE TABLE IF NOT EXISTS ride_requests (
     pickup_lon              DOUBLE PRECISION,
     dropoff_lat             DOUBLE PRECISION,
     dropoff_lon             DOUBLE PRECISION,
-    pickup_point            geography(Point, 4326),
-    dropoff_point           geography(Point, 4326),
     coordinates_simulated   BOOLEAN NOT NULL DEFAULT FALSE,
     source_duration_seconds DOUBLE PRECISION,
     match_eligible          BOOLEAN NOT NULL DEFAULT TRUE,
@@ -354,12 +367,8 @@ CREATE TABLE IF NOT EXISTS ride_requests (
     CONSTRAINT chk_rr_ext_ver CHECK (extension_count >= 0 AND version >= 1)
 );
 
-CREATE INDEX IF NOT EXISTS idx_ride_requests_waiting_pickup_geog
-    ON ride_requests USING GIST (pickup_point)
-    WHERE status = 'waiting' AND match_eligible = TRUE;
-
-CREATE INDEX IF NOT EXISTS idx_ride_requests_waiting_dropoff_geog
-    ON ride_requests USING GIST (dropoff_point)
+CREATE INDEX IF NOT EXISTS idx_ride_requests_waiting_btree
+    ON ride_requests (replay_id, requested_at, request_id)
     WHERE status = 'waiting' AND match_eligible = TRUE;
 
 CREATE INDEX IF NOT EXISTS idx_ride_requests_status_expires
@@ -429,7 +438,6 @@ CREATE TABLE IF NOT EXISTS trips (
     pickup_zone_id      INTEGER NOT NULL,
     pickup_lat          DOUBLE PRECISION,
     pickup_lon          DOUBLE PRECISION,
-    pickup_point        geography(Point, 4326),
     trip_started_at     TIMESTAMPTZ NOT NULL,
     completed_at        TIMESTAMPTZ,
     completed_zone_id   INTEGER,

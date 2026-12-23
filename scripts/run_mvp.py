@@ -193,8 +193,8 @@ def main(argv=None):
     parser.add_argument("--until", type=parse_iso_timestamp, help="Stop after this scheduled 15-minute cutoff")
     parser.add_argument("--e2e", action="store_true", help="Run a fresh TLC demo automatically when READY")
     parser.add_argument("--start", type=parse_iso_timestamp, help="E2E replay start, ISO 8601 with UTC offset")
-    parser.add_argument("--duration", type=float, help="E2E wall seconds after READY (default 120)")
-    parser.add_argument("--speed", type=float, help="E2E simulation speed (default 60)")
+    parser.add_argument("--duration", type=float, help="E2E wall seconds after READY (default 360)")
+    parser.add_argument("--speed", type=float, help="E2E simulation speed (default 20)")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     for name in ("kafka", "py4j"):
@@ -204,8 +204,8 @@ def main(argv=None):
             parser.error("Use --start, --duration and --speed instead of --manifest or --until with --e2e")
         try:
             args.config = e2e_config(args.config or ROOT / "configs/parallel.example.yaml", args.start,
-                                     120 if args.duration is None else args.duration,
-                                     60 if args.speed is None else args.speed)
+                                     360 if args.duration is None else args.duration,
+                                     20 if args.speed is None else args.speed)
         except (ValueError, OverflowError) as error:
             parser.error(str(error))
     elif not args.config or any(x is not None for x in (args.start, args.duration, args.speed)):

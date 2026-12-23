@@ -62,7 +62,7 @@ def test_tlc_cli_creates_isolated_runs_after_ready(tmp_path, monkeypatch):
     run_mvp.main(args)
     run_mvp.main(args + ["--start", "2025-03-15T08:00:00-04:00", "--speed", "30", "--duration", "300"])
     default, other = launches
-    assert default["clock"]["speed"] == 60
+    assert default["clock"]["speed"] == 20
     assert dataset_ranges(default) == dataset_ranges(load_config(base))
     assert default["baseline_scope_id"] != other["baseline_scope_id"]
     assert other["q1"]["checkpoint"] is None

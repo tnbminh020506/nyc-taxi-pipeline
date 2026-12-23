@@ -1,0 +1,117 @@
+"""In-memory Timing Wheel / Min-Heap dropoff simulator (0 DB poll on hot path)."""
+from __future__ import annotations
+
+import heapq
+import logging
+import math
+from datetime import datetime, timedelta
+
+from ..common import aware_time
+from ..kafka_publisher import event_key
+
+LOG = logging.getLogger(__name__)
+
+
+class InMemoryDropoffWheel:
+    """Schedule and emit simulated ``dropoff_completed`` events purely in RAM.
+
+    Correlates ``dispatch_committed`` plans (from Kafka ``state`` topic) with
+    Kafka-acknowledged ``pickup_completed`` events (from Kafka ``raw`` topic),
+    and deduplicates against already observed ``dropoff_completed`` events so
+    process restarts recover purely from Kafka with zero OLTP DB polling.
+    """
+
+    def __init__(self) -> None:
+        self._plans: dict[str, dict] = {}
+        self._acked_pickups: set[str] = set()
+        self._scheduled_trips: set[str] = set()
+        self._emitted_event_ids: set[str] = set()
+        self._scheduled_ids: set[str] = set()
+        self._heap: list[tuple[float, str, dict]] = []
+
+    def register_committed(self, pickup_payload: dict) -> int:
+        """Cache demo dropoff plan from ``dispatch_committed``; arm if pickup already acked."""
+        trip_id = pickup_payload.get("trip_id")
+        if not trip_id:
+            return 0
+        self._plans[trip_id] = pickup_payload
+        if trip_id in self._acked_pickups:
+            return self._arm_trip(trip_id)
+        return 0
+
+    def confirm_pickup(self, pickup_event: dict) -> int:
+        """Confirm Kafka publication of ``pickup_completed``; arm wheel if plan cached."""
+        trip_id = pickup_event.get("trip_id")
+        if not trip_id:
+            return 0
+        self._acked_pickups.add(trip_id)
+        if trip_id in self._plans:
+            return self._arm_trip(trip_id)
+        return 0
+
+    def mark_emitted(self, event_id: str) -> None:
+        """Record an already-published ``dropoff_completed`` event ID (for restart replay)."""
+        if event_id:
+            self._emitted_event_ids.add(event_id)
+
+    def _arm_trip(self, trip_id: str) -> int:
+        if trip_id in self._scheduled_trips:
+            return 0
+        payload = self._plans.get(trip_id)
+        if not payload:
+            return 0
+        self._scheduled_trips.add(trip_id)
+        started_at = aware_time(payload["picked_up_at"])
+        armed = 0
+        for member in payload.get("demo_plan", []):
+            raw_event = member.get("event") or {}
+            scheduled_id = raw_event.get("scheduled_event_id")
+            event_id = raw_event.get("event_id")
+            duration = member.get("duration")
+            if not scheduled_id or not event_id:
+                LOG.warning("Skipping invalid dropoff plan for trip %s: missing IDs", trip_id)
+                continue
+            if event_id in self._emitted_event_ids or scheduled_id in self._scheduled_ids:
+                continue
+            if type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
+                LOG.warning("Quarantining invalid duration %r for %s", duration, scheduled_id)
+                continue
+            due = aware_time(raw_event["completed_at"])
+            if due != started_at + timedelta(seconds=duration):
+                LOG.warning("Quarantining mismatched due_at for %s", scheduled_id)
+                continue
+            event = {
+                **raw_event,
+                "event_type": "dropoff_completed",
+                "source_kind": "simulator",
+                "schema_version": 2,
+                "event_at": due.isoformat(),
+                "completed_at": due.isoformat(),
+            }
+            try:
+                event_key(event)
+            except (ValueError, KeyError, OverflowError) as error:
+                LOG.warning("Quarantining invalid dropoff event %s: %s", scheduled_id, error)
+                continue
+            self._scheduled_ids.add(scheduled_id)
+            heapq.heappush(self._heap, (due.timestamp(), scheduled_id, event))
+            armed += 1
+        return armed
+
+    def emit_due(self, now: datetime, publisher, *, limit: int = 500) -> int:
+        """Pop all due entries (``due_at <= now``) from RAM heap and publish to Kafka."""
+        now_ts = aware_time(now).timestamp()
+        emitted = 0
+        while self._heap and emitted < limit and self._heap[0][0] <= now_ts:
+            _, _, event = heapq.heappop(self._heap)
+            event_id = event["event_id"]
+            if event_id in self._emitted_event_ids:
+                continue
+            publisher.publish(event)
+            self._emitted_event_ids.add(event_id)
+            emitted += 1
+        return emitted
+
+    @property
+    def pending_count(self) -> int:
+        return sum(1 for _, _, ev in self._heap if ev["event_id"] not in self._emitted_event_ids)

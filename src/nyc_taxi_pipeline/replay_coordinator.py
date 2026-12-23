@@ -10,6 +10,7 @@ from kafka import KafkaConsumer, TopicPartition
 from .ingestion.config import hdfs_root
 from .ingestion.event_archive import archive_journal, publish_snapshot
 from .ingestion.hdfs_store import WebHDFS
+from .ingestion.kafka_publisher import wait_for_topic_partitions
 from .warehouse.archive_repository import PostgresArchiveRepository
 from .warehouse.connection import transaction
 from .warehouse.replay_state import execute, json_value, rows
@@ -162,9 +163,8 @@ def follow_cutoffs(cutoffs, stream, clock, query, *, until=None, on_tick=None, f
     topic = kafka["topic"]
     started = time.monotonic()
     with closing(KafkaConsumer(topic, bootstrap_servers=kafka["bootstrap_servers"], enable_auto_commit=False)) as consumer:
-        partitions = [TopicPartition(topic, i) for i in sorted(consumer.partitions_for_topic(topic) or ())]
-        if not partitions:
-            raise RuntimeError(f"No Kafka partitions for {topic}")
+        topic_timeout = kafka.get("topic_ready_timeout_seconds", kafka.get("ack_timeout_seconds", 30))
+        partitions = wait_for_topic_partitions(consumer, topic, timeout_seconds=topic_timeout)
         planned = None
         while True:
             if not query.isActive:

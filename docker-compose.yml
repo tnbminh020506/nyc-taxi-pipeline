@@ -4,7 +4,7 @@ include:
 
 services:
   postgres:
-    image: postgis/postgis:16-3.7
+    image: postgres:16-alpine
     environment:
       POSTGRES_DB: nyc_taxi
       POSTGRES_USER: postgres

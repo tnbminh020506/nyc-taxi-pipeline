@@ -61,6 +61,18 @@ def worker_active(clock):
     return not isinstance(clock, SharedClock) or clock.state()["status"] in ("RUNNING", "STOPPING")
 
 
+def clock_frozen(clock):
+    """True once a shared demo clock has been stopped or reached its configured cutoff."""
+    if not isinstance(clock, SharedClock):
+        return False
+    state = clock.state()
+    if state["status"] in ("STOPPING", "STOPPED"):
+        return True
+    if state["status"] == "RUNNING" and state.get("until"):
+        return _at(state, datetime.now(timezone.utc)) >= _instant(state["until"])
+    return False
+
+
 def _at(state, wall):
     instant = _instant(state["simulation_at"])
     if state["status"] == "RUNNING":

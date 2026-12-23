@@ -58,10 +58,9 @@ def main():
                 dict(event,scope_id=tag,replay_id=tag)).encode()).get(timeout=20)
             ends[meta.partition]=meta.offset+1
         producer.close()
-        run("run_admission.py","--available-now")
-        run("run_q1.py","query","--once")
-        run("run_q1.py","s2","--once")
-        run("run_q1.py","s1","--once")
+        run("run_admission.py", "--available-now")
+        run("run_q1.py", "s2", "--once")
+        run("run_q1.py", "s1", "--once")
         worker=subprocess.Popen(command("run_event_archive.py","events"))
         stack.callback(worker.wait,15)
         stack.callback(worker.terminate)
@@ -120,14 +119,13 @@ def main():
             if request == "after-final":
                 late = (ack.topic,ack.partition,ack.offset)
         producer.close()
-        run("run_admission.py","--available-now")
+        run("run_admission.py", "--available-now")
         decision=ops.get("admission",late)
         assert (decision["decision"],decision["reason"]) == ("quarantined","late_after_final"),decision
         assert "accepted_payload" not in decision and not ops.get("accepted_delivery",late)
         assert ops.get("admission",(ack.topic,ack.partition,ack.offset))["decision"] == "accepted"
-        run("run_q1.py","query","--once")
-        run("run_q1.py","s2","--once")
-        run("run_q1.py","s1","--once")
+        run("run_q1.py", "s2", "--once")
+        run("run_q1.py", "s1", "--once")
         run("run_event_archive.py","journal","--once")
         spans[0]["offset_end"]=ack.offset+1
         wait_for_raw()

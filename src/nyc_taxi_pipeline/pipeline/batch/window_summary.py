@@ -248,7 +248,8 @@ def compute_window_counts(
         global_counts = dict.fromkeys(COUNT_COLUMNS, 0)
         global_counts.update({r["measure"]: r["current"] for r in totals if r["placement"] == COUNTED})
 
-    # Lưới vùng: danh sách truyền vào hợp với vùng đếm được quan sát trong toàn snapshot.
+    # Lưới vùng: với danh sách vùng truyền vào, bù 0 theo danh sách đó và chỉ thêm dòng cho
+    # vùng ngoài danh sách ở đúng cửa sổ có lượt đếm (thống nhất với Stream khi chốt cửa sổ).
     observed_zones = reduce(
         DataFrame.unionByName,
         [
@@ -260,9 +261,6 @@ def compute_window_counts(
     observed = {r[0] for r in observed_zones.distinct().collect() if r[0] is not None}
     listed = set(zones or ())
     all_zones = sorted(listed | observed)
-    zone_df = (
-        C.zone_table(spark, all_zones) if all_zones else spark.createDataFrame([], "zone_id int")
-    )
 
     zonal = facts.filter(F.col("placement") == COUNTED).select(
         "measure", P.WINDOW_START, F.explode("zones").alias(C.ZONE_ID)
@@ -270,6 +268,19 @@ def compute_window_counts(
     counts = zonal.groupBy(C.ZONE_ID, P.WINDOW_START).agg(
         *[C.count_if(F.col("measure") == name).alias(name) for name in COUNT_COLUMNS]
     )
+    if zones is not None:
+        base_grid = windows.crossJoin(C.zone_table(spark, sorted(listed))).select(
+            C.ZONE_ID, P.WINDOW_START, P.WINDOW_END, "covered"
+        )
+        extra_grid = (
+            counts.select(C.ZONE_ID, P.WINDOW_START)
+            .join(windows, P.WINDOW_START, "inner")
+            .select(C.ZONE_ID, P.WINDOW_START, P.WINDOW_END, "covered")
+        )
+        grid = base_grid.unionByName(extra_grid).distinct()
+    else:
+        zone_df = C.zone_table(spark, all_zones) if all_zones else spark.createDataFrame([], "zone_id int")
+        grid = windows.crossJoin(zone_df).select(C.ZONE_ID, P.WINDOW_START, P.WINDOW_END, "covered")
     values = {
         "scope_id": F.lit(config.scope_id),
         "batch_version": F.lit(config.batch_version),
@@ -284,7 +295,7 @@ def compute_window_counts(
         },
     }
     rows = (
-        windows.crossJoin(zone_df)
+        grid
         .join(counts, [C.ZONE_ID, P.WINDOW_START], "left")
         .select(*[values[c].alias(c) if c in values else F.col(c) for c in WINDOW_COUNT_COLUMNS])
         .cache()

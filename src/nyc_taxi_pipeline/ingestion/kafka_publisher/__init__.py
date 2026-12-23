@@ -2,6 +2,7 @@
 """Validate the ingestion boundary and wait for Kafka delivery acknowledgments."""
 
 import math
+import time
 
 from kafka import KafkaProducer
 
@@ -67,19 +68,70 @@ def event_key(event):
     return json_bytes([event["replay_id"], event["trip_id"]])
 
 
+def _topics_ready(admin, names):
+    from kafka.errors import KafkaError
+
+    try:
+        described = admin.describe_topics(list(names))
+    except KafkaError:
+        return False
+    by_name = {entry.get("topic"): entry for entry in described}
+    for name in names:
+        entry = by_name.get(name)
+        if not entry or entry.get("error_code", 0) != 0:
+            return False
+        partitions = entry.get("partitions") or ()
+        if not partitions or any(
+            part.get("error_code", 0) != 0 or part.get("leader", -1) < 0
+            for part in partitions
+        ):
+            return False
+    return True
+
+
+def wait_for_topic_partitions(consumer, topic, *, timeout_seconds=30.0, poll_seconds=0.25):
+    from kafka import TopicPartition
+
+    timeout = float(timeout_seconds)
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("Kafka topic wait timeout must be positive")
+    deadline = time.monotonic() + timeout
+    while True:
+        found = consumer.partitions_for_topic(topic)
+        if found:
+            return [TopicPartition(topic, p) for p in sorted(found)]
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Kafka topic {topic!r} has no ready partitions after {timeout:g}s")
+        time.sleep(min(poll_seconds, max(0.0, deadline - time.monotonic())))
+        consumer.topics()
+
+
 def prepare_topics(settings):
     from contextlib import closing
     from kafka.admin import KafkaAdminClient, NewTopic
     from kafka.errors import TopicAlreadyExistsError
 
+    timeout = float(settings.get("topic_ready_timeout_seconds", settings.get("ack_timeout_seconds", 30)))
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("Kafka topic_ready_timeout_seconds must be positive")
+    required = sorted({
+        settings["topic"],
+        settings["alerts_topic"],
+        settings.get("accepted_topic", "taxi.accepted.v1"),
+        settings.get("state_topic", "taxi.dispatch.v1"),
+    })
     with closing(KafkaAdminClient(bootstrap_servers=settings["bootstrap_servers"])) as admin:
-        desired = {settings["topic"], settings["alerts_topic"], settings.get("accepted_topic", "taxi.accepted.v1"),
-                   settings.get("state_topic", "taxi.dispatch.v1")} - set(admin.list_topics())
+        desired = set(required) - set(admin.list_topics())
         for name in sorted(desired):
             try:
                 admin.create_topics([NewTopic(name, settings["partitions"], 1)])
             except TopicAlreadyExistsError:
                 pass
+        deadline = time.monotonic() + timeout
+        while not _topics_ready(admin, required):
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Kafka topics not ready with leaders after {timeout:g}s: {required}")
+            time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
 
 
 class TaxiPublisher:

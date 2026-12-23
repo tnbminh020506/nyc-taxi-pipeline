@@ -29,7 +29,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--config", type=Path, help="Cấu hình replay và PostgreSQL")
     source.add_argument("--batch-output", help="Thư mục bản công bố Batch cho chế độ file")
-    p.add_argument("--dispatch", action="store_true", help="Mở API điều phối với đồng hồ replay đã cấu hình")
+    p.add_argument("--dispatch", action="store_true", help="Mở API điều phối Single-Writer với đồng hồ replay đã cấu hình")
+    p.add_argument("--no-intake", action="store_true", help="Tắt luồng intake nhúng trong Single-Writer (dùng khi chạy intake tách riêng)")
     p.add_argument("--replay-id", help="Chỉ phục vụ phiên này. Bỏ trống = nhận mọi replay_id trong đường dẫn")
     p.add_argument("--scope-id", help="Scope của phiên. Bỏ trống = scope duy nhất trong các bản đã công bố")
     p.add_argument("--baseline-scope-id", help="Scope của baseline, nếu khác scope của phiên")
@@ -74,18 +75,37 @@ def create_postgres_server(config, store, *, host, port, repository=None, matchi
     if clock is not None:
         parallel = config.get("topology") == "parallel"
         priority = config["hyperparameters"].get("solo_priority_window_seconds", 1) if parallel else 0
-        dispatch = API.DispatchService(matching or DispatchRepository(
+        dispatch_repo = matching or DispatchRepository(
             store, target=parallel, solo_priority_window_seconds=priority,
-        ), clock, MatchingConfig.from_replay_config(config))
+        )
+        dispatch = API.DispatchService(dispatch_repo, clock, MatchingConfig.from_replay_config(config))
     server = API.make_server(dispatch, host, port, reads=reads)
+    server.dispatch_repository = dispatch.repository if dispatch else None
     from nyc_taxi_pipeline.shared.clock import SharedClock
     if isinstance(clock, SharedClock):
         server.simulation = clock
     return server
 
 
-def serve(server, log):
+def serve(server, log, *, config=None, store=None, clock=None, embed_intake=False):
+    import threading
     from nyc_taxi_pipeline.shared.clock import worker_ready
+
+    stop_intake = threading.Event()
+    intake_thread = None
+    if embed_intake and config and store and getattr(server, "dispatch_repository", None) is not None:
+        from nyc_taxi_pipeline.pipeline.dispatch_worker import run_intake_loop
+
+        limit = int(config.get("dispatch", {}).get("batch_size", 500))
+        intake_thread = threading.Thread(
+            target=run_intake_loop,
+            args=(config, store, server.dispatch_repository, clock, stop_intake),
+            kwargs={"limit": limit},
+            name="single-writer-intake",
+            daemon=True,
+        )
+        intake_thread.start()
+        log.info("Single-Writer embedded intake consumer started for %s", store.replay_id)
     log.info("API listening on %s:%s", *server.server_address)
     worker_ready()
     try:
@@ -93,6 +113,9 @@ def serve(server, log):
     except KeyboardInterrupt:
         log.info("Nhận Ctrl+C, đóng API")
     finally:
+        stop_intake.set()
+        if intake_thread is not None:
+            intake_thread.join(timeout=5)
         server.server_close()
 
 
@@ -113,7 +136,15 @@ def main(argv=None) -> int:
             clock = SimpleNamespace(now=lambda: datetime.now(timezone.utc))
         else:
             clock = store.replay_clock(config) if args.dispatch else None
-        serve(create_postgres_server(config, store, host=args.api_host, port=args.api_port, clock=clock), log)
+        embed_intake = bool(args.dispatch and config.get("topology") == "parallel" and not args.no_intake)
+        serve(
+            create_postgres_server(config, store, host=args.api_host, port=args.api_port, clock=clock),
+            log,
+            config=config,
+            store=store,
+            clock=clock,
+            embed_intake=embed_intake,
+        )
         return 0
     spark = build_spark("nyc-taxi-read-api", master=args.master, conf=parse_conf(args.conf))
     try:

@@ -24,6 +24,19 @@ from nyc_taxi_pipeline.warehouse.connection import (
 log = logging.getLogger(__name__)
 
 
+EARTH_RADIUS_M = 6_371_008.8
+
+
+def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Spherical Haversine distance in meters (0 PostGIS, matches PostGIS sphere)."""
+    p1 = math.radians(lat1)
+    p2 = math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp * 0.5) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl * 0.5) ** 2
+    return 2.0 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(a)))
+
+
 def _j(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, default=str)
 
@@ -100,7 +113,6 @@ def register_ride_request(
         replay_id, request_id, scope_id, source_file, source_record_id,
         requested_at, pickup_zone_id, dropoff_zone_id,
         pickup_lat, pickup_lon, dropoff_lat, dropoff_lon,
-        pickup_point, dropoff_point,
         coordinates_simulated, source_duration_seconds,
         match_eligible, ineligible_reason,
         status, expires_at, consent_reference
@@ -109,8 +121,6 @@ def register_ride_request(
         %(replay_id)s, %(request_id)s, %(scope_id)s, %(source_file)s, %(source_record_id)s,
         %(requested_at)s, %(pickup_zone_id)s, %(dropoff_zone_id)s,
         %(pickup_lat)s, %(pickup_lon)s, %(dropoff_lat)s, %(dropoff_lon)s,
-        CASE WHEN %(has_pickup_pt)s THEN ST_SetSRID(ST_MakePoint(%(pickup_lon)s, %(pickup_lat)s), 4326)::geography ELSE NULL END,
-        CASE WHEN %(has_dropoff_pt)s THEN ST_SetSRID(ST_MakePoint(%(dropoff_lon)s, %(dropoff_lat)s), 4326)::geography ELSE NULL END,
         %(coordinates_simulated)s, %(source_duration_seconds)s,
         %(match_eligible)s, %(ineligible_reason)s,
         'waiting', %(expires_at)s, %(consent_reference)s
@@ -240,10 +250,11 @@ def reserve_pair(
 
     with transaction(conn_or_dsn) as conn:
         with conn.cursor() as cur:
-            # Khóa 2 dòng theo thứ tự ID tăng dần để chống deadlock
+            # Khóa 2 dòng theo thứ tự ID tăng dần để chống deadlock (thuần B-Tree, 0 PostGIS)
             cur.execute(
                 """
-                SELECT request_id, status, expires_at, version, match_eligible
+                SELECT request_id, status, expires_at, version, match_eligible,
+                       scope_id, requested_at, pickup_lat, pickup_lon, dropoff_lat, dropoff_lon
                 FROM ride_requests
                 WHERE replay_id = %s AND request_id IN (%s, %s)
                 ORDER BY request_id ASC
@@ -251,7 +262,25 @@ def reserve_pair(
                 """,
                 (rid, low_id, high_id),
             )
-            locked = {r[0]: {"status": r[1], "expires_at": r[2], "version": int(r[3]), "eligible": bool(r[4])} for r in cur.fetchall()}
+            fetched = {
+                r[0]: {
+                    "status": r[1],
+                    "expires_at": r[2],
+                    "version": int(r[3]),
+                    "eligible": bool(r[4]),
+                    "scope_id": r[5],
+                    "requested_at": r[6],
+                    "pickup_lat": r[7],
+                    "pickup_lon": r[8],
+                    "dropoff_lat": r[9],
+                    "dropoff_lon": r[10],
+                }
+                for r in cur.fetchall()
+            }
+            locked = {
+                k: {"status": v["status"], "expires_at": v["expires_at"], "version": v["version"], "eligible": v["eligible"]}
+                for k, v in fetched.items()
+            }
             if ra not in locked or rb not in locked:
                 return {"ok": False, "conflict_reason": "request_not_found", "states": locked}
 
@@ -272,24 +301,19 @@ def reserve_pair(
             if cur.fetchone() is not None:
                 return {"ok": False, "conflict_reason": "pair_previously_rejected", "states": locked}
 
-            cur.execute(
-                """
-                SELECT
-                    ST_Distance(a.pickup_point, b.pickup_point, false),
-                    ST_Distance(a.dropoff_point, b.dropoff_point, false)
-                FROM ride_requests a
-                INNER JOIN ride_requests b
-                    ON b.replay_id = a.replay_id AND b.request_id = %s
-                WHERE a.replay_id = %s AND a.request_id = %s
-                  AND a.scope_id IS NOT DISTINCT FROM b.scope_id
-                  AND GREATEST(a.requested_at, b.requested_at) <= %s
-                """,
-                (rb, rid, ra, now_dt),
+            fa, fb = fetched[ra], fetched[rb]
+            coords = (
+                fa["pickup_lat"], fa["pickup_lon"], fa["dropoff_lat"], fa["dropoff_lon"],
+                fb["pickup_lat"], fb["pickup_lon"], fb["dropoff_lat"], fb["dropoff_lon"],
             )
-            dist_row = cur.fetchone()
-            if dist_row is None or dist_row[0] is None or dist_row[1] is None:
+            if (
+                fa["scope_id"] != fb["scope_id"]
+                or max(fa["requested_at"], fb["requested_at"]) > now_dt
+                or any(v is None for v in coords)
+            ):
                 return {"ok": False, "conflict_reason": "missing_coordinates", "states": locked}
-            p_dist, d_dist = float(dist_row[0]), float(dist_row[1])
+            p_dist = haversine_meters(fa["pickup_lat"], fa["pickup_lon"], fb["pickup_lat"], fb["pickup_lon"])
+            d_dist = haversine_meters(fa["dropoff_lat"], fa["dropoff_lon"], fb["dropoff_lat"], fb["dropoff_lon"])
             if p_dist > pickup_radius_m or d_dist > dropoff_radius_m:
                 return {
                     "ok": False,
@@ -373,13 +397,12 @@ def _create_trip_outbox_and_schedules(
         """
         INSERT INTO trips (
             trip_id, replay_id, scope_id, trip_mode, proposal_id,
-            pickup_zone_id, pickup_lat, pickup_lon, pickup_point,
+            pickup_zone_id, pickup_lat, pickup_lon,
             trip_started_at, status, idempotency_key
         )
         VALUES (
             %(trip_id)s, %(replay_id)s, %(scope_id)s, %(trip_mode)s, %(proposal_id)s,
             %(pickup_zone_id)s, %(pickup_lat)s, %(pickup_lon)s,
-            CASE WHEN %(has_pt)s THEN ST_SetSRID(ST_MakePoint(%(pickup_lon)s, %(pickup_lat)s), 4326)::geography ELSE NULL END,
             %(trip_started_at)s, 'active', %(idempotency_key)s
         )
         """,
@@ -1059,7 +1082,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Smoke-test nhanh matching_repository PostGIS 500m (Task 05 & 06).")
     parser.add_argument("--dsn", default=os.environ.get("POSTGRES_DSN"), help="Chuỗi kết nối PostgreSQL/PostGIS.")
     args = parser.parse_args()
-    assert "ST_DWithin" in read_sql("operations/matching.sql")
+    assert "haversine_meters" in read_sql("operations/matching.sql")
     if not args.dsn:
         print("[PASS][offline] matching_repository: đã xác nhận operations/matching.sql (đặt POSTGRES_DSN để chạy smoke-test PostGIS thật).")
     else:

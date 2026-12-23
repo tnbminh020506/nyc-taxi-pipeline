@@ -50,7 +50,7 @@ def main():
                         return result
                 time.sleep(0.25)
             raise TimeoutError(query)
-        for role in ("api","intake","outbox","q2","pickup","dropoff"):
+        for role in ("api", "outbox", "q2", "pickup", "dropoff"):
             start(role)
         producer=KafkaProducer(bootstrap_servers=config["kafka"]["bootstrap_servers"],acks="all")
         for i,rid in enumerate(("a","b")):
@@ -67,17 +67,17 @@ def main():
         assert response.ok,response.text
         accepted = response.json()
         assert accepted["trip"] is None and accepted["proposal"]["solo_until"], accepted
-        wait("SELECT 1 FROM scheduled_events WHERE replay_id=%s GROUP BY replay_id HAVING count(*)=2")
+        wait("SELECT 1 FROM pickup_outbox WHERE replay_id=%s AND status='acked'")
         assert requests.get(url, timeout=10).json()["trip"] is not None
         retry = requests.post(url + "/decision", json=decision, timeout=10)
         assert retry.ok and retry.json() == accepted, retry.text
-        proc=children.pop("dropoff")
+        proc = children.pop("dropoff")
         proc.terminate()
         proc.wait(timeout=10)
-        wait("SELECT 1 FROM q2_request_state WHERE scope_id=%s GROUP BY scope_id HAVING count(*)=2 AND count(home)=0")
         start("dropoff")
-        wait("SELECT 1 FROM scheduled_events WHERE replay_id=%s AND status='acked' GROUP BY replay_id HAVING count(*)=2")
-        print("PASS: separate partitions, API consent, committed pickup, cache tombstones, restart and 2 Kafka dropoffs")
+        # In-Memory Timing Wheel recovers from Kafka and emits both dropoffs -> Single-Writer completes trip.
+        wait("SELECT 1 FROM trips WHERE replay_id=%s AND status='completed'")
+        print("PASS: V2 Single-Writer API, In-Memory H3 RAM matching, In-Memory Dropoff Timing Wheel restart")
 
 
 if __name__=="__main__":

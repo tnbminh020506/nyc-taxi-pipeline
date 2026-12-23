@@ -1,4 +1,4 @@
-"""Run independent operational intake, Q2, transactional outbox or demo workers."""
+"""Run independent operational intake, In-Memory H3 Q2, Batch Outbox or In-Memory Dropoff workers."""
 import argparse
 import json
 import time
@@ -6,63 +6,93 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
 from nyc_taxi_pipeline.ingestion.config import load_config
 from nyc_taxi_pipeline.ingestion.customer_simulator import CustomerPolicy, customer_page
-from nyc_taxi_pipeline.ingestion.dropoff_simulator import publish_dropoff
+from nyc_taxi_pipeline.ingestion.dropoff_simulator.wheel import InMemoryDropoffWheel
 from nyc_taxi_pipeline.ingestion.kafka_publisher import TaxiPublisher
-from nyc_taxi_pipeline.pipeline.stream import h3_matching
-from nyc_taxi_pipeline.shared.clock import worker_active, worker_ready
+from nyc_taxi_pipeline.pipeline.stream.h3_matching import InMemoryH3Matcher
+from nyc_taxi_pipeline.shared.clock import clock_frozen, worker_active, worker_ready
 from nyc_taxi_pipeline.warehouse.connection import transaction
-from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore, execute, json_value, rows
-from nyc_taxi_pipeline.warehouse.schedule_repository import ScheduleRepository
+from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore, execute, rows
 
 
 def emit_state(store, producer, topic, limit):
+    """Batch-relay OLTP state/dispatch outbox rows to Kafka (<= 100ms idle poll, 0 single-row claim)."""
     with transaction(store.dsn) as conn:
-        records = rows(conn, """SELECT sequence,message_key,payload FROM dispatch_state_outbox
-            WHERE scope_id=%s ORDER BY sequence LIMIT %s FOR UPDATE SKIP LOCKED""", (store.scope_id,limit))
-        futures = [producer.send(topic, key=record["message_key"].encode(),
-                                 value=json.dumps(record["payload"]).encode()) for record in records]
+        records = rows(
+            conn,
+            """SELECT sequence, message_key, payload FROM dispatch_state_outbox
+               WHERE scope_id = %s ORDER BY sequence LIMIT %s FOR UPDATE SKIP LOCKED""",
+            (store.scope_id, limit),
+        )
+        futures = [
+            producer.send(
+                topic,
+                key=record["message_key"].encode(),
+                value=json.dumps(record["payload"]).encode(),
+            )
+            for record in records
+        ]
         for future in futures:
             future.get(timeout=30)
         if records:
-            execute(conn,"DELETE FROM dispatch_state_outbox WHERE sequence=ANY(%s)", ([r["sequence"] for r in records],))
+            execute(
+                conn,
+                "DELETE FROM dispatch_state_outbox WHERE sequence = ANY(%s)",
+                ([r["sequence"] for r in records],),
+            )
         return len(records)
 
 
-def save_schedule(conn, store, record, pickup):
-    # Read the plan written in the dispatch transaction. The raw Kafka record
-    # proves this particular pickup was actually produced (including ack loss).
-    committed = rows(conn, """UPDATE pickup_outbox SET status='acked',acked_at=coalesce(acked_at,now()),
-        kafka_topic=%s,kafka_partition=%s,kafka_offset=%s WHERE scope_id=%s AND replay_id=%s AND event_id=%s
-        AND trip_id=%s AND outbox_id=%s AND payload->'request_ids'=%s RETURNING payload""",
-        (record.topic,record.partition,record.offset,store.scope_id,store.replay_id,pickup["event_id"],
-         pickup["trip_id"],pickup["outbox_id"],json_value(pickup["request_ids"])))
-    for row in committed:
-        for member in row["payload"].get("demo_plan", []):
-            event = member["event"]
-            execute(conn, """INSERT INTO scheduled_events(scheduled_event_id,event_id,replay_id,scope_id,
-                trip_id,request_id,trip_started_at,due_at,source_duration_seconds,payload,status)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'pending') ON CONFLICT DO NOTHING""",
-                (event["scheduled_event_id"],event["event_id"],store.replay_id,store.scope_id,pickup["trip_id"],
-                 event["request_id"],row["payload"]["picked_up_at"],event["completed_at"],member["duration"],json_value(event)))
-
-
 def intake(repository, event, wait):
+    """Apply accepted ride lifecycle events into Kho 3A OLTP (Single-Writer domain mutation)."""
     from nyc_taxi_pipeline.pipeline.stream.ride_matching import REQUEST_FIELDS
+
     kind = event["event_type"]
     if kind == "ride_requested":
-        fields = {name:event.get(name) for name in REQUEST_FIELDS}
+        fields = {name: event.get(name) for name in REQUEST_FIELDS}
         for name in ("consent_reference", "source_record_id", "source_file"):
             fields[name] = event.get(name)
-        repository.register_requests([fields],wait)
+        repository.register_requests([fields], wait)
     elif kind == "pickup_completed":
-        repository.record_pickup(event["replay_id"],event["trip_id"],event["request_ids"],event["picked_up_at"],
-                                 dropoff_ordered=event.get("dropoff_ordered"))
+        repository.record_pickup(
+            event["replay_id"],
+            event["trip_id"],
+            event["request_ids"],
+            event["picked_up_at"],
+            dropoff_ordered=event.get("dropoff_ordered"),
+        )
+        # Mark pickup_outbox acked once Kafka pickup_completed has flowed through Admission.
+        if event.get("outbox_id"):
+            with transaction(repository.store.dsn) as conn:
+                execute(
+                    conn,
+                    """UPDATE pickup_outbox
+                       SET status = 'acked', acked_at = coalesce(acked_at, now()),
+                           kafka_topic = coalesce(kafka_topic, %s),
+                           kafka_partition = coalesce(kafka_partition, %s),
+                           kafka_offset = coalesce(kafka_offset, %s)
+                       WHERE scope_id = %s AND replay_id = %s AND outbox_id = %s""",
+                    (
+                        event.get("raw_topic"),
+                        event.get("raw_partition"),
+                        event.get("raw_offset"),
+                        repository.store.scope_id,
+                        repository.store.replay_id,
+                        event["outbox_id"],
+                    ),
+                )
     elif kind == "dropoff_completed":
-        repository.record_dropoff(event["replay_id"],event["trip_id"],event["request_id"],event["completed_at"],
-                                  zone=event["dropoff_zone_id"],event_id=event["event_id"])
+        repository.record_dropoff(
+            event["replay_id"],
+            event["trip_id"],
+            event["request_id"],
+            event["completed_at"],
+            zone=event["dropoff_zone_id"],
+            event_id=event["event_id"],
+        )
 
 
 def wait_for_run(consumer, active, pending):
@@ -80,55 +110,132 @@ def wait_for_run(consumer, active, pending):
         consumer.resume(*consumer.paused())
 
 
+def run_intake_loop(config, store, repository, clock, stop_event, *, limit=500):
+    """Background Single-Writer intake consumer embedded inside the Dispatch Service."""
+    from kafka import KafkaConsumer
+
+    kafka = config["kafka"]
+    accepted = kafka.get("accepted_topic", "taxi.accepted.v1")
+    wait = timedelta(seconds=config["hyperparameters"]["initial_wait_seconds"])
+    live = config.get("mode") == "live"
+    sim_clock = None if live else clock
+    now = (lambda: datetime.now(timezone.utc)) if live else clock.now
+
+    def active():
+        return not stop_event.is_set() and worker_active(sim_clock)
+
+    consumer = KafkaConsumer(
+        accepted,
+        bootstrap_servers=kafka["bootstrap_servers"],
+        group_id=f"taxi.intake.v1.{store.scope_id}.{store.replay_id}",
+        enable_auto_commit=False,
+        auto_offset_reset="earliest",
+        isolation_level="read_committed",
+        max_poll_records=limit,
+    )
+    pending = {}
+    try:
+        while not stop_event.is_set() and not consumer.assignment() and not pending:
+            pending = consumer.poll(timeout_ms=100)
+        next_expiry_check = 0.0
+        tick_ms = 100
+        while not stop_event.is_set():
+            if not active():
+                time.sleep(0.05)
+                continue
+            if time.monotonic() >= next_expiry_check:
+                instant = now()
+                if sim_clock is not None:
+                    speed = sim_clock.speed if hasattr(sim_clock, "speed") else sim_clock.state()["speed"]
+                    tick_ms = max(10, int(100 / max(speed, 1)))
+                repository.finalize_ready(store.replay_id, instant)
+                repository.expire_requests(store.replay_id, instant)
+                next_expiry_check = time.monotonic() + tick_ms / 1000
+            batches = pending or consumer.poll(timeout_ms=tick_ms, max_records=limit)
+            pending = {}
+            for records in batches.values():
+                for record in records:
+                    event = json.loads(record.value)
+                    if (
+                        not isinstance(event, dict)
+                        or event.get("scope_id") != store.scope_id
+                        or event.get("replay_id") != store.replay_id
+                    ):
+                        continue
+                    intake(repository, event, wait)
+            if batches:
+                consumer.commit()
+    finally:
+        consumer.close()
+
+
 def main(argv=None):
     from kafka import KafkaConsumer
     from requests import Session
     from nyc_taxi_pipeline.warehouse.dispatch_repository import DispatchRepository
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--role",required=True,choices=("intake","q2","outbox","pickup","dropoff","customer"))
-    parser.add_argument("--config",required=True,type=Path)
-    parser.add_argument("--once",action="store_true")
+    parser.add_argument("--role", required=True, choices=("intake", "q2", "outbox", "pickup", "dropoff", "customer"))
+    parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--once", action="store_true")
     args = parser.parse_args(argv)
     config = load_config(args.config)
     store = ReplayStateStore.from_config(config)
     role = args.role
     kafka = config["kafka"]
-    state = kafka.get("state_topic","taxi.dispatch.v1")
-    accepted = kafka.get("accepted_topic","taxi.accepted.v1")
-    raw = kafka.get("topic","taxi-events")
-    topics = {"intake":[accepted],"q2":[accepted,state],"pickup":[state],"dropoff":[raw]}
-    limit = int(config.get("dispatch",{}).get("batch_size",500))
+    state = kafka.get("state_topic", "taxi.dispatch.v1")
+    accepted = kafka.get("accepted_topic", "taxi.accepted.v1")
+    raw = kafka.get("topic", "taxi-events")
+    # Dropoff timing wheel subscribes purely to Kafka (state + raw) -> 0 DB poll!
+    topics = {"intake": [accepted], "q2": [state], "pickup": [state], "dropoff": [state, raw]}
+    limit = int(config.get("dispatch", {}).get("batch_size", 500))
     if not 1 <= limit <= 10000:
         raise ValueError("dispatch.batch_size must be in 1..10000")
     live = config.get("mode") == "live"
-    if live and role in ("pickup","dropoff","customer"):
+    if live and role in ("pickup", "dropoff", "customer"):
         raise ValueError("Demo workers require replay mode")
     sim_clock = None if live else store.replay_clock(config)
     now = (lambda: datetime.now(timezone.utc)) if live else sim_clock.now
+
     def active():
         return worker_active(sim_clock)
 
-    from types import SimpleNamespace
-    clock = SimpleNamespace(now=now)
     wait = timedelta(seconds=config["hyperparameters"]["initial_wait_seconds"])
     priority = config["hyperparameters"].get("solo_priority_window_seconds", 1)
     repository = DispatchRepository(store, target=True, solo_priority_window_seconds=priority)
-    schedule = ScheduleRepository(store.dsn, scope_id=store.scope_id)
-    api = config.get("api",{})
-    api_url = api.get("url",f"http://127.0.0.1:{api.get('port',8080)}")
+    api = config.get("api", {})
+    api_url = api.get("url", f"http://127.0.0.1:{api.get('port', 8080)}")
+
+    # In-memory engines for Q2 (H3 RAM) and Dropoff (Timing Wheel RAM)
+    matcher = InMemoryH3Matcher(store.scope_id, store.replay_id) if role == "q2" else None
+    wheel = InMemoryDropoffWheel() if role == "dropoff" else None
+    if matcher is not None:
+        matcher.warmup_from_store(store, enqueue=not clock_frozen(sim_clock))
+
     with ExitStack() as stack:
         session = stack.enter_context(Session())
-        publisher = stack.enter_context(TaxiPublisher.from_config(config)) if role in ("outbox","pickup","dropoff") else None
+        publisher = stack.enter_context(TaxiPublisher.from_config(config)) if role in ("outbox", "pickup", "dropoff") else None
         consumer, pending = None, {}
         if role == "customer":
             policy = CustomerPolicy(**config.get("customer_simulator", {}))
             pool = stack.enter_context(ThreadPoolExecutor(max_workers=policy.workers))
             cursor = ""
         if role in topics:
-            consumer = KafkaConsumer(*topics[role],bootstrap_servers=kafka["bootstrap_servers"],
-                group_id=f"taxi.{role}.v1.{store.scope_id}.{store.replay_id}",enable_auto_commit=False,
-                auto_offset_reset="earliest",isolation_level="read_committed",max_poll_records=limit)
+            # Dropoff rebuilds RAM wheel from earliest Kafka messages on restart (0 DB state).
+            group = (
+                f"taxi.dropoff.v1.{store.scope_id}.{store.replay_id}.{uuid4().hex[:8]}"
+                if role == "dropoff"
+                else f"taxi.{role}.v1.{store.scope_id}.{store.replay_id}"
+            )
+            consumer = KafkaConsumer(
+                *topics[role],
+                bootstrap_servers=kafka["bootstrap_servers"],
+                group_id=group,
+                enable_auto_commit=False,
+                auto_offset_reset="earliest",
+                isolation_level="read_committed",
+                max_poll_records=limit,
+            )
             stack.callback(consumer.close)
             while not consumer.assignment() and not pending:
                 pending = consumer.poll(timeout_ms=100)
@@ -136,7 +243,7 @@ def main(argv=None):
         next_expiry_check = 0
         reported = time.monotonic()
         consumed = 0
-        # Check the solo grace period on the business clock, including accelerated demo runs.
+        work_cleared = False
         tick_ms = 100
         while True:
             wait_for_run(consumer, active, pending)
@@ -149,67 +256,103 @@ def main(argv=None):
                 repository.expire_requests(store.replay_id, instant)
                 next_expiry_check = time.monotonic() + tick_ms / 1000
             if role == "customer":
-                cursor, decisions = customer_page(store, api_url, policy, pool, now(), active, cursor, limit)
-                consumed += decisions
-                if not cursor and not args.once:
-                    time.sleep(0.05)
+                if clock_frozen(sim_clock):
+                    if not args.once:
+                        time.sleep(0.1)
+                else:
+                    cursor, decisions = customer_page(
+                        store,
+                        api_url,
+                        policy,
+                        pool,
+                        now(),
+                        lambda: active() and not clock_frozen(sim_clock),
+                        cursor,
+                        limit,
+                    )
+                    consumed += decisions
+                    if not cursor and not args.once:
+                        time.sleep(0.05)
             elif role == "outbox":
-                emitted = emit_state(store,publisher.producer,state,limit)
+                emitted = emit_state(store, publisher.producer, state, limit)
                 consumed += emitted
                 if not emitted and not args.once:
                     time.sleep(0.1)
             else:
-                batches = pending or consumer.poll(timeout_ms=tick_ms if role == "intake" else 100,max_records=limit)
+                batches = pending or consumer.poll(timeout_ms=tick_ms if role == "intake" else 100, max_records=limit)
                 pending = {}
+                q2_events = []
                 for records in batches.values():
                     for record in records:
                         try:
                             event = json.loads(record.value)
                         except (ValueError, UnicodeError, TypeError):
                             if role == "dropoff":
-                                continue  # Raw malformed events are owned by Admission/Archive.
+                                continue
                             raise
-                        if (not isinstance(event,dict) or event.get("scope_id") != store.scope_id
-                                or event.get("replay_id") != store.replay_id):
+                        if (
+                            not isinstance(event, dict)
+                            or event.get("scope_id") != store.scope_id
+                            or event.get("replay_id") != store.replay_id
+                        ):
                             continue
                         if role == "intake":
-                            intake(repository,event,wait)
+                            intake(repository, event, wait)
                         elif role == "q2":
-                            if record.topic == accepted and event.get("event_type") == "ride_requested":
-                                event = dict(event,status="waiting",version=0,
-                                    expires_at=datetime.fromisoformat(event["requested_at"]) + wait)
-                            elif event.get("type") != "request_state":
-                                continue
-                            with transaction(store.dsn) as conn:
-                                h3_matching.apply_state(conn,event)
+                            if event.get("type") in ("request_state", "pair_rejected"):
+                                q2_events.append(event)
                         elif role == "pickup" and event.get("type") == "dispatch_committed":
                             pickup = dict(event["pickup"])
-                            pickup.pop("demo_plan",None)
+                            pickup.pop("demo_plan", None)
                             publisher.publish(pickup)
-                        elif role == "dropoff" and event.get("event_type") == "pickup_completed" and event.get("source_kind") == "dispatch" and all(event.get(k) for k in ("event_id","trip_id","outbox_id","request_ids")):
-                            with transaction(store.dsn) as conn:
-                                save_schedule(conn,store,record,event)
+                        elif role == "dropoff":
+                            if event.get("type") == "dispatch_committed" and isinstance(event.get("pickup"), dict):
+                                wheel.register_committed(event["pickup"])
+                            elif (
+                                event.get("event_type") == "pickup_completed"
+                                and event.get("source_kind") == "dispatch"
+                                and all(event.get(k) for k in ("event_id", "trip_id", "outbox_id", "request_ids"))
+                            ):
+                                wheel.confirm_pickup(event)
+                            elif event.get("event_type") == "dropoff_completed" and event.get("event_id"):
+                                wheel.mark_emitted(event["event_id"])
+                if q2_events:
+                    matcher.apply_states(q2_events, enqueue=not clock_frozen(sim_clock))
                 if batches:
-                    consumer.commit()
+                    if consumer.config.get("group_id"):
+                        consumer.commit()
                     consumed += sum(map(len, batches.values()))
                 if role == "q2":
-                    for _ in range(limit):
-                        if not active() or not h3_matching.propose_one(store,api_url,now(),session):
-                            break
+                    if clock_frozen(sim_clock):
+                        if not work_cleared:
+                            matcher.clear_work()
+                            work_cleared = True
+                    else:
+                        work_cleared = False
+                        for _ in range(limit):
+                            if not active() or clock_frozen(sim_clock) or not matcher.propose_one(api_url, now(), session):
+                                break
                 elif role == "dropoff":
-                    for _ in range(limit):
-                        if not active() or not publish_dropoff(schedule,publisher,clock):
-                            break
+                    if active() and not clock_frozen(sim_clock):
+                        consumed += wheel.emit_due(now(), publisher, limit=limit)
             elapsed = time.monotonic() - reported
             if elapsed >= 10:
                 sample = {"at": datetime.now(timezone.utc).isoformat(), "role": role}
-                if consumer is not None:
+                if consumer is not None and consumer.assignment():
                     ends = consumer.end_offsets(consumer.assignment())
                     sample["lag"] = sum(max(0, end - consumer.position(tp)) for tp, end in ends.items())
                 elif role == "outbox":
                     with transaction(store.dsn) as conn:
-                        sample["pending"] = rows(conn, "SELECT count(*) AS n FROM dispatch_state_outbox WHERE scope_id=%s",
-                                                 (store.scope_id,))[0]["n"]
+                        sample["pending"] = rows(
+                            conn,
+                            "SELECT count(*) AS n FROM dispatch_state_outbox WHERE scope_id = %s",
+                            (store.scope_id,),
+                        )[0]["n"]
+                if matcher is not None:
+                    sample["active_h3_requests"] = matcher.active_count
+                    sample["pending_h3_queue"] = matcher.pending_count
+                if wheel is not None:
+                    sample["pending_wheel_dropoffs"] = wheel.pending_count
                 sample["decisions_per_second" if role == "customer" else "records_per_second"] = consumed / elapsed
                 print(json.dumps(sample), flush=True)
                 reported, consumed = time.monotonic(), 0

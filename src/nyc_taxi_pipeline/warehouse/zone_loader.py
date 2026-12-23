@@ -130,10 +130,10 @@ def parse_zone_lookup_rows(
         borough = str(raw_borough or "").strip()
         service_zone = str(raw_service).strip() if raw_service is not None and str(raw_service).strip() else None
 
-        if not zone_name or zone_name.upper() in ("N/A", "NA", "NULL"):
+        if not zone_name or zone_name.upper() == "NULL":
             errors.append({"row": idx, "reason": "missing_zone_name", "raw": dict(raw_row)})
             continue
-        if not borough or borough.upper() in ("N/A", "NA", "NULL"):
+        if not borough or borough.upper() == "NULL":
             errors.append({"row": idx, "reason": "missing_borough", "raw": dict(raw_row)})
             continue
 

@@ -4,6 +4,10 @@ Workspace chia việc cho hệ thống nhu cầu đặt xe và ghép xe NYC: **b
 
 Bắt đầu từ [bản đồ giao việc](docs/guide/README.md), [sơ đồ tổng thể](docs/guide/giao-viec-demo-taxi.md) và [hợp đồng chung](docs/guide/contracts.md).
 
+## Kiến trúc tổng thể (V2)
+
+![Kiến trúc tổng quan NYC Taxi Pipeline V2](docs/guide/architecture-v2.png)
+
 ## Chạy E2E với dữ liệu TLC thật
 
 Từ thư mục có `docker-compose.yml`, chạy lần lượt hai lệnh sau.
@@ -13,7 +17,7 @@ docker compose run --rm e2e
 docker compose run --rm report
 ```
 
-Lệnh đầu khởi động các dịch vụ cần thiết, tải dữ liệu Yellow Taxi, chuẩn bị baseline và chờ tất cả worker báo `READY`. Đồng hồ tự chạy **120 giây ở tốc độ 60×**, tương ứng 08:00–10:00 ngày 20/01/2025 theo giờ New York. Request lấy từ TLC. Các quyết định của khách, đón và trả khách do simulator phát. Khi đồng hồ dừng, hệ thống xử lý nốt dữ liệu đã nhận và đợi Batch công bố đủ 8 cửa sổ. Thời gian chuẩn bị và chờ công bố nằm ngoài 120 giây.
+Lệnh đầu khởi động các dịch vụ cần thiết, tải dữ liệu Yellow Taxi, chuẩn bị baseline và chờ tất cả worker báo `READY`. Đồng hồ tự chạy **360 giây ở tốc độ 20×**, tương ứng 08:00–10:00 ngày 20/01/2025 theo giờ New York. Request lấy từ TLC. Các quyết định của khách, đón và trả khách do simulator phát. Khi đồng hồ dừng, hệ thống xử lý nốt dữ liệu đã nhận và đợi Batch công bố đủ 8 cửa sổ. Thời gian chuẩn bị và chờ công bố nằm ngoài 360 giây.
 
 Mỗi lần chạy tạo ID riêng cho phiên, topic Kafka, nhóm consumer và checkpoint. Có thể chạy lại mà không xóa volume hay chỉnh YAML. Xem ID trong terminal và cấu hình, log, `summary.json` trong `output/runs/<replay_id>/`. Các dịch vụ hạ tầng tiếp tục chạy khi lệnh kết thúc.
 

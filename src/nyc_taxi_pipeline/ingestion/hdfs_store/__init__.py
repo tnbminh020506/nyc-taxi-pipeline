@@ -7,6 +7,7 @@ manifest is published last; no delete-then-rename of a shared 'latest' manifest.
 
 import hashlib
 import json
+import logging
 import os
 import posixpath
 import re
@@ -21,6 +22,8 @@ import requests
 
 from ..common import file_sha256, json_bytes
 
+LOG = logging.getLogger(__name__)
+
 
 def publish_json(store, uri, payload):
     with TemporaryDirectory(prefix="taxi-hdfs-") as directory:
@@ -30,11 +33,13 @@ def publish_json(store, uri, payload):
 
 
 class _HashedReader:
-    def __init__(self, response, length):
+    def __init__(self, response, length, *, label=None):
         self.raw = response.raw
         self.length = length
         self.digest = hashlib.sha256()
         self.bytes_read = 0
+        self.label = label
+        self._next_log = time.monotonic() + 15
 
     def __len__(self):
         return self.length
@@ -46,6 +51,11 @@ class _HashedReader:
         data = self.raw.read(size)
         self.digest.update(data)
         self.bytes_read += len(data)
+        if self.label and time.monotonic() >= self._next_log:
+            pct = (self.bytes_read * 100.0 / self.length) if self.length else 0.0
+            LOG.info("Streaming %s to HDFS: %.1f/%.1f MiB (%.0f%%)",
+                     self.label, self.bytes_read / (1024 * 1024), self.length / (1024 * 1024), pct)
+            self._next_log = time.monotonic() + 15
         return data
 
 
@@ -124,15 +134,22 @@ class WebHDFS:
             return response.json()["BlockLocations"]["BlockLocation"]
 
     def wait_replicas(self, uri):
-        deadline = time.monotonic() + self.settings.get("replication_wait_seconds", 60)
+        started = time.monotonic()
+        deadline = started + self.settings.get("replication_wait_seconds", 60)
+        next_log = started + 10
         while True:
             status, blocks = self.status(uri), self.blocks(uri)
             if (status["replication"] >= self.replication
                     and (not status["length"] or blocks)
                     and all(not block.get("corrupt") and len(set(block["names"])) >= self.replication for block in blocks)):
                 return blocks
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= deadline:
                 raise ValueError(f"HDFS file is not replicated to {self.replication} DataNodes: {uri}")
+            if now >= next_log:
+                LOG.info("Waiting for %d HDFS replicas of %s (%.0fs elapsed)",
+                         self.replication, self.path(uri), now - started)
+                next_log = now + 15
             time.sleep(1)
 
     def sha256(self, uri):
@@ -216,7 +233,8 @@ class WebHDFS:
                     length = int(response.headers.get("Content-Length", "0"))
                     if length <= 0 or response.headers.get("Content-Encoding", "identity") != "identity":
                         raise ValueError("Original source must provide an uncompressed Content-Length")
-                    reader = _HashedReader(response, length)
+                    LOG.info("Importing %s (%.1f MiB) into HDFS...", filename, length / (1024 * 1024))
+                    reader = _HashedReader(response, length, label=filename)
                     self._upload(reader, temporary, length)
                     if reader.bytes_read != length:
                         raise ValueError("Original source body is incomplete")
@@ -225,6 +243,7 @@ class WebHDFS:
                                        if key in response.headers}
             uri = self.path(directory) + f"/{checksum}-{filename}"
             self._commit_upload(temporary, uri, length, checksum)
+            LOG.info("Imported %s into HDFS", filename)
             return {"uri": self.uri(uri), "sha256": checksum, "bytes": length,
                     "replication": self.replication, "source_url": source, **source_metadata}
         finally:
@@ -241,8 +260,20 @@ class WebHDFS:
         partial = target.with_name(target.name + "." + uuid.uuid4().hex + ".tmp")
         try:
             with partial.open("wb") as handle, self.open(uri) as response:
+                total = int(response.headers.get("Content-Length", "0") or 0)
+                if total >= 5 * 1024 * 1024:
+                    LOG.info("Downloading %s (%.1f MiB) from HDFS...",
+                             posixpath.basename(self.path(uri)), total / (1024 * 1024))
+                written = 0
+                next_log = time.monotonic() + 15
                 for chunk in response.iter_content(1024 * 1024):
                     handle.write(chunk)
+                    written += len(chunk)
+                    if total >= 5 * 1024 * 1024 and time.monotonic() >= next_log:
+                        LOG.info("Downloading %s: %.1f/%.1f MiB (%.0f%%)",
+                                 posixpath.basename(self.path(uri)),
+                                 written / (1024 * 1024), total / (1024 * 1024), written * 100.0 / total)
+                        next_log = time.monotonic() + 15
             if file_sha256(partial) != checksum:
                 raise ValueError("HDFS download SHA-256 differs from manifest")
             os.replace(partial, target)

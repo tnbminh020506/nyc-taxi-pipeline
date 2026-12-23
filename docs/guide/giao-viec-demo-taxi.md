@@ -6,158 +6,195 @@ Cập nhật 18/11/2026. Đây là đặc tả triển khai; Python/SQL hiện l
 
 Có **ba batch**, chạy mỗi 15 phút, và **ba stream**. Request đo nhu cầu; trip đo lượt điều phối/đón; trả khách đếm theo request. Không gọi số trip là số xe phân biệt, không quản lý đội xe/vehicle_id trong phạm vi này.
 
+![Kiến trúc tổng quan NYC Taxi Pipeline V2](architecture-v2.png)
+
 ```mermaid
-%%{init: {"theme": "base", "themeVariables": {"textColor": "#ffffff", "primaryTextColor": "#ffffff", "secondaryTextColor": "#ffffff", "tertiaryTextColor": "#ffffff", "nodeTextColor": "#ffffff", "titleColor": "#ffffff", "edgeLabelBackground": "transparent", "background": "transparent"}, "themeCSS": ".nodeLabel, .nodeLabel p, .nodeLabel span, .edgeLabel, .edgeLabel p, .edgeLabel span, .cluster-label, .cluster-label p, .cluster-label span { color: #ffffff !important; } text, .label text, .cluster-label text, .edgeLabel text { fill: #ffffff !important; } rect.labelBkg { fill: transparent !important; } .labelBkg { background: transparent !important; background-color: transparent !important; } .edgeLabel, .edgeLabel p, .edgeLabel span, .nodeLabel, .nodeLabel p, .nodeLabel span, .cluster-label, .cluster-label p, .cluster-label span { background: transparent !important; background-color: transparent !important; }"}}%%
+%%{init: {"theme": "base", "themeVariables": {"background": "#ffffff", "primaryTextColor": "#0f172a", "secondaryTextColor": "#1e293b", "tertiaryTextColor": "#1e293b", "lineColor": "#475569", "edgeLabelBackground": "#ffffff", "fontFamily": "Segoe UI, Inter, Arial, sans-serif"}, "themeCSS": ".nodeLabel, .cluster-label { font-weight: 600; } .edgeLabel { font-size: 12px; font-weight: 600; }"}}%%
 flowchart LR
     subgraph SOURCES["NGUỒN DỮ LIỆU"]
-        direction LR
+        direction TB
         NYC["NYC Yellow Taxi<br/>Trip lịch sử đầy đủ"]
-        ZONES["Taxi Zone Lookup<br/>Ranh giới vùng"]
+        ZONES["Taxi Zone Lookup<br/>Danh mục & ranh giới GeoJSON"]
+        LIVE_SRC["Sự kiện thực tế (Live)<br/>App khách & GPS tài xế"]
     end
 
-    subgraph INGESTION["1. DATA INGESTION"]
+    subgraph INGESTION["1. DATA INGESTION · Kafka 16–32 Partitions"]
         direction TB
         FETCH["1.1 · Thu thập dữ liệu<br/>Theo kỳ history / replay"]
-        STORE["1.2 · Chuẩn hóa và công bố HDFS<br/>Raw · Parquet · lookup · manifest ready"]
-        REPLAY["1.3 · Replay / simulator<br/>Phát yêu cầu đặt xe"]
-        KAFKA["1.4 · Kafka taxi-events<br/>Đặt xe · đón khách · trả khách"]
-        PICKUP["Phát sự kiện đón khách<br/>Một pickup cho mỗi trip đã chốt"]
-        DROPOFF["Simulator trả khách<br/>Phát theo lịch từng request"]
-        ARCHIVE["Archive consumer<br/>Lưu sự kiện và journal vào HDFS"]
-        EVENTS["HDFS lịch sử sự kiện<br/>Snapshot · coverage · receipt"]
-        JACK((" "))
-    end
-
-    subgraph PROCESSING["2. DATA PROCESSING"]
-        direction TB
-        subgraph BATCH["NHÁNH BATCH · Chu kỳ 15 phút"]
+        STORE["1.2 · Chuẩn hóa & công bố HDFS<br/>Raw · Parquet · lookup · manifest"]
+        REPLAY["1.3 · Replay nguồn<br/>Phát lô ride_requested theo clock"]
+        subgraph KTOPICS["1.4 · Kafka Cluster (3+1 Topics)"]
             direction TB
-            INPUT["Đọc snapshot đầu vào<br/>Cùng phạm vi và cutoff"]
-            B1["Batch 1 · Baseline nhu cầu<br/>Các ngày trước / cùng thứ tuần trước"]
-            B2["Batch 2 · Gradient trong ngày<br/>K khung liên tiếp đã chốt"]
-            B3["Batch 3 · Lượt đón trung bình trong ngày<br/>Chỉ tính khung có trip đón"]
-            SUMMARY["Tổng hợp cuối sau ba batch<br/>Số đếm 15 phút · kết quả · phiên bản"]
+            KAFKA_RAW["1) raw: taxi.raw.v1<br/>request · pickup · dropoff"]
+            KAFKA_ACC["2) accepted: taxi.accepted.v1<br/>Sự kiện sạch sau Admission"]
+            KAFKA_STATE["3) state: taxi.dispatch.v1<br/>request_state · dispatch_committed"]
         end
-        subgraph STREAM["NHÁNH STREAM · Nhịp xử lý 15 giây"]
+        subgraph SIM["BỘ GIẢ LẬP VÒNG KÍN (CHỈ BẬT KHI DEMO)"]
             direction TB
-            ROUTE["Chuẩn hóa · khử trùng · phân loại<br/>Theo event time"]
-            S1["Stream 1 · Cảnh báo baseline<br/>Giữ mức tham chiếu của cửa sổ"]
-            S2["Stream 2 · Lưu lượng và spike<br/>Gom theo phút · kiểm tra tăng đột ngột 15 giây"]
-            LIVE["Serving view · 60 phút gần nhất<br/>Số trip đón theo zone"]
-            S3["Stream 3 · Ghép và điều phối<br/>Cache ứng viên · quản lý vòng đời"]
-            JCOUNTS((" "))
+            PICKUP["Bộ phát đón khách (Batch/CDC)<br/>Đọc dispatch_committed → pickup"]
+            DROPOFF["Simulator trả khách (Timing Wheel RAM)<br/>Hẹn due_at trên RAM · 0 DB Poll"]
+        end
+        ARCHIVE["Archive consumer độc lập<br/>Tách khỏi Spark · gom lô 5000"]
+        EVENTS["HDFS lịch sử sự kiện<br/>Immutable Snapshot · coverage · receipt"]
+    end
+
+    subgraph PROCESSING["2. DATA PROCESSING · Spark Distributed + H3 RAM"]
+        direction TB
+        subgraph STREAM["NHÁNH STREAM · Spark Structured Streaming (5–15s) + Matching RAM"]
+            direction TB
+            ADMIT["Spark #1 · Admission<br/>Chuẩn hóa · khử trùng · watermark<br/>Re-key & đẩy ra accepted topic"]
+            S1["Spark #2 · Stream 1: Nhu cầu & Cảnh báo<br/>Phân vùng zone_id · Baseline 15p + Spike 15s<br/>Đầu mối Alert duy nhất lên taxi-alerts"]
+            S2["Spark #3 · Stream 2: Lưu lượng & Vòng đời<br/>Phân vùng trip_id · 0 DB Queue · cô lập Kafka<br/>Gom 1 phút & 4 chỉ số vòng đời 15p"]
+            LIVE["Serving view · 60 phút gần nhất<br/>Rolling [t−60m, t) · Evict > 60p<br/>Phục hồi theo as_of từ 3B"]
+            S3["Stream 3 · Matching Engine (H3 RAM 500m)<br/>Lưới H3 res-9 + Haversine CPU · 0 PostGIS<br/>Đồng bộ trạng thái qua topic state"]
+        end
+        subgraph BATCH["NHÁNH BATCH · Chu kỳ 15 phút (Độc lập với Stream)"]
+            direction TB
+            INPUT["Đọc snapshot đầu vào<br/>Immutable HDFS · cùng cutoff"]
+            B1["Batch 1 · Baseline nhu cầu<br/>all_days & same_weekday"]
+            B2["Batch 2 · Gradient trong ngày<br/>K khung 15p liên tiếp đã chốt"]
+            B3["Batch 3 · Lượt đón TB ngày<br/>Chỉ tính khung có P > 0"]
+            SUMMARY["Tổng hợp cuối · Publication Barrier<br/>5 số đếm 15p · công bố nguyên tử"]
         end
     end
 
-    subgraph WAREHOUSE["3. DATA WAREHOUSE · PostgreSQL / PostGIS"]
+    USER["API / Client người dùng<br/>Consent · gia hạn · từ chối · solo"]
+    DISPATCH["Dịch vụ Điều phối (Single-Writer)<br/>Gộp Intake + HTTP API · optimistic lock<br/>Đầu mối DUY NHẤT ghi Kho 3A"]
+
+    subgraph OLAP["3B. KHO PHÂN TÍCH & SERVING · OLAP (PostGIS · analytics:5433)"]
         direction TB
-        LOOKUP["Bảng tra khu vực<br/>Tên vùng · hình học"]
-        BATCHVIEW["Batch view và kết quả thống kê<br/>Hai baseline · gradient · trung bình ngày<br/>Số đếm 15 phút · phiên bản công bố"]
-        STREAMVIEW["Stream view · Cửa sổ 15 phút<br/>Số đếm · baseline snapshot · trạng thái chốt"]
-        MINUTES["Lịch sử số đếm theo phút<br/>Upsert cùng phiên–zone–phút<br/>Giữ toàn bộ trong PostgreSQL"]
-        OPS["Dữ liệu và giao dịch điều phối<br/>Request · cặp ghép · trip · thành viên<br/>Pickup outbox · lịch trả · journal"]
-        RECEIPTS["Xác nhận archive và khử trùng<br/>Điều kiện dọn chi tiết vận hành"]
-        RETENTION["Retention vận hành<br/>Kiểm tra điều kiện trước khi dọn"]
+        LOOKUP["Bảng tra khu vực (taxi_zones)<br/>PostGIS Lookup · tên vùng · hình học"]
+        MINUTES["Lịch sử số đếm theo phút<br/>stream_minute_counts · giữ toàn bộ lịch sử"]
+        STREAMVIEW["Stream view · Cửa sổ 15 phút<br/>stream_window_counts · 2 writer S1 + S2"]
+        BATCHVIEW["Batch view & kết quả thống kê<br/>batch_runs · baselines · gradients · counts"]
     end
 
-    USER["API / client<br/>Đồng ý đã có · gia hạn · chốt riêng"]
-    ALERT["Kafka taxi-alerts<br/>Cảnh báo baseline / tăng đột ngột"]
-    DASH["Dashboard quản trị<br/>Lưu lượng · xu hướng · lịch sử"]
-    AUDIT["Đối soát batch–stream<br/>Cùng phiên · zone · cửa sổ · cutoff"]
+    subgraph OLTP["3A. KHO ĐIỀU PHỐI VẬN HÀNH · OLTP (0 PostGIS · Thuần B-Tree · postgres:5432)"]
+        direction TB
+        OPS["Quyết định điều phối gọn (~150B)<br/>IDs · zone · lat/lon FLOAT8 · version<br/>0 PostGIS · 0 GiST · 0 DB Queue"]
+        OUTBOX["Batch Outbox / CDC & Idempotency<br/>dispatch_state_outbox · lô 500–1000"]
+        RECEIPTS["Archive Receipts & Retention 3A<br/>Chỉ dọn OLTP đã kết thúc · không chạm 3B"]
+    end
 
+    ALERT["Kafka taxi-alerts<br/>Baseline 15p + Spike 15s (từ S1)"]
+    DASH["Dashboard quản trị<br/>Rolling 60p · xu hướng · lịch sử"]
+    AUDIT["Đối soát batch–stream<br/>FULL OUTER JOIN độc lập cùng snapshot"]
+
+    %% 0..2 Sources (Slate)
     NYC -->|"Trip lịch sử"| FETCH
-    ZONES -->|"Lookup và ranh giới vùng"| FETCH
+    ZONES -->|"Lookup & ranh giới"| FETCH
+    LIVE_SRC -.->|"Live: gửi thẳng 3 sự kiện"| KAFKA_RAW
+
+    %% 3..14 Ingestion & Kafka (Teal)
     FETCH --> STORE
     STORE -->|"replay ready"| REPLAY
-    REPLAY -->|"ride_requested"| KAFKA
-    PICKUP -->|"pickup_completed"| KAFKA
-    DROPOFF -->|"dropoff_completed"| KAFKA
-    STORE -->|"history ready: khởi tạo lịch sử nhu cầu"| INPUT
-    EVENTS -->|"Snapshot sự kiện thực tế: batch đối chứng"| INPUT
-    STORE -->|"lookup / ranh giới ready"| LOOKUP
-    KAFKA -->|"Consumer group xử lý"| ROUTE
-    KAFKA -->|"Consumer group archive độc lập"| ARCHIVE
-    ARCHIVE -->|"Ghi bền vững sự kiện và journal"| EVENTS
+    REPLAY -->|"ride_requested"| KAFKA_RAW
+    STORE -->|"lookup ready"| LOOKUP
+    STORE -->|"history ready: baseline"| INPUT
+    KAFKA_RAW -->|"Consumer archive độc lập"| ARCHIVE
+    ARCHIVE -->|"Ghi JSONL bền vững"| EVENTS
+    EVENTS -->|"Immutable snapshot"| INPUT
+    KAFKA_STATE -->|"Lô dispatch_committed"| PICKUP
+    PICKUP -->|"pickup_completed"| KAFKA_RAW
+    KAFKA_RAW -->|"pickup acked (0 DB Poll)"| DROPOFF
+    DROPOFF -->|"dropoff_completed"| KAFKA_RAW
+
+    %% 15..24 Spark Stream S1, S2 & Serving 60m (Amber)
+    KAFKA_RAW -->|"Đọc song song 16–32p"| ADMIT
+    ADMIT -->|"Sự kiện sạch (re-key)"| KAFKA_ACC
+    KAFKA_ACC -->|"Checkpoint độc lập S1"| S1
+    KAFKA_ACC -->|"Checkpoint độc lập S2"| S2
+    S1 -->|"Baseline 15p + Spike 15s (ID ổn định)"| ALERT
+    S1 -->|"Batch upsert cột S1 + snapshot"| STREAMVIEW
+    S2 -->|"Batch upsert cột vòng đời S2"| STREAMVIEW
+    S2 -->|"Batch upsert tổng phút"| MINUTES
+    S2 -->|"Cập nhật rolling 60p"| LIVE
+    LIVE -->|"View rolling 60p hiện tại"| DASH
+
+    %% 25..32 Spark Batch 15m (Green)
     INPUT --> B1
     INPUT --> B2
     INPUT --> B3
-    B1 -->|"Kết quả / trạng thái Batch 1"| SUMMARY
-    B2 -->|"Kết quả / trạng thái Batch 2"| SUMMARY
-    B3 -->|"Kết quả / trạng thái Batch 3"| SUMMARY
-    INPUT -->|"Đầu vào đếm độc lập với stream"| SUMMARY
-    SUMMARY -->|"Chờ đủ ba batch rồi công bố nguyên tử"| BATCHVIEW
-    ROUTE -->|"Request hợp lệ để đếm nhu cầu"| S1
-    ROUTE -->|"Request / pickup / dropoff để thống kê"| S2
-    ROUTE -->|"Request để ghép; pickup / dropoff cập nhật vòng đời"| S3
-    S1 -->|"Vượt baseline; ID cảnh báo ổn định"| ALERT
-    S2 -->|"Spike: R mới > k × R trước và > M"| ALERT
-    S1 -->|"Request count + version sau ack cảnh báo"| JCOUNTS
-    S2 -->|"Pickup / dropoff / completed trip + version riêng"| JCOUNTS
-    JCOUNTS -->|"Ghi cột riêng của từng writer"| STREAMVIEW
-    S2 -->|"Upsert tổng phút + version; retry không cộng trùng"| MINUTES
-    S2 -->|"Cập nhật cửa sổ 60 phút"| LIVE
-    S3 -->|"Ghi request / ghép / trip / outbox / lịch; cập nhật vòng đời"| OPS
-    USER -->|"Quyết định người dùng / bằng chứng đồng ý"| S3
-    S3 -->|"Phản hồi trạng thái / version / trip"| USER
-    OPS -.->|"Kết quả tra ứng viên / consent / trạng thái / hạn"| S3
-    BATCHVIEW -.->|"Baseline / gradient đọc từ kho"| S1
-    STREAMVIEW -.->|"Snapshot / tiến độ phục hồi"| S1
-    MINUTES -.->|"Lịch sử dựng lại view theo as_of"| LIVE
-    LOOKUP -.->|"Danh mục zone được tra cứu"| S2
-    OPS -.->|"Outbox đã commit được đọc / claim"| PICKUP
-    OPS -.->|"Lịch được đọc / claim sau pickup ack"| DROPOFF
-    KAFKA -->|"Broker ack pickup"| PICKUP
-    KAFKA -->|"Broker ack dropoff"| DROPOFF
-    PICKUP -->|"Ack pickup theo event_id"| JACK
-    DROPOFF -->|"Ack dropoff theo event_id"| JACK
-    JACK -->|"Ghi xác nhận gửi sau broker ack"| OPS
-    OPS -->|"Journal chuyển trạng thái cần archive"| ARCHIVE
-    ARCHIVE -->|"Ghi receipt sau khi HDFS bền vững"| RECEIPTS
-    RECEIPTS -->|"Archive committed / dedup để kiểm tra"| RETENTION
-    RETENTION -->|"Chỉ dọn chi tiết đã kết thúc và đủ điều kiện"| OPS
-    BATCHVIEW -->|"Thống kê / trung bình ngày"| DASH
-    MINUTES -->|"Lịch sử phút / rolling 60 phút"| DASH
-    LIVE -->|"View hiện tại từ stream"| DASH
+    B1 --> SUMMARY
+    B2 --> SUMMARY
+    B3 --> SUMMARY
+    INPUT -->|"Đầu vào đếm độc lập"| SUMMARY
+    SUMMARY -->|"Công bố nguyên tử sau đủ 3 batch"| BATCHVIEW
+
+    %% 33..40 OLTP, H3 RAM Matching & Single-Writer (Blue)
+    KAFKA_ACC -->|"Intake sự kiện sạch"| DISPATCH
+    KAFKA_STATE -->|"Đồng bộ trạng thái waiting / xóa RAM"| S3
+    S3 -->|"Đề xuất cặp 500m (POST /reserve)"| DISPATCH
+    USER -->|"Consent · gia hạn · solo"| DISPATCH
+    DISPATCH -->|"Phản hồi trạng thái / trip"| USER
+    DISPATCH -->|"Single-Writer ghi metadata gọn"| OPS
+    OPS -->|"Cùng transaction"| OUTBOX
+    OUTBOX -->|"Đẩy lô 500–1000 (<=100ms)"| KAFKA_STATE
+
+    %% 41..47 OLAP Serving, Retention & Reconciliation (Purple)
+    EVENTS -->|"Receipt committed → mở khóa dọn 3A"| RECEIPTS
+    RECEIPTS -->|"Chỉ dọn OLTP đủ điều kiện"| OPS
+    BATCHVIEW -->|"Thống kê / TB ngày"| DASH
+    MINUTES -->|"Lịch sử phút"| DASH
     BATCHVIEW -->|"Batch đã công bố"| AUDIT
-    STREAMVIEW -->|"Stream cùng khung đã chốt"| AUDIT
-    EVENTS -->|"Snapshot / coverage / cutoff đối chứng"| AUDIT
-    RECEIPTS -->|"Xác nhận archive committed"| AUDIT
+    STREAMVIEW -->|"Stream đã chốt"| AUDIT
+    EVENTS -->|"Snapshot / cutoff đối chứng"| AUDIT
 
-    classDef source fill:#eef2ff,stroke:#6366f1,color:#ffffff,fill-opacity:0.1
-    classDef ingest fill:#ecfeff,stroke:#0891b2,color:#ffffff,fill-opacity:0.1
-    classDef batch fill:#15803d,stroke:#15803d,color:#ffffff,fill-opacity:0.22
-    classDef stream fill:#facc15,stroke:#facc15,color:#ffffff,fill-opacity:0.12
-    classDef warehouse fill:#faf5ff,stroke:#9333ea,color:#ffffff,fill-opacity:0.1
-    classDef external fill:#f8fafc,stroke:#64748b,color:#ffffff,fill-opacity:0.1
-    class NYC,ZONES source
-    class FETCH,STORE,REPLAY,KAFKA,PICKUP,DROPOFF,ARCHIVE,EVENTS ingest
+    %% 48..50 Reference / Rebuild Reads (Dashed)
+    BATCHVIEW -.->|"Đọc baseline & gradient"| S1
+    MINUTES -.->|"Dựng lại view theo as_of"| LIVE
+    LOOKUP -.->|"Tra tên vùng & ranh giới"| DASH
+
+    %% Bright, crisp, non-washed-out class definitions
+    classDef source fill:#e2e8f0,stroke:#475569,stroke-width:2px,color:#0f172a
+    classDef ingest fill:#ccfbf1,stroke:#0d9488,stroke-width:2px,color:#134e4a
+    classDef kafka fill:#99f6e4,stroke:#0f766e,stroke-width:2.5px,color:#0f172a
+    classDef stream fill:#fde68a,stroke:#d97706,stroke-width:2px,color:#78350f
+    classDef batch fill:#bbf7d0,stroke:#16a34a,stroke-width:2px,color:#14532d
+    classDef oltp fill:#bfdbfe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    classDef olap fill:#e9d5ff,stroke:#7c3aed,stroke-width:2px,color:#4c1d95
+    classDef external fill:#f1f5f9,stroke:#334155,stroke-width:2px,color:#0f172a
+    classDef alertNode fill:#fcd34d,stroke:#b45309,stroke-width:2.5px,color:#78350f
+
+    class NYC,ZONES,LIVE_SRC source
+    class FETCH,STORE,REPLAY,PICKUP,DROPOFF,ARCHIVE,EVENTS ingest
+    class KAFKA_RAW,KAFKA_ACC,KAFKA_STATE kafka
+    class ADMIT,S1,S2,LIVE stream
     class INPUT,B1,B2,B3,SUMMARY batch
-    class ROUTE,S1,S2,LIVE,S3 stream
-    class LOOKUP,BATCHVIEW,STREAMVIEW,MINUTES,OPS,RECEIPTS,RETENTION warehouse
-    class USER,ALERT,DASH,AUDIT external
-    style SOURCES fill:#f8faff,stroke:#6366f1,fill-opacity:0.1,color:#ffffff
-    style INGESTION fill:#f0fcff,stroke:#0891b2,stroke-width:2px,fill-opacity:0.1,color:#ffffff
-    style PROCESSING fill:#f2fcf5,stroke:#16a34a,stroke-width:2px,fill-opacity:0.1,color:#ffffff
-    style BATCH fill:#15803d,stroke:#15803d,stroke-width:2px,fill-opacity:0.14,color:#ffffff
-    style STREAM fill:#facc15,stroke:#facc15,stroke-width:2px,fill-opacity:0.07,color:#ffffff
-    style WAREHOUSE fill:#fcf7ff,stroke:#9333ea,stroke-width:2px,fill-opacity:0.1,color:#ffffff
-    classDef junctionIngest fill:#0891b2,stroke:#0891b2,color:#ffffff
-    classDef junctionStream fill:#facc15,stroke:#facc15,color:#ffffff
-    class JACK junctionIngest
-    class JCOUNTS junctionStream
+    class S3,DISPATCH,OPS,OUTBOX,RECEIPTS oltp
+    class LOOKUP,MINUTES,STREAMVIEW,BATCHVIEW olap
+    class USER,DASH,AUDIT external
+    class ALERT alertNode
 
-    linkStyle 0,1 stroke:#6366f1,stroke-width:2px,color:#ffffff
-    linkStyle 2,3,4,5,6,7,8,9,10,11,12,41,42,43,44,45,47,55 stroke:#0891b2,stroke-width:2px,color:#ffffff
-    linkStyle 13,14,15,16,17,18,19,20 stroke:#15803d,stroke-width:2px,color:#ffffff
-    linkStyle 21,22,23,24,25,26,27,28,29,30,31,33,52 stroke:#facc15,stroke-width:2px,color:#ffffff
-    linkStyle 32 stroke:#64748b,stroke-width:2px,color:#ffffff
-    linkStyle 34,35,36,37,38,39,40 stroke:#f59e0b,stroke-width:2px,color:#ffffff,stroke-dasharray:6 4
-    linkStyle 46,48,49,50,51,53,54,56 stroke:#9333ea,stroke-width:2px,color:#ffffff
+    %% Subgraph containers (bright tint, solid crisp borders)
+    style SOURCES fill:#f8fafc,stroke:#64748b,stroke-width:2px,color:#0f172a
+    style INGESTION fill:#f0fdfa,stroke:#0d9488,stroke-width:2px,color:#115e59
+    style KTOPICS fill:#ccfbf1,stroke:#0f766e,stroke-width:2px,color:#0f172a
+    style SIM fill:#ffffff,stroke:#0d9488,stroke-width:1.8px,stroke-dasharray:5 4,color:#115e59
+    style PROCESSING fill:#f8fafc,stroke:#475569,stroke-width:2px,color:#0f172a
+    style STREAM fill:#fffbeb,stroke:#d97706,stroke-width:2px,color:#92400e
+    style BATCH fill:#f0fdf4,stroke:#16a34a,stroke-width:2px,color:#166534
+    style OLAP fill:#faf5ff,stroke:#7c3aed,stroke-width:2.2px,color:#5b21b6
+    style OLTP fill:#eff6ff,stroke:#2563eb,stroke-width:2.2px,color:#1e40af
+
+    %% Colored link styles per flow
+    linkStyle 0,1,2 stroke:#475569,stroke-width:2px
+    linkStyle 3,4,5,6,7,8,9,10,11,12,13,14 stroke:#0d9488,stroke-width:2px
+    linkStyle 15,16,17,18,19,20,21,22,23,24 stroke:#d97706,stroke-width:2.2px
+    linkStyle 25,26,27,28,29,30,31,32 stroke:#16a34a,stroke-width:2px
+    linkStyle 33,34,35,36,37,38,39,40 stroke:#2563eb,stroke-width:2.2px
+    linkStyle 41,42,43,44,45,46,47 stroke:#7c3aed,stroke-width:2px
+    linkStyle 48,49,50 stroke:#64748b,stroke-width:2px,stroke-dasharray:6 4
 ```
 
-**Quy ước mũi tên:** nét liền đi từ bên phát dữ liệu, sự kiện, lệnh ghi hoặc xác nhận tới bên nhận. **Nét đứt cam là luồng đọc ngược: dữ liệu từ warehouse quay về ingestion/pipeline sử dụng dữ liệu đó**, không phải chiều gửi câu lệnh truy vấn. Publisher/simulator và pipeline vẫn là bên chủ động đọc/claim; kho không tự đẩy dữ liệu. Nhãn trên đường cam nêu dữ liệu đọc được.
-
-**Màu sơ đồ:** ingestion xanh lam, pipeline gồm batch xanh lá đậm `#15803d`, stream vàng `#facc15`, warehouse tím; nét liền mang màu nhóm phát. Nguồn và giao diện ngoài có màu riêng. Nền nhãn trong suốt, chữ trắng.
+**Quy ước mũi tên & màu sơ đồ (V2):**
+- **Xám đậm (`#475569`):** Nguồn dữ liệu đầu vào.
+- **Xanh ngọc (`#0d9488`):** Nhánh Ingestion, Kafka 3+1 topics (`raw`, `accepted`, `state`, + `alerts`), cụm giả lập vòng kín (chỉ bật khi Demo, 0 DB Poll) và Archive độc lập.
+- **Vàng cam (`#d97706`):** Nhánh Spark Structured Streaming (`Admission` → `accepted` → `S1` phát **cả Baseline 15p lẫn Spike 15s** lên `taxi-alerts`, `S2` đếm lưu lượng/vòng đời + cập nhật `Serving view 60p`, cô lập hoàn toàn khỏi Kafka alerts).
+- **Xanh lá (`#16a34a`):** Nhánh Spark Batch chu kỳ 15 phút và Publication Barrier công bố nguyên tử.
+- **Xanh dương (`#2563eb`):** Nhánh Điều phối nóng — `Stream 3 (H3 RAM 500m, 0 PostGIS)`, `Dịch vụ Điều phối (Single-Writer)` và **Kho 3A OLTP** thuần B-Tree (`0 PostGIS`), Batch Outbox & Retention 3A.
+- **Tím (`#7c3aed`):** **Kho 3B OLAP** (tách vật lý khỏi 3A), phục vụ Dashboard và Đối soát `FULL OUTER JOIN`.
+- **Nét đứt (`#64748b`):** Luồng đọc tham chiếu / dựng lại Serving view 60p theo `as_of`.
 
 **Gom đường vào warehouse:** Stream 1 và Stream 2 gom tại chấm vàng trong pipeline rồi vào stream view bằng một đường; pickup và dropoff gom ack tại chấm xanh lam trong ingestion rồi vào dữ liệu điều phối bằng một đường. Các chấm chỉ gom đường vẽ, không tạo queue/job, không cộng số đếm hay gộp transaction. Các writer vẫn giữ cột/version riêng; ack vẫn theo từng event_id. Không gom các đường có đích khác nhau hoặc gom đường đọc cam với đường ghi.
 

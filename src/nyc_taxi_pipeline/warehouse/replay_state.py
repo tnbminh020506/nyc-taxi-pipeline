@@ -81,7 +81,8 @@ class ReplayStateStore:
                 if role == "olap":
                     base, additions = analytics, analytic_changes + series + shared
                 else:
-                    base = "CREATE EXTENSION IF NOT EXISTS postgis;\n" + operations
+                    # Kho 3A (OLTP): thuần PostgreSQL B-Tree tốc độ cao, không cài PostGIS.
+                    base = operations
                     additions = operational_changes + shared
             execute(conn, base)
             execute(conn, additions)

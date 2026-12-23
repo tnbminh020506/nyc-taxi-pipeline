@@ -140,9 +140,11 @@ class TestWarehouseContractsOffline(unittest.TestCase):
                 {"LocationID": "161", "Zone": "Midtown Center", "Borough": "Manhattan", "service_zone": "Yellow Zone"},
                 {"LocationID": "0", "Zone": "Invalid", "Borough": "Manhattan"},
                 {"LocationID": "264", "Zone": "N/A", "Borough": "Unknown"},
+                {"LocationID": "265", "Zone": "Outside of NYC", "Borough": "N/A"},
+                {"LocationID": "266", "Zone": "", "Borough": "Manhattan"},
             ]
         )
-        self.assertEqual(list(valid.keys()), [161])
+        self.assertEqual(sorted(valid.keys()), [161, 264, 265])
         self.assertEqual(len(errs), 2)
 
         geoms, crs, berrs = parse_zone_boundaries_geojson(
