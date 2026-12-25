@@ -77,9 +77,14 @@ def watch_once(
     if not files.exists(snapshot_dir):
         raise FileNotFoundError(f"Không có thư mục snapshot {snapshot_dir}")
     result = WatchRound()
+    markers = published_markers(files, output)
     snapshots = []
     for name, is_dir, _, _ in files.entries(snapshot_dir):
         if is_dir or not name.endswith(".json"):
+            continue
+        candidate_version = f"run-{name[:-5]}"
+        if candidate_version in markers:
+            result.skipped.append(candidate_version)
             continue
         uri = f"{snapshot_dir}/{name}"
         try:
@@ -88,7 +93,6 @@ def watch_once(
             log.exception("Không đọc được snapshot %s", uri)
             result.failed[uri] = f"{type(error).__name__}: {error}"[:_MAX_ERROR_CHARS]
 
-    markers = published_markers(files, output)
     seq = max((m["seq"] for m in markers.values()), default=0)
     for snapshot, uri in sorted(snapshots, key=lambda item: (item[0].cutoff, item[0].input_snapshot_id)):
         version = f"run-{snapshot.input_snapshot_id}"

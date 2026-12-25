@@ -316,6 +316,78 @@ def _commit_s1_totals(conn, store: ReplayStateStore, window_upserts: list, alert
         )
 
 
+def _prewrite_baseline_snapshots(conn, store: ReplayStateStore, window_upserts: list) -> None:
+    """Persist new window baseline_snapshots before Kafka alert publish so retries reuse the exact snapshot."""
+    from psycopg2.extras import execute_values
+
+    if not window_upserts:
+        return
+    with conn.cursor() as cur:
+        execute_values(
+            cur,
+            """
+            INSERT INTO stream_window_counts(
+                scope_id, replay_id, zone_id, window_start, window_end,
+                request_count, request_update_version, baseline_snapshot,
+                baseline_publication_version, baseline_all_days_value,
+                baseline_same_weekday_value, baseline_all_days_ref_windows,
+                baseline_same_weekday_ref_windows
+            )
+            VALUES %s
+            ON CONFLICT (scope_id, zone_id, window_start) DO UPDATE SET
+                baseline_snapshot = COALESCE(stream_window_counts.baseline_snapshot, excluded.baseline_snapshot),
+                baseline_publication_version = COALESCE(
+                    stream_window_counts.baseline_publication_version, excluded.baseline_publication_version
+                ),
+                baseline_all_days_value = COALESCE(
+                    stream_window_counts.baseline_all_days_value, excluded.baseline_all_days_value
+                ),
+                baseline_same_weekday_value = COALESCE(
+                    stream_window_counts.baseline_same_weekday_value, excluded.baseline_same_weekday_value
+                ),
+                baseline_all_days_ref_windows = COALESCE(
+                    stream_window_counts.baseline_all_days_ref_windows, excluded.baseline_all_days_ref_windows
+                ),
+                baseline_same_weekday_ref_windows = COALESCE(
+                    stream_window_counts.baseline_same_weekday_ref_windows, excluded.baseline_same_weekday_ref_windows
+                )
+            WHERE stream_window_counts.baseline_snapshot IS NULL AND NOT stream_window_counts.request_is_final
+            """,
+            [
+                (
+                    store.scope_id,
+                    store.replay_id,
+                    z,
+                    at,
+                    at + timedelta(minutes=15),
+                    0,
+                    0,
+                    json_value(snap),
+                    snap.get("publication_version"),
+                    snap.get("all_days_baseline_value"),
+                    snap.get("same_weekday_baseline_value"),
+                    snap.get("all_days_reference_windows"),
+                    snap.get("same_weekday_reference_windows"),
+                )
+                for z, at, _cnt, snap in window_upserts
+            ],
+            page_size=1000,
+        )
+
+
+def _lock_s1_zones(conn, store: ReplayStateStore, zones: set[int]) -> None:
+    if not zones:
+        return
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT pg_advisory_xact_lock(hashtextextended(%s || ':s1:' || z::text, 0))
+            FROM unnest(%s::int[]) AS t(z) ORDER BY z
+            """,
+            (f"{store.scope_id}:{store.replay_id}", sorted(zones)),
+        )
+
+
 def process_s1_events(
     store: ReplayStateStore,
     config: dict,
@@ -330,7 +402,19 @@ def process_s1_events(
     if not scoped:
         return 0
 
+    scoped_zones = {
+        int(ev["pickup_zone_id"])
+        for ev in scoped
+        if ev.get("event_type") == "ride_requested" and ev.get("pickup_zone_id") is not None
+    }
+
+    # Phase 1: lock zones BEFORE filtering offsets, evaluate alerts, and pre-write baseline snapshots.
+    alerts: list[dict] = []
+    window_upserts: list = []
+    alerted_buckets: list = []
+    fresh: list[dict] = []
     with transaction(store.dsn) as conn:
+        _lock_s1_zones(conn, store, scoped_zones)
         fresh = filter_new_offsets(conn, store.scope_id, store.replay_id, "s1", scoped)
         if not fresh:
             return 0
@@ -349,26 +433,39 @@ def process_s1_events(
             win_deltas[(zone_id, _floor_bin(at, 900))] += 1
             spike_deltas[(zone_id, _floor_bin(at, 15))] += 1
 
-        # Per-zone lock (full parallelism across zones, zero global lock).
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT pg_advisory_xact_lock(hashtextextended(%s || ':s1:' || z::text, 0))
-                FROM unnest(%s::int[]) AS t(z) ORDER BY z
-                """,
-                (f"{store.scope_id}:{store.replay_id}", sorted(zones)),
-            )
-
         window_upserts, alerts = _evaluate_baselines(conn, store, config, win_deltas, zones)
         spike_alerts, alerted_buckets = _evaluate_spikes(conn, store, config["hyperparameters"], spike_deltas, zones)
         alerts.extend(spike_alerts)
-
         if alerts:
-            publish(alerts)
+            # Persist new baseline snapshots before releasing DB locks to publish to Kafka.
+            _prewrite_baseline_snapshots(conn, store, window_upserts)
+        else:
+            _commit_s1_totals(conn, store, window_upserts, alerted_buckets)
+            record_receipts(conn, store.scope_id, store.replay_id, "s1", fresh)
+            return len(fresh)
 
+    # Phase 2: publish alerts to Kafka WITHOUT holding PostgreSQL locks/connections.
+    publish(alerts)
+
+    # Phase 3: re-acquire zone locks, re-check offset receipts to guard against concurrent retries, and commit.
+    with transaction(store.dsn) as conn:
+        _lock_s1_zones(conn, store, scoped_zones)
+        still_fresh = filter_new_offsets(conn, store.scope_id, store.replay_id, "s1", fresh)
+        if not still_fresh:
+            return 0
+        if len(still_fresh) != len(fresh):
+            # Partial overlap with a concurrent retry: recompute deltas only for uncommitted offsets.
+            win_deltas_2: dict[tuple[int, datetime], int] = defaultdict(int)
+            zones_2: set[int] = set()
+            for ev in still_fresh:
+                if ev.get("event_type") == "ride_requested":
+                    z = int(ev["pickup_zone_id"])
+                    zones_2.add(z)
+                    win_deltas_2[(z, _floor_bin(parse_iso_timestamp(ev["event_time"]), 900))] += 1
+            window_upserts, _ = _evaluate_baselines(conn, store, config, win_deltas_2, zones_2) if win_deltas_2 else ([], [])
         _commit_s1_totals(conn, store, window_upserts, alerted_buckets)
-        record_receipts(conn, store.scope_id, store.replay_id, "s1", fresh)
-        return len(fresh)
+        record_receipts(conn, store.scope_id, store.replay_id, "s1", still_fresh)
+        return len(still_fresh)
 
 
 def run_s1_partition(records: Iterable, dsn: str, scope: str, replay: str, config: dict) -> None:

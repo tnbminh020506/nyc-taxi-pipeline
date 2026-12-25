@@ -246,6 +246,13 @@ def freeze_projection(conn, store, cutoff, snapshot, zones):
             update_version = stream_minute_counts.update_version + 1
         WHERE NOT stream_minute_counts.is_final
     """, (list(zones), *identity, start, cutoff, start, cutoff, *identity))
+
+    execute(conn, """
+        UPDATE stream_serving_60m
+        SET is_final = true, updated_at = now()
+        WHERE scope_id = %s AND replay_id = %s
+          AND minute_start >= %s AND minute_start < %s AND NOT is_final
+    """, (*identity, start, cutoff))
     return True
 
 

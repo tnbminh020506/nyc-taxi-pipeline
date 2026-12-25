@@ -188,7 +188,11 @@ class DispatchRepository:
 
     def finalize_ready(self, replay, now, limit=100):
         """Commit fully consented pairs after the inclusive solo deadline, even after restart."""
+        import logging
+
         self._replay(replay)
+        log = logging.getLogger(__name__)
+        committed = 0
         with transaction(self.store.dsn) as conn:
             ready = rows(conn, """
                 SELECT proposal_id, consent_a_ref, consent_b_ref, version FROM match_proposals
@@ -197,12 +201,23 @@ class DispatchRepository:
             """, (replay, now, limit))
             for proposal in ready:
                 pid = proposal["proposal_id"]
-                require(warehouse.commit_dispatch(
-                    conn, replay_id=replay, proposal_id=pid, now=now, expected_version=proposal["version"],
-                    consent_a_ref=proposal["consent_a_ref"], consent_b_ref=proposal["consent_b_ref"],
-                    idempotency_key="system:finalize:" + pid, defer_schedule=self.target,
-                ))
-            return len(ready)
+                with conn.cursor() as cur:
+                    cur.execute("SAVEPOINT sp_finalize_proposal")
+                try:
+                    require(warehouse.commit_dispatch(
+                        conn, replay_id=replay, proposal_id=pid, now=now, expected_version=proposal["version"],
+                        consent_a_ref=proposal["consent_a_ref"], consent_b_ref=proposal["consent_b_ref"],
+                        idempotency_key="system:finalize:" + pid, defer_schedule=self.target,
+                    ))
+                    with conn.cursor() as cur:
+                        cur.execute("RELEASE SAVEPOINT sp_finalize_proposal")
+                    committed += 1
+                except Exception as exc:
+                    with conn.cursor() as cur:
+                        cur.execute("ROLLBACK TO SAVEPOINT sp_finalize_proposal")
+                        cur.execute("RELEASE SAVEPOINT sp_finalize_proposal")
+                    log.warning("Skipping failed finalize_ready proposal %s: %s", pid, exc)
+            return committed
 
     def reserve_pair(self, replay, ids, now, versions, key):
         first, second = ids

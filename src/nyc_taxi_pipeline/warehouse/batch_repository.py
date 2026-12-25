@@ -707,6 +707,24 @@ class PostgresBatchRepository:
             )
         return False
 
+    def has_published_baseline(self, scope: str, day: date) -> bool:
+        """Return True if a published baseline already exists for (scope or history_scope, applies_on=day)."""
+        scopes = [scope, self.history_scope] if scope == self.store.scope_id else [scope]
+        with transaction(self.store.dsn) as conn:
+            found = rows(
+                conn,
+                """
+                SELECT 1 FROM historical_baseline h
+                JOIN batch_runs b USING (scope_id, batch_version)
+                WHERE h.scope_id = ANY(%s)
+                  AND b.publication_status = 'published'
+                  AND h.applies_on = %s
+                LIMIT 1
+                """,
+                (scopes, day),
+            )
+        return bool(found)
+
     def read_baseline_pair(self, scope, keys):
         if not keys:
             return {}
@@ -717,7 +735,7 @@ class PostgresBatchRepository:
                 FROM historical_baseline h JOIN batch_runs b USING (scope_id, batch_version)
                 WHERE h.scope_id = ANY(%s) AND b.publication_status = 'published'
                   AND h.zone_id = ANY(%s) AND h.applies_on = ANY(%s)
-                ORDER BY b.cutoff DESC, b.published_at ASC, b.batch_version ASC
+                ORDER BY b.cutoff DESC, b.published_at DESC NULLS LAST, b.batch_version DESC
             """, (scopes, list({z for z, _ in keys}), list({at.date() for _, at in keys})))
         by_slot = {}
         for row in candidates:
@@ -750,7 +768,7 @@ class PostgresBatchRepository:
                       AND b.cutoff <= %s
                       AND EXISTS (SELECT 1 FROM batch_series_status s
                                   WHERE s.scope_id = b.scope_id AND s.batch_version = b.batch_version)
-                    ORDER BY b.cutoff DESC, b.published_at ASC, b.batch_version ASC LIMIT 1
+                    ORDER BY b.cutoff DESC, b.published_at DESC NULLS LAST, b.batch_version DESC LIMIT 1
                 )
                 SELECT s.* FROM chosen JOIN batch_series_status s USING (scope_id, batch_version)
                 WHERE s.zone_id = %s
@@ -792,7 +810,7 @@ class PostgresBatchRepository:
                 SELECT b.* FROM batch_runs b WHERE b.scope_id = %s AND b.publication_status = 'published'
                 AND EXISTS (SELECT 1 FROM daily_pickup_averages d WHERE d.scope_id = b.scope_id
                             AND d.batch_version = b.batch_version AND d.business_date = %s)
-                ORDER BY b.cutoff DESC, b.published_at ASC, b.batch_version ASC LIMIT 1
+                ORDER BY b.cutoff DESC, b.published_at DESC NULLS LAST, b.batch_version DESC LIMIT 1
             """, (scope, day))
             if not runs:
                 return None

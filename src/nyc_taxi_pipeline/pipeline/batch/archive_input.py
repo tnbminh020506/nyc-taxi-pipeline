@@ -417,7 +417,7 @@ def _classify(parsed: DataFrame, snapshot: Snapshot, confirmed: bool) -> DataFra
         parsed.withColumn("initial", bucket)
         .withColumn("key_trip", key_trip)
         .withColumn("key_request", key_request)
-        .withColumn("conflict", F.min(content).over(by_key) != F.max(content).over(by_key))
+        .withColumn("conflict", ~F.min(content).over(by_key).eqNullSafe(F.max(content).over(by_key)))
     )
     by_event = Window.partitionBy("initial", "event_type", "event_id").orderBy(*order)
     flagged = flagged.withColumn(

@@ -1,7 +1,7 @@
 """Partitioned Admission with a durable decision log and retryable Kafka delivery."""
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache, partial
 from itertools import islice
 
@@ -40,7 +40,7 @@ class DecisionTransaction(PostgresArchiveRepository):
         self.decisions.update({(e["topic"],e["partition"],e["offset"]):e for e in entries})
 
 
-def decide_chunk(store, inputs, policy, watermark):
+def decide_chunk(store, inputs, policy, watermark, max_future_time=None):
     offsets = [(r["kafka_topic"], r["kafka_partition"], r["kafka_offset"]) for r in inputs]
     keys = [("offset", *off) for off in offsets]
     ends = set()
@@ -59,7 +59,13 @@ def decide_chunk(store, inputs, policy, watermark):
             """, ([item_key([store.scope_id, key]) for key in keys],))
         repository = DecisionTransaction(bound, watermark)
         final = read_final_windows(bound, policy, ends)
-        config = A.AdmissionConfig(policy, store.scope_id, watermark_delay=None, final_window_ends=final)
+        config = A.AdmissionConfig(
+            policy,
+            store.scope_id,
+            watermark_delay=None,
+            final_window_ends=final,
+            max_future_time=max_future_time,
+        )
         A.process_admission_batch(inputs, 0, repository, config)
         decisions = repository.decisions
         if any(e["policy_version"] != policy for e in decisions.values()):
@@ -105,14 +111,14 @@ def _warm_partition(records, dsn, kafka):
         raise RuntimeError("Accepted topic unavailable")
 
 
-def run_partition(iterator, dsn, scope, replay, policy, watermark, kafka, chunk_size):
+def run_partition(iterator, dsn, scope, replay, policy, watermark, kafka, chunk_size, max_future_time=None):
     store = ReplayStateStore(dsn, scope, replay)
     producer = None
     latest = None
     try:
         while chunk := list(islice(iterator, chunk_size)):
             inputs = [r.asDict() for r in chunk]
-            decisions = decide_chunk(store, inputs, policy, watermark)
+            decisions = decide_chunk(store, inputs, policy, watermark, max_future_time=max_future_time)
             if not any(e["decision"] == "accepted" for e in decisions):
                 continue
             producer = _producer(tuple(kafka["bootstrap_servers"]))
@@ -155,14 +161,19 @@ def start(spark, config, *, available_now=False):
     cols = [F.date_format(c, A._TIME_FORMAT).alias(c) if c in ("event_time", "kafka_timestamp") else F.col(c)
             for c in (*A.ADMISSION_COLUMNS, "normalized_payload", "session")]
     delay = timedelta(seconds=config["hyperparameters"]["watermark_delay_seconds"])
+    future_skew = timedelta(seconds=config["hyperparameters"].get("max_future_skew_seconds", 3600))
+    live = config.get("mode") == "live"
+    sim_clock = None if live else store.replay_clock(config)
     size = config.get("admission", {}).get("batch_size", 500)
     if type(size) is not int or size < 1:
         raise ValueError("admission.batch_size must be positive")
     def process(batch, batch_id):
         archive = PostgresArchiveRepository(store)
         watermark, _ = archive.read_admission_watermark(store.replay_id)
+        ref_now = datetime.now(timezone.utc) if live else sim_clock.now()
+        max_future_time = max(ref_now, watermark) + future_skew if watermark else ref_now + future_skew
         maxima = batch.rdd.mapPartitions(lambda part: run_partition(
-            part, store.dsn, store.scope_id, store.replay_id, policy, watermark, kafka, size)).collect()
+            part, store.dsn, store.scope_id, store.replay_id, policy, watermark, kafka, size, max_future_time)).collect()
         if maxima:
             with store.locked("admission") as conn:
                 archive._advance(conn, "latest", max(maxima))

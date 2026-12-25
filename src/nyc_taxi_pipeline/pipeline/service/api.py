@@ -550,7 +550,9 @@ def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -
 
         def _post(self) -> Row:
             control = getattr(self.server, "simulation", None)
-            if control and self.path.startswith("/simulation/"):
+            if self.path.startswith("/simulation/"):
+                if not control:
+                    raise _HttpError(404, "not_available", "Simulation control is not available in live mode")
                 action = self.path[len("/simulation/"):]
                 if action not in ("start", "pause", "resume", "speed", "stop"):
                     raise _HttpError(404, M.NOT_FOUND, "Unknown simulation command")

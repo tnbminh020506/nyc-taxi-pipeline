@@ -82,6 +82,7 @@ def run_spark_branch(store: ReplayStateStore, config: dict, branch: str, topic: 
                     ),
                 )
                 keyed.repartition(partitions, "part_key").select("value").foreachPartition(handler)
+                q1_worker.evict_serving_60m(store.dsn, store.scope_id, store.replay_id)
 
         root = config["storage"]["fs_uri"] + hdfs_root(config)
         checkpoint = f"{root}/checkpoints/{branch}-v2/{store.scope_id}/{store.replay_id}"

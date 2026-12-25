@@ -93,8 +93,10 @@ CREATE TABLE IF NOT EXISTS stream_serving_60m (
     dropoff_request_count bigint NOT NULL DEFAULT 0,
     completed_trip_count bigint NOT NULL DEFAULT 0,
     shared_trip_count bigint NOT NULL DEFAULT 0,
+    is_final boolean NOT NULL DEFAULT false,
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (replay_id, zone_id, minute_start)
 );
+ALTER TABLE stream_serving_60m ADD COLUMN IF NOT EXISTS is_final boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS idx_stream_serving_60m_scope_time
     ON stream_serving_60m (scope_id, replay_id, minute_start DESC);

@@ -92,7 +92,15 @@ def serve(server, log, *, config=None, store=None, clock=None, embed_intake=Fals
     from nyc_taxi_pipeline.shared.clock import worker_ready
 
     stop_intake = threading.Event()
+    intake_ready = threading.Event()
+    fatal_error: list[BaseException] = []
     intake_thread = None
+
+    def _on_intake_fatal(exc: BaseException) -> None:
+        fatal_error.append(exc)
+        log.error("Embedded intake failed fatally; shutting down API server for supervisor restart: %s", exc)
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
     if embed_intake and config and store and getattr(server, "dispatch_repository", None) is not None:
         from nyc_taxi_pipeline.pipeline.dispatch_worker import run_intake_loop
 
@@ -100,11 +108,14 @@ def serve(server, log, *, config=None, store=None, clock=None, embed_intake=Fals
         intake_thread = threading.Thread(
             target=run_intake_loop,
             args=(config, store, server.dispatch_repository, clock, stop_intake),
-            kwargs={"limit": limit},
+            kwargs={"limit": limit, "ready_event": intake_ready, "on_fatal": _on_intake_fatal},
             name="single-writer-intake",
             daemon=True,
         )
         intake_thread.start()
+        intake_ready.wait(timeout=30)
+        if fatal_error:
+            raise fatal_error[0]
         log.info("Single-Writer embedded intake consumer started for %s", store.replay_id)
     log.info("API listening on %s:%s", *server.server_address)
     worker_ready()
@@ -117,6 +128,8 @@ def serve(server, log, *, config=None, store=None, clock=None, embed_intake=Fals
         if intake_thread is not None:
             intake_thread.join(timeout=5)
         server.server_close()
+    if fatal_error:
+        raise fatal_error[0]
 
 
 def main(argv=None) -> int:

@@ -18,9 +18,9 @@ SELECT
     rr.expires_at,
     rr.extension_count,
     rr.pickup_zone_id,
-    COALESCE(NULLIF(btrim(zp.zone_name), ''), rr.pickup_zone_id::TEXT) AS pickup_zone_name,
+    rr.pickup_zone_id::TEXT AS pickup_zone_name,
     rr.dropoff_zone_id,
-    COALESCE(NULLIF(btrim(zd.zone_name), ''), rr.dropoff_zone_id::TEXT) AS dropoff_zone_name,
+    rr.dropoff_zone_id::TEXT AS dropoff_zone_name,
     mp.proposal_id,
     mp.status AS proposal_status,
     mp.pickup_distance_m,
@@ -45,15 +45,13 @@ SELECT
     COALESCE(ars.committed_journal_receipts, 0) AS committed_journal_receipts,
     (
         t.status IN ('completed', 'cancelled')
-        AND po.status = 'acked'
-        AND se.status IN ('acked', 'quarantined')
+        AND (po.outbox_id IS NULL OR po.status = 'acked')
+        AND (se.scheduled_event_id IS NULL OR se.status IN ('acked', 'quarantined'))
         AND rr.status IN ('completed', 'cancelled')
         AND COALESCE(ars.committed_events_receipts, 0) > 0
         AND COALESCE(ars.committed_journal_receipts, 0) > 0
     ) AS retention_eligible
 FROM ride_requests rr
-LEFT JOIN taxi_zones zp ON zp.zone_id = rr.pickup_zone_id
-LEFT JOIN taxi_zones zd ON zd.zone_id = rr.dropoff_zone_id
 LEFT JOIN trip_requests tr
     ON tr.replay_id = rr.replay_id AND tr.request_id = rr.request_id
 LEFT JOIN trips t

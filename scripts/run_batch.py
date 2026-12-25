@@ -342,6 +342,7 @@ def run_postgres(args):
             K=config["hyperparameters"]["gradient_windows"] if args.k is None else args.k,
             history_days=args.history_days, history_weeks=args.history_weeks,
             include_previous_day=not args.no_previous_day,
+            incremental_windows=True,
         )
         manifest_uri = args.history_manifest or launch.get("manifest")
         history = HB.load_manifest(spark, manifest_uri) if manifest_uri else None

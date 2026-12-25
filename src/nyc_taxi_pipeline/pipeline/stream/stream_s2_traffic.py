@@ -128,10 +128,8 @@ def _resolve_trip_completions(conn, store: ReplayStateStore, touched_trips: list
         )
 
 
-def _upsert_minutes_and_serving_60m(
-    conn, store: ReplayStateStore, minute_deltas: dict, latest_event_time: datetime | None
-) -> None:
-    """Bulk-upsert OLAP minute history and update/evict the rolling 60m Serving View."""
+def _upsert_minutes_and_serving_60m(conn, store: ReplayStateStore, minute_deltas: dict) -> None:
+    """Bulk-upsert OLAP minute history and rolling 60m Serving View (eviction runs once per micro-batch)."""
     from psycopg2.extras import execute_values
 
     if not minute_deltas:
@@ -182,16 +180,35 @@ def _upsert_minutes_and_serving_60m(
                 completed_trip_count = stream_serving_60m.completed_trip_count + excluded.completed_trip_count,
                 shared_trip_count = stream_serving_60m.shared_trip_count + excluded.shared_trip_count,
                 updated_at = now()
+            WHERE NOT stream_serving_60m.is_final
             """,
             [row[:10] for row in minute_rows],
             page_size=1000,
         )
-    if latest_event_time is not None:
-        evict_before = _floor_minute(latest_event_time) - SERVING_WINDOW
+
+
+def evict_serving_60m(dsn: str, scope: str, replay: str) -> int:
+    """Single post-batch global eviction for stream_serving_60m (avoids cross-partition deadlocks)."""
+    with transaction(dsn) as conn:
         execute(
             conn,
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (f"{scope}:{replay}:s2:serving_evict",),
+        )
+        bounds = rows(
+            conn,
+            "SELECT max(minute_start) AS newest FROM stream_serving_60m WHERE scope_id = %s AND replay_id = %s",
+            (scope, replay),
+        )
+        newest = bounds[0]["newest"] if bounds else None
+        if newest is None:
+            return 0
+        # Keep 61 minutes so live queries at as_of = newest - 1m still see a complete 60-minute window.
+        evict_before = _floor_minute(newest) - SERVING_WINDOW - timedelta(minutes=1)
+        return execute(
+            conn,
             "DELETE FROM stream_serving_60m WHERE scope_id = %s AND replay_id = %s AND minute_start < %s",
-            (store.scope_id, store.replay_id, evict_before),
+            (scope, replay, evict_before),
         )
 
 
@@ -244,29 +261,35 @@ def process_s2_events(store: ReplayStateStore, events: list[dict]) -> int:
         return 0
 
     with transaction(store.dsn) as conn:
+        # Lock touched trips and request zones BEFORE checking q1_offset_receipt to prevent retry double-counting.
+        lock_keys = sorted(
+            {f"t:{ev['trip_id']}" for ev in scoped if ev.get("trip_id")}
+            | {
+                f"z:{int(ev['pickup_zone_id'])}"
+                for ev in scoped
+                if not ev.get("trip_id") and ev.get("pickup_zone_id") is not None
+            }
+        )
+        if lock_keys:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT pg_advisory_xact_lock(hashtextextended(%s || ':s2:' || k, 0))
+                    FROM unnest(%s::text[]) AS x(k) ORDER BY k
+                    """,
+                    (f"{store.scope_id}:{store.replay_id}", lock_keys),
+                )
+
         fresh = filter_new_offsets(conn, store.scope_id, store.replay_id, "s2", scoped)
         if not fresh:
             return 0
 
         touched_trips = sorted({ev["trip_id"] for ev in fresh if ev.get("trip_id")})
-        if touched_trips:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT pg_advisory_xact_lock(hashtextextended(%s || ':s2:' || t, 0))
-                    FROM unnest(%s::text[]) AS x(t) ORDER BY t
-                    """,
-                    (f"{store.scope_id}:{store.replay_id}", touched_trips),
-                )
 
         minute_deltas: dict[tuple[int, datetime], list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0])
         window_deltas: dict[tuple[int, datetime], list[int]] = defaultdict(lambda: [0, 0, 0, 0])
-        latest_event_time: datetime | None = None
 
         def add_metric(zone_id: int, at: datetime, *, r=0, p=0, d=0, c=0, s=0):
-            nonlocal latest_event_time
-            if latest_event_time is None or at > latest_event_time:
-                latest_event_time = at
             m = minute_deltas[(zone_id, _floor_minute(at))]
             m[0] += r
             m[1] += p
@@ -336,7 +359,7 @@ def process_s2_events(store: ReplayStateStore, events: list[dict]) -> int:
         if touched_trips:
             _resolve_trip_completions(conn, store, touched_trips, add_metric)
 
-        _upsert_minutes_and_serving_60m(conn, store, minute_deltas, latest_event_time)
+        _upsert_minutes_and_serving_60m(conn, store, minute_deltas)
         _upsert_lifecycle_windows(conn, store, window_deltas)
         record_receipts(conn, store.scope_id, store.replay_id, "s2", fresh)
         return len(fresh)

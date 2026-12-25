@@ -83,12 +83,14 @@ def cleanup_operational_data(
                 # Check the same snapshot and every completion zone in both deployments.
                 with transaction(analytics_dsn) as analytics, analytics.cursor() as proof:
                     while candidates := cur.fetchmany(1000):
-                        payload = [dict(trip_id=trip, completed_at=at, completed_zone_ids=zones, replay_id=rid)
-                                   for trip, at, zones in candidates]
+                        payload = [
+                            dict(trip_id=trip, completed_at=at, completed_zone_ids=zones, status=status, replay_id=rid)
+                            for trip, at, zones, status in candidates
+                        ]
                         proof.execute("""
                             SELECT t.trip_id FROM jsonb_to_recordset(%(payload)s::jsonb)
                             AS t(trip_id text, completed_at timestamptz, completed_zone_ids int[],
-                                 completed_zone_id int, replay_id text) WHERE true
+                                 completed_zone_id int, status text, replay_id text) WHERE true
                         """ + publication_proof, {"scope_id": sid, "payload": json.dumps(payload, default=str)})
                         trip_ids.extend(row[0] for row in proof.fetchall())
             else:
@@ -153,6 +155,46 @@ def cleanup_operational_data(
         "deleted_proposals": deleted_proposals,
         "deleted_requests": deleted_requests,
     }
+
+
+def cleanup_olap_state(
+    analytics_dsn: str,
+    *,
+    scope_id: str,
+    replay_id: str,
+    retain_before: Any,
+) -> Dict[str, int]:
+    """Prune expired intermediate S1/S2 operational state tables in Kho 3B OLAP.
+
+    Never deletes analytical history (stream_minute_counts, stream_window_counts, batch_*).
+    """
+    sid = scope_id.strip()
+    rid = replay_id.strip()
+    cutoff_dt = parse_iso_timestamp(retain_before)
+    deleted: Dict[str, int] = {}
+    with transaction(analytics_dsn) as conn, conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM q1_spike_bucket WHERE scope_id = %s AND replay_id = %s AND start_at < %s",
+            (sid, rid, cutoff_dt),
+        )
+        deleted["q1_spike_bucket"] = int(cur.rowcount)
+        cur.execute(
+            """
+            DELETE FROM q1_dropoff
+            WHERE scope_id = %s AND replay_id = %s AND status <> 'pending' AND event_time < %s
+            """,
+            (sid, rid, cutoff_dt),
+        )
+        deleted["q1_dropoff"] = int(cur.rowcount)
+        cur.execute(
+            """
+            DELETE FROM q1_pickup
+            WHERE scope_id = %s AND replay_id = %s AND completed = true AND event_time < %s
+            """,
+            (sid, rid, cutoff_dt),
+        )
+        deleted["q1_pickup"] = int(cur.rowcount)
+    return deleted
 
 
 if __name__ == "__main__":

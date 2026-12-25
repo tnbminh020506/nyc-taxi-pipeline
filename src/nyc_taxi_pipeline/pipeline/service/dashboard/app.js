@@ -534,12 +534,6 @@
       const data = await res.json();
       liveApiAvailable = true;
       $("connectionMode").textContent = "connected · :8080";
-      if (data.simulation && data.simulation.status) {
-        const cur = currentData();
-        cur.clock.status = data.simulation.status;
-        if (data.simulation.speed) cur.clock.speed = `${data.simulation.speed}x`;
-        if (data.simulation.simulation_at) cur.clock.at = data.simulation.simulation_at.slice(0, 16).replace("T", " ");
-      }
       if (data.latest_summary && data.latest_summary.replay_id) {
         const s = data.latest_summary;
         const g = (s.last_window && s.last_window.global) || {};
@@ -547,18 +541,26 @@
         if (!DATASETS[key]) {
           const baseClone = JSON.parse(JSON.stringify(DATASETS["tlc-20261224-133839-f9301031"]));
           baseClone.label = `${key} (Live Run)`;
-          baseClone.subtitle = `Live Run · Reconcile: ${s.last_window?.reconciliation_status || "running"}`;
-          baseClone.kpis.requests = g.stream_request_count ?? baseClone.kpis.requests;
-          baseClone.kpis.pickups = g.stream_pickup_trip_count ?? baseClone.kpis.pickups;
-          baseClone.kpis.completed = g.stream_completed_trip_count ?? baseClone.kpis.completed;
           DATASETS[key] = baseClone;
           const opt = document.createElement("option");
           opt.value = key;
           opt.textContent = baseClone.label;
           $("replaySelect").prepend(opt);
         }
+        const liveDs = DATASETS[key];
+        liveDs.subtitle = `Live Run · Reconcile: ${s.last_window?.reconciliation_status || "running"}`;
+        if (g.stream_request_count != null) liveDs.kpis.requests = g.stream_request_count;
+        if (g.stream_pickup_trip_count != null) liveDs.kpis.pickups = g.stream_pickup_trip_count;
+        if (g.stream_completed_trip_count != null) liveDs.kpis.completed = g.stream_completed_trip_count;
         currentKey = key;
         $("replaySelect").value = key;
+      }
+      if (data.simulation && data.simulation.status) {
+        const cur = currentData();
+        cur.clock.status = data.simulation.status;
+        if (data.simulation.speed) cur.clock.speed = `${data.simulation.speed}x`;
+        const ts = data.simulation.now || data.simulation.simulation_at;
+        if (ts) cur.clock.at = ts.slice(0, 16).replace("T", " ");
       }
       renderAll();
     } catch {

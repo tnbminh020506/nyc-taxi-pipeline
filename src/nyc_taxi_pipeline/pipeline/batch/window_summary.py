@@ -90,6 +90,7 @@ class WindowCountConfig:
     batch_version: str
     cutoff: datetime
     range_start: datetime
+    only_latest: bool = False
 
     def __post_init__(self) -> None:
         C.validate_run(self.scope_id, self.batch_version, self.cutoff)
@@ -206,6 +207,8 @@ def compute_window_counts(
     # Cửa sổ của đầu ra.
     last_end = C.current_day(spark, config.cutoff).last_end
     first = int(config.range_start.timestamp())
+    if config.only_latest and last_end - P.WINDOW_SECONDS >= first:
+        first = last_end - P.WINDOW_SECONDS
     starts = list(range(first, last_end, P.WINDOW_SECONDS))
     covered = set(C.covered_epochs(C.window_table(inputs.covered_windows), first, last_end))
     windows = spark.createDataFrame(

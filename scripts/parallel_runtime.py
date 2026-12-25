@@ -72,9 +72,11 @@ def drained(ops, analytics, spans, policy, now):
               OR EXISTS (SELECT FROM mvp_state a WHERE scope_id=%s AND kind='admission'
                   AND payload->'accepted_payload'->>'event_type'='ride_requested'
                   AND NOT EXISTS (SELECT FROM ride_requests r WHERE r.replay_id=%s
-                      AND r.request_id=a.payload->'accepted_payload'->>'request_id')) AS pending
+                      AND r.request_id=a.payload->'accepted_payload'->>'request_id'))
+              OR EXISTS (SELECT FROM mvp_state w WHERE scope_id=%s AND kind='worker_status'
+                  AND item_key='dropoff' AND coalesce((payload->>'due_pending')::int, 0) > 0) AS pending
         """, (ops.scope_id, ops.replay_id, ops.replay_id, now,
-              ops.scope_id, ops.replay_id))[0]["pending"]
+              ops.scope_id, ops.replay_id, ops.scope_id))[0]["pending"]
     return not busy and writers_ready(ops, analytics, spans, policy)
 
 
@@ -264,6 +266,9 @@ def run(config, path, start, manifest, until, *, auto_start=False):
         stopping = False
         next_progress = 0
         next_warmup_log = time.monotonic() + 20
+        retention_cfg = config.get("retention", {})
+        retention_interval = retention_cfg.get("interval_seconds", 3600 if not demo else 0)
+        next_retention = time.monotonic() + retention_interval if retention_interval > 0 else float("inf")
         all_worker_names = sorted([*invocations, "replay"])
         while True:
             for name, worker in workers.items():
@@ -348,6 +353,29 @@ def run(config, path, start, manifest, until, *, auto_start=False):
                     if state:
                         LOG.info("Published Q1 cutoff %s", cutoff)
                         cutoff += WINDOW
+                        if time.monotonic() >= next_retention:
+                            from datetime import timedelta
+                            from nyc_taxi_pipeline.warehouse.retention import cleanup_olap_state, cleanup_operational_data
+
+                            age_sec = int(retention_cfg.get("min_trip_age_seconds", 3600))
+                            try:
+                                cleanup_operational_data(
+                                    operational.dsn,
+                                    scope_id=operational.scope_id,
+                                    replay_id=operational.replay_id,
+                                    cutoff=cutoff - WINDOW,
+                                    min_trip_age_seconds=age_sec,
+                                    analytics_dsn=analytical.dsn,
+                                )
+                                cleanup_olap_state(
+                                    analytical.dsn,
+                                    scope_id=analytical.scope_id,
+                                    replay_id=analytical.replay_id,
+                                    retain_before=(cutoff - WINDOW) - timedelta(seconds=max(age_sec, 7200)),
+                                )
+                            except Exception:
+                                LOG.warning("Periodic retention run failed; will retry next interval", exc_info=True)
+                            next_retention = time.monotonic() + retention_interval
                     else:
                         # Include requests accepted while pending, or a pickup resolving an early dropoff.
                         previous = tuple((r["partition"],r["offset_end"]) for r in pin)

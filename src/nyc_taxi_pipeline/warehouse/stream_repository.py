@@ -165,14 +165,14 @@ class StreamRepository:
                 INSERT INTO stream_serving_60m(
                     scope_id, replay_id, zone_id, minute_start, minute_end,
                     request_count, pickup_trip_count, dropoff_request_count,
-                    completed_trip_count, shared_trip_count
+                    completed_trip_count, shared_trip_count, is_final
                 )
                 SELECT scope_id, replay_id, zone_id, minute_start, minute_end,
                        request_count, pickup_trip_count, dropoff_request_count,
-                       completed_trip_count, shared_trip_count
+                       completed_trip_count, shared_trip_count, is_final
                 FROM stream_minute_counts
                 WHERE replay_id = %s AND scope_id = %s
-                  AND minute_start >= %s::timestamptz - interval '60 minutes'
+                  AND minute_start >= %s::timestamptz - interval '61 minutes'
                   AND minute_start <= %s::timestamptz
             """, (replay, self.store.scope_id, as_of, as_of))
 
@@ -275,7 +275,7 @@ class StreamRepository:
                    = (b.scope_id,b.cutoff,b.input_snapshot_id,b.admission_policy_version,b.archive_offset_ranges,b.replay_id)
                  AND b.coverage->>'status'='confirmed'
                 WHERE b.scope_id = %s AND b.cutoff = %s AND b.publication_status = 'published'
-                ORDER BY b.published_at, b.batch_version LIMIT 1
+                ORDER BY b.published_at DESC NULLS LAST, b.batch_version DESC LIMIT 1
             """, (scope, start + timedelta(minutes=15)))
             version = runs[0]["batch_version"] if runs else None
             result = rows(conn, read_sql("queries/reconcile_views.sql"), {
@@ -301,8 +301,17 @@ class StreamRepository:
         zones = sorted(set(zones) | {r["zone_id"] for r in known})
         local = demand_alerts.new_york_time(start)
         keys = [(z, local) for z in zones]
-        opened = self.read_request_windows(scope, keys)
-        pairs = self.read_baseline_pair(scope, [key for key in keys if key not in opened])
+        existing_rows = rows(
+            conn,
+            """
+            SELECT zone_id, window_start FROM stream_window_counts
+            WHERE scope_id = %s AND window_start = %s AND zone_id = ANY(%s)
+            """,
+            (scope, start, zones),
+        )
+        opened = {(int(r["zone_id"]), demand_alerts.new_york_time(r["window_start"])) for r in existing_rows}
+        missing_keys = [key for key in keys if key not in opened]
+        pairs = self.read_baseline_pair(scope, missing_keys) if missing_keys else {}
         for zone, at in keys:
             if (zone, at) not in opened:
                 demand_repository.upsert_stream_request_total(

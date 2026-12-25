@@ -50,17 +50,34 @@ class InMemoryH3Matcher:
     Never writes ``q2_request_state`` or calls PostGIS ``ST_DWithin`` on the hot path.
     """
 
-    def __init__(self, scope_id: str, replay_id: str, *, radius_m: float = RADIUS_METERS):
+    def __init__(
+        self,
+        scope_id: str,
+        replay_id: str,
+        *,
+        radius_m: float = RADIUS_METERS,
+        version_ttl_seconds: float = 7200.0,
+    ):
         self.scope_id = scope_id
         self.replay_id = replay_id
         self.radius_m = float(radius_m)
+        self.version_ttl_seconds = float(version_ttl_seconds)
         self.requests: dict[str, dict] = {}
         self.versions: dict[str, int] = {}
+        self._version_seen_at: dict[str, float] = {}
         self.cells: dict[str, set[str]] = defaultdict(set)
         self.rejected_pairs: set[tuple[str, str]] = set()
+        self._rejected_by_req: dict[str, set[tuple[str, str]]] = defaultdict(set)
         self.queue: deque[str] = deque()
         self.queued: set[str] = set()
         self.retry_after: dict[str, float] = {}
+        self._last_prune: float = time.monotonic()
+
+    def _record_rejected_pair(self, a: str, b: str) -> None:
+        pair = _pair_key(a, b)
+        self.rejected_pairs.add(pair)
+        self._rejected_by_req[pair[0]].add(pair)
+        self._rejected_by_req[pair[1]].add(pair)
 
     def _evict(self, request_id: str) -> None:
         existing = self.requests.pop(request_id, None)
@@ -71,8 +88,31 @@ class InMemoryH3Matcher:
                 bucket.discard(request_id)
                 if not bucket:
                     self.cells.pop(home, None)
+        for pair in self._rejected_by_req.pop(request_id, ()):
+            self.rejected_pairs.discard(pair)
+            other = pair[1] if pair[0] == request_id else pair[0]
+            other_pairs = self._rejected_by_req.get(other)
+            if other_pairs is not None:
+                other_pairs.discard(pair)
+                if not other_pairs:
+                    self._rejected_by_req.pop(other, None)
         self.queued.discard(request_id)
         self.retry_after.pop(request_id, None)
+
+    def prune_stale_versions(self, now_mono: float | None = None) -> int:
+        """Evict version tombstones for non-active requests older than version_ttl_seconds."""
+        now_m = time.monotonic() if now_mono is None else now_mono
+        cutoff = now_m - self.version_ttl_seconds
+        stale = [
+            rid
+            for rid, seen_at in self._version_seen_at.items()
+            if seen_at < cutoff and rid not in self.requests
+        ]
+        for rid in stale:
+            self._version_seen_at.pop(rid, None)
+            self.versions.pop(rid, None)
+        self._last_prune = now_m
+        return len(stale)
 
     def _enqueue(self, request_id: str) -> None:
         if request_id not in self.queued:
@@ -90,6 +130,7 @@ class InMemoryH3Matcher:
         """Apply ``request_state`` and ``pair_rejected`` events in RAM."""
         import h3
 
+        now_mono = time.monotonic()
         changed = 0
         for event in events:
             if event.get("scope_id") != self.scope_id:
@@ -99,7 +140,7 @@ class InMemoryH3Matcher:
                 low = event.get("request_low_id")
                 high = event.get("request_high_id")
                 if low and high:
-                    self.rejected_pairs.add(_pair_key(low, high))
+                    self._record_rejected_pair(low, high)
                     changed += 1
                 continue
             if kind != "request_state":
@@ -109,6 +150,7 @@ class InMemoryH3Matcher:
             if version <= self.versions.get(rid, 0):
                 continue
             self.versions[rid] = version
+            self._version_seen_at[rid] = now_mono
             changed += 1
             coords = (
                 event.get("pickup_lat"),
@@ -144,6 +186,8 @@ class InMemoryH3Matcher:
             self.retry_after.pop(rid, None)
             if enqueue:
                 self._enqueue(rid)
+        if now_mono - self._last_prune >= 60.0:
+            self.prune_stale_versions(now_mono)
         return changed
 
     def warmup_from_store(self, store, *, enqueue: bool = True) -> int:
@@ -227,7 +271,12 @@ class InMemoryH3Matcher:
             if due_retry > now_mono:
                 self._enqueue(rid)
                 continue
-            partner = self.find_partner(rid, now)
+            now_dt = _as_dt(now)
+            if anchor["requested_at"] > now_dt:
+                self.retry_after[rid] = now_mono + 0.5
+                self._enqueue(rid)
+                continue
+            partner = self.find_partner(rid, now_dt)
             if partner is None:
                 return True
             versions = {rid: anchor["version"], partner["request_id"]: partner["version"]}
@@ -250,13 +299,16 @@ class InMemoryH3Matcher:
                 self._enqueue(rid)
                 return True
             if response.status_code in (409, 422):
-                # Record pair rejection locally if API returned pair_rejected, so we skip immediately.
+                # Record pair rejection locally if API returned pair_rejected, or retry with another partner.
                 try:
                     code = response.json().get("error", {}).get("code")
                 except ValueError:
                     code = None
                 if code == "pair_rejected":
-                    self.rejected_pairs.add(_pair_key(rid, partner["request_id"]))
+                    self._record_rejected_pair(rid, partner["request_id"])
+                    self._enqueue(rid)
+                elif code in ("version_conflict", "invalid_state", "partner_unavailable", "already_reserved"):
+                    self.retry_after[rid] = time.monotonic() + 0.25
                     self._enqueue(rid)
                 return True
             response.raise_for_status()

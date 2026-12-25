@@ -4,6 +4,7 @@ from __future__ import annotations
 import heapq
 import logging
 import math
+from collections import deque
 from datetime import datetime, timedelta
 
 from ..common import aware_time
@@ -21,13 +22,27 @@ class InMemoryDropoffWheel:
     process restarts recover purely from Kafka with zero OLTP DB polling.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_history: int = 200_000) -> None:
+        self._max_history = max(1000, int(max_history))
         self._plans: dict[str, dict] = {}
         self._acked_pickups: set[str] = set()
+        self._acked_order: deque[str] = deque()
         self._scheduled_trips: set[str] = set()
+        self._scheduled_trips_order: deque[str] = deque()
         self._emitted_event_ids: set[str] = set()
+        self._emitted_order: deque[str] = deque()
         self._scheduled_ids: set[str] = set()
+        self._scheduled_ids_order: deque[str] = deque()
         self._heap: list[tuple[float, str, dict]] = []
+
+    def _add_bounded(self, target_set: set[str], order_q: deque[str], value: str) -> None:
+        if value in target_set:
+            return
+        target_set.add(value)
+        order_q.append(value)
+        while len(order_q) > self._max_history:
+            oldest = order_q.popleft()
+            target_set.discard(oldest)
 
     def register_committed(self, pickup_payload: dict) -> int:
         """Cache demo dropoff plan from ``dispatch_committed``; arm if pickup already acked."""
@@ -44,7 +59,7 @@ class InMemoryDropoffWheel:
         trip_id = pickup_event.get("trip_id")
         if not trip_id:
             return 0
-        self._acked_pickups.add(trip_id)
+        self._add_bounded(self._acked_pickups, self._acked_order, trip_id)
         if trip_id in self._plans:
             return self._arm_trip(trip_id)
         return 0
@@ -52,15 +67,16 @@ class InMemoryDropoffWheel:
     def mark_emitted(self, event_id: str) -> None:
         """Record an already-published ``dropoff_completed`` event ID (for restart replay)."""
         if event_id:
-            self._emitted_event_ids.add(event_id)
+            self._add_bounded(self._emitted_event_ids, self._emitted_order, event_id)
 
     def _arm_trip(self, trip_id: str) -> int:
         if trip_id in self._scheduled_trips:
+            self._plans.pop(trip_id, None)
             return 0
-        payload = self._plans.get(trip_id)
+        payload = self._plans.pop(trip_id, None)
         if not payload:
             return 0
-        self._scheduled_trips.add(trip_id)
+        self._add_bounded(self._scheduled_trips, self._scheduled_trips_order, trip_id)
         started_at = aware_time(payload["picked_up_at"])
         armed = 0
         for member in payload.get("demo_plan", []):
@@ -93,7 +109,7 @@ class InMemoryDropoffWheel:
             except (ValueError, KeyError, OverflowError) as error:
                 LOG.warning("Quarantining invalid dropoff event %s: %s", scheduled_id, error)
                 continue
-            self._scheduled_ids.add(scheduled_id)
+            self._add_bounded(self._scheduled_ids, self._scheduled_ids_order, scheduled_id)
             heapq.heappush(self._heap, (due.timestamp(), scheduled_id, event))
             armed += 1
         return armed
@@ -108,9 +124,16 @@ class InMemoryDropoffWheel:
             if event_id in self._emitted_event_ids:
                 continue
             publisher.publish(event)
-            self._emitted_event_ids.add(event_id)
+            self._add_bounded(self._emitted_event_ids, self._emitted_order, event_id)
             emitted += 1
         return emitted
+
+    def due_count(self, now: datetime) -> int:
+        now_ts = aware_time(now).timestamp()
+        return sum(
+            1 for due_ts, _, ev in self._heap
+            if due_ts <= now_ts and ev["event_id"] not in self._emitted_event_ids
+        )
 
     @property
     def pending_count(self) -> int:

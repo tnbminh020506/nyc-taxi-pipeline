@@ -104,6 +104,7 @@ class BatchRunConfig:
     history_days: Optional[int] = None
     history_weeks: Optional[int] = None
     include_previous_day: bool = True
+    incremental_windows: bool = False
 
     def __post_init__(self) -> None:
         start = self.range_start
@@ -383,6 +384,16 @@ def run_batch_cycle(
         report.quality["archive"] = inputs.quality
 
         def baselines():
+            from zoneinfo import ZoneInfo
+
+            cutoff_day = cutoff.astimezone(ZoneInfo(P.BUSINESS_TZ)).date()
+            checker = getattr(repository, "has_published_baseline", None)
+            if callable(checker) and checker(scope_id, cutoff_day):
+                repository.stage_baselines(scope_id, version, [])
+                report.b1_status = C.STATUS_SUCCEEDED
+                report.quality["B1"] = {"skipped_same_day_cached": True, "applies_on": [cutoff_day.isoformat()]}
+                report.rows[S.TABLE_BASELINE] = 0
+                return
             settings = HB.BaselineConfig(scope_id, version, cutoff, history_days=config.history_days,
                                          history_weeks=config.history_weeks)
             report.b1_status, report.quality["B1"], report.rows[S.TABLE_BASELINE] = _run_baselines(
@@ -412,7 +423,11 @@ def run_batch_cycle(
 
         step = STEP_WINDOW_COUNTS
         counts = WS.compute_window_counts(
-            inputs, WS.WindowCountConfig(scope_id, version, cutoff, config.range_start), zones=config.zones
+            inputs,
+            WS.WindowCountConfig(
+                scope_id, version, cutoff, config.range_start, only_latest=config.incremental_windows
+            ),
+            zones=config.zones,
         )
         window_rows = _stage_and_release(counts, lambda: WS.staging_rows(counts))
         report.window_counts_status, report.quality["window_counts"] = counts.status, counts.quality

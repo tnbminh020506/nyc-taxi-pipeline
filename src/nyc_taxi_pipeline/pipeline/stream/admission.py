@@ -82,6 +82,7 @@ DUPLICATE = "duplicate"
 REASON_ON_TIME = "on_time"
 REASON_AFTER_FINAL = "late_after_final"
 REASON_LATE = "late"
+REASON_FUTURE = "future_timestamp"
 REASON_FOREIGN_SCOPE = "foreign_scope"
 REASON_DUPLICATE_EVENT = "duplicate_event_id"
 REASON_DUPLICATE_KEY = "duplicate_business_key"
@@ -231,6 +232,7 @@ class AdmissionConfig:
     scope_id: str
     watermark_delay: Optional[timedelta] = timedelta(hours=1)
     final_window_ends: frozenset[int] = frozenset()
+    max_future_time: Optional[datetime] = None
 
     def __post_init__(self) -> None:
         for name in ("policy_version", "scope_id"):
@@ -320,6 +322,8 @@ def _process_replay(
                 decision, reason = DUPLICATE, REASON_DUPLICATE_KEY
             elif config.final_window_ends and window_end_epoch(at) in config.final_window_ends:
                 decision, reason = QUARANTINED, REASON_AFTER_FINAL
+            elif config.max_future_time is not None and at > config.max_future_time:
+                decision, reason = QUARANTINED, REASON_FUTURE
             elif watermark is not None and at < watermark:
                 decision, reason = QUARANTINED, REASON_LATE
             else:

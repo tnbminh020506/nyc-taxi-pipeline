@@ -86,10 +86,17 @@ def pooled_connection(dsn):
         pool, slots = _pools[dsn]
     with slots:
         conn = pool.getconn()
+        broken = False
+        if conn.closed:
+            pool.putconn(conn, close=True)
+            conn = pool.getconn()
         try:
             yield conn
+        except Exception:
+            broken = bool(conn.closed)
+            raise
         finally:
-            pool.putconn(conn, close=bool(conn.closed))
+            pool.putconn(conn, close=broken or bool(conn.closed))
 
 
 @contextmanager
@@ -106,7 +113,11 @@ def transaction(conn_or_dsn: Optional[Union[str, Any]] = None) -> Iterator[Any]:
             yield conn
             conn.commit()
         except Exception:
-            conn.rollback()
+            if not getattr(conn, "closed", False):
+                try:
+                    conn.rollback()
+                except Exception:
+                    log.debug("Rollback failed on broken connection", exc_info=True)
             raise
         finally:
             _active_transaction.reset(token)

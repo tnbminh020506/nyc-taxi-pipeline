@@ -1,6 +1,7 @@
 """Run independent operational intake, In-Memory H3 Q2, Batch Outbox or In-Memory Dropoff workers."""
 import argparse
 import json
+import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -95,9 +96,35 @@ def intake(repository, event, wait):
         )
 
 
-def wait_for_run(consumer, active, pending):
+def intake_batch(repository, events, wait):
+    """Apply a batch of accepted ride lifecycle events into Kho 3A OLTP (batched ride_requested writes)."""
+    from nyc_taxi_pipeline.pipeline.stream.ride_matching import REQUEST_FIELDS
+
+    pending_requests = []
+
+    def flush_requests():
+        if pending_requests:
+            repository.register_requests(pending_requests, wait)
+            pending_requests.clear()
+
+    for event in events:
+        kind = event.get("event_type")
+        if kind == "ride_requested":
+            fields = {name: event.get(name) for name in REQUEST_FIELDS}
+            for name in ("consent_reference", "source_record_id", "source_file"):
+                fields[name] = event.get(name)
+            pending_requests.append(fields)
+        else:
+            flush_requests()
+            intake(repository, event, wait)
+    flush_requests()
+
+
+def wait_for_run(consumer, active, pending, stop_event=None):
     """Keep group membership during a pause. Preserve any records from assignment/rebalance."""
     while not active():
+        if stop_event is not None and stop_event.is_set():
+            return
         if consumer is None:
             time.sleep(0.1)
             continue
@@ -110,10 +137,21 @@ def wait_for_run(consumer, active, pending):
         consumer.resume(*consumer.paused())
 
 
-def run_intake_loop(config, store, repository, clock, stop_event, *, limit=500):
+def run_intake_loop(
+    config,
+    store,
+    repository,
+    clock,
+    stop_event,
+    *,
+    limit=500,
+    ready_event=None,
+    on_fatal=None,
+):
     """Background Single-Writer intake consumer embedded inside the Dispatch Service."""
     from kafka import KafkaConsumer
 
+    log = logging.getLogger("single_writer_intake")
     kafka = config["kafka"]
     accepted = kafka.get("accepted_topic", "taxi.accepted.v1")
     wait = timedelta(seconds=config["hyperparameters"]["initial_wait_seconds"])
@@ -124,49 +162,80 @@ def run_intake_loop(config, store, repository, clock, stop_event, *, limit=500):
     def active():
         return not stop_event.is_set() and worker_active(sim_clock)
 
-    consumer = KafkaConsumer(
-        accepted,
-        bootstrap_servers=kafka["bootstrap_servers"],
-        group_id=f"taxi.intake.v1.{store.scope_id}.{store.replay_id}",
-        enable_auto_commit=False,
-        auto_offset_reset="earliest",
-        isolation_level="read_committed",
-        max_poll_records=limit,
-    )
-    pending = {}
+    consumer = None
+    consecutive_errors = 0
+    max_consecutive_errors = 5
     try:
+        consumer = KafkaConsumer(
+            accepted,
+            bootstrap_servers=kafka["bootstrap_servers"],
+            group_id=f"taxi.intake.v1.{store.scope_id}.{store.replay_id}",
+            enable_auto_commit=False,
+            auto_offset_reset="earliest",
+            isolation_level="read_committed",
+            max_poll_records=limit,
+        )
+        pending = {}
         while not stop_event.is_set() and not consumer.assignment() and not pending:
             pending = consumer.poll(timeout_ms=100)
+        if ready_event is not None:
+            ready_event.set()
         next_expiry_check = 0.0
         tick_ms = 100
         while not stop_event.is_set():
-            if not active():
-                time.sleep(0.05)
-                continue
-            if time.monotonic() >= next_expiry_check:
-                instant = now()
-                if sim_clock is not None:
-                    speed = sim_clock.speed if hasattr(sim_clock, "speed") else sim_clock.state()["speed"]
-                    tick_ms = max(10, int(100 / max(speed, 1)))
-                repository.finalize_ready(store.replay_id, instant)
-                repository.expire_requests(store.replay_id, instant)
-                next_expiry_check = time.monotonic() + tick_ms / 1000
-            batches = pending or consumer.poll(timeout_ms=tick_ms, max_records=limit)
-            pending = {}
-            for records in batches.values():
-                for record in records:
-                    event = json.loads(record.value)
-                    if (
-                        not isinstance(event, dict)
-                        or event.get("scope_id") != store.scope_id
-                        or event.get("replay_id") != store.replay_id
-                    ):
-                        continue
-                    intake(repository, event, wait)
-            if batches:
-                consumer.commit()
+            try:
+                wait_for_run(consumer, active, pending, stop_event=stop_event)
+                if stop_event.is_set():
+                    break
+                if time.monotonic() >= next_expiry_check:
+                    instant = now()
+                    if sim_clock is not None:
+                        speed = sim_clock.speed if hasattr(sim_clock, "speed") else sim_clock.state()["speed"]
+                        tick_ms = max(10, int(100 / max(speed, 1)))
+                    repository.finalize_ready(store.replay_id, instant)
+                    repository.expire_requests(store.replay_id, instant)
+                    next_expiry_check = time.monotonic() + tick_ms / 1000
+                batches = pending or consumer.poll(timeout_ms=tick_ms, max_records=limit)
+                pending = {}
+                batch_events = []
+                for records in batches.values():
+                    for record in records:
+                        try:
+                            event = json.loads(record.value)
+                        except (ValueError, UnicodeError, TypeError):
+                            log.warning("Skipping malformed JSON on %s offset %s", record.topic, record.offset)
+                            continue
+                        if (
+                            not isinstance(event, dict)
+                            or event.get("scope_id") != store.scope_id
+                            or event.get("replay_id") != store.replay_id
+                        ):
+                            continue
+                        batch_events.append(event)
+                if batch_events:
+                    intake_batch(repository, batch_events, wait)
+                if batches:
+                    consumer.commit()
+                consecutive_errors = 0
+            except Exception as exc:
+                consecutive_errors += 1
+                log.exception(
+                    "Embedded intake error (%d/%d): %s", consecutive_errors, max_consecutive_errors, exc
+                )
+                if consecutive_errors >= max_consecutive_errors:
+                    if on_fatal is not None:
+                        on_fatal(exc)
+                    raise
+                time.sleep(min(2 ** consecutive_errors, 5))
+    except Exception as exc:
+        if ready_event is not None:
+            ready_event.set()
+        if on_fatal is not None and consecutive_errors < max_consecutive_errors:
+            on_fatal(exc)
+        raise
     finally:
-        consumer.close()
+        if consumer is not None:
+            consumer.close()
 
 
 def main(argv=None):
@@ -282,6 +351,7 @@ def main(argv=None):
                 batches = pending or consumer.poll(timeout_ms=tick_ms if role == "intake" else 100, max_records=limit)
                 pending = {}
                 q2_events = []
+                intake_events = []
                 for records in batches.values():
                     for record in records:
                         try:
@@ -297,7 +367,7 @@ def main(argv=None):
                         ):
                             continue
                         if role == "intake":
-                            intake(repository, event, wait)
+                            intake_events.append(event)
                         elif role == "q2":
                             if event.get("type") in ("request_state", "pair_rejected"):
                                 q2_events.append(event)
@@ -316,6 +386,8 @@ def main(argv=None):
                                 wheel.confirm_pickup(event)
                             elif event.get("event_type") == "dropoff_completed" and event.get("event_id"):
                                 wheel.mark_emitted(event["event_id"])
+                if intake_events:
+                    intake_batch(repository, intake_events, wait)
                 if q2_events:
                     matcher.apply_states(q2_events, enqueue=not clock_frozen(sim_clock))
                 if batches:
@@ -333,8 +405,13 @@ def main(argv=None):
                             if not active() or clock_frozen(sim_clock) or not matcher.propose_one(api_url, now(), session):
                                 break
                 elif role == "dropoff":
-                    if active() and not clock_frozen(sim_clock):
-                        consumed += wheel.emit_due(now(), publisher, limit=limit)
+                    if active():
+                        instant = now()
+                        consumed += wheel.emit_due(instant, publisher, limit=limit)
+                        due_left = wheel.due_count(instant)
+                        if due_left != getattr(wheel, "_last_reported_due", None):
+                            store.put("worker_status", [("dropoff", {"due_pending": due_left}, None, None)], replace=True)
+                            wheel._last_reported_due = due_left
             elapsed = time.monotonic() - reported
             if elapsed >= 10:
                 sample = {"at": datetime.now(timezone.utc).isoformat(), "role": role}

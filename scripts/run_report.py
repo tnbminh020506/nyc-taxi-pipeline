@@ -163,8 +163,8 @@ def worker_backlogs(directory):
     # Last logged sample can predate shutdown. Only summary.json has final SQL counts.
     samples = []
     counters = {
-        **dict.fromkeys(("intake", "q2", "pickup", "dropoff"), "lag"),
-        **dict.fromkeys(("outbox", "q1_s1", "q1_s2"), "pending"),
+        **dict.fromkeys(("q2", "pickup", "dropoff"), "lag"),
+        "outbox": "pending",
         "archive_events": "archive_raw_backlog", "archive_journal": "archive_decision_backlog",
     }
     for name, key in counters.items():
@@ -197,7 +197,7 @@ def performance(directory):
         print(f'\nToàn phiên {info["elapsed_seconds"]} giây   Worker khởi động lại {sum(info["restarts"].values())} lần')
         table("Việc còn chờ lúc dừng", list(info["backlog"]), [info["backlog"].values()])
     metrics = []
-    for name in ("admission", "q1"):
+    for name in ("admission", "stream_s1", "stream_s2", "q1"):
         path = directory / f"{name}.jsonl"
         if not path.exists():
             continue

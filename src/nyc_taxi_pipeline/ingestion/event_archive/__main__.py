@@ -67,7 +67,7 @@ def main():
                         ends = consumer.end_offsets(list(consumer.assignment()))
                         lag = sum(max(0, end - consumer.position(tp)) for tp, end in ends.items())
                         print(json.dumps({"at": datetime.now(timezone.utc).isoformat(), "archive_raw_backlog": lag,
-                                          "records_per_second": archived / elapsed}), flush=True)
+                                          "records_per_second": archived / max(elapsed, 1e-6)}), flush=True)
                         last_report, archived = time.monotonic(), 0
                     if args.once:
                         return
@@ -89,7 +89,7 @@ def main():
                 if hasattr(repository, "admission_backlog") and (elapsed >= 30 or args.once):
                     print(json.dumps({"at": datetime.now(timezone.utc).isoformat(),
                                       "archive_decision_backlog": repository.admission_backlog(),
-                                      "records_per_second": archived / elapsed}), flush=True)
+                                      "records_per_second": archived / max(elapsed, 1e-6)}), flush=True)
                     last_report, archived = time.monotonic(), 0
                 if args.once:
                     return

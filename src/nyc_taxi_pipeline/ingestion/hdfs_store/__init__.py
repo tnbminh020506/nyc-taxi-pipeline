@@ -281,11 +281,11 @@ class WebHDFS:
             partial.unlink(missing_ok=True)
         return target
 
-    def json(self, uri):
+    def json(self, uri, *, max_bytes: int = 128 * 1024 * 1024):
         content = bytearray()
         with self.open(uri) as response:
             for chunk in response.iter_content(65536):
                 content.extend(chunk)
-                if len(content) > 8 * 1024 * 1024:
-                    raise ValueError("HDFS JSON exceeds 8 MiB")
+                if max_bytes and len(content) > max_bytes:
+                    raise ValueError(f"HDFS JSON exceeds {max_bytes // (1024 * 1024)} MiB")
         return json.loads(content)
