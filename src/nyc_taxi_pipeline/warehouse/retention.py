@@ -180,16 +180,31 @@ def cleanup_olap_state(
         deleted["q1_spike_bucket"] = int(cur.rowcount)
         cur.execute(
             """
-            DELETE FROM q1_dropoff
-            WHERE scope_id = %s AND replay_id = %s AND status <> 'pending' AND event_time < %s
+            DELETE FROM q1_dropoff d
+            WHERE d.scope_id = %s AND d.replay_id = %s AND d.event_time < %s
+              AND (
+                  d.status = 'pickup_timeout'
+                  OR (
+                      d.status IN ('valid', 'wrong_member')
+                      AND EXISTS (
+                          SELECT 1 FROM q1_pickup p
+                          WHERE (p.scope_id, p.replay_id, p.trip_id) = (d.scope_id, d.replay_id, d.trip_id)
+                            AND p.completed = true
+                      )
+                  )
+              )
             """,
             (sid, rid, cutoff_dt),
         )
         deleted["q1_dropoff"] = int(cur.rowcount)
         cur.execute(
             """
-            DELETE FROM q1_pickup
-            WHERE scope_id = %s AND replay_id = %s AND completed = true AND event_time < %s
+            DELETE FROM q1_pickup p
+            WHERE p.scope_id = %s AND p.replay_id = %s AND p.completed = true AND p.event_time < %s
+              AND NOT EXISTS (
+                  SELECT 1 FROM q1_dropoff d
+                  WHERE (d.scope_id, d.replay_id, d.trip_id) = (p.scope_id, p.replay_id, p.trip_id)
+              )
             """,
             (sid, rid, cutoff_dt),
         )

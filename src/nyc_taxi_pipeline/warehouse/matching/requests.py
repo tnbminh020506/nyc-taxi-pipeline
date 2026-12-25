@@ -142,6 +142,7 @@ def register_ride_request(
         "coordinates_simulated": bool(coordinates_simulated),
         "source_duration_seconds": float(source_duration_seconds) if source_duration_seconds is not None else None,
         "match_eligible": bool(match_eligible and has_pickup_pt and has_dropoff_pt
+                               and dropoff_zone_id is not None
                                and source_duration_seconds is not None
                                and math.isfinite(float(source_duration_seconds))
                                and float(source_duration_seconds) >= 0),

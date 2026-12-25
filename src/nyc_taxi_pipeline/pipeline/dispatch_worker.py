@@ -196,7 +196,8 @@ def run_intake_loop(
                     repository.expire_requests(store.replay_id, instant)
                     next_expiry_check = time.monotonic() + tick_ms / 1000
                 batches = pending or consumer.poll(timeout_ms=tick_ms, max_records=limit)
-                pending = {}
+                if batches:
+                    pending = batches
                 batch_events = []
                 for records in batches.values():
                     for record in records:
@@ -216,6 +217,7 @@ def run_intake_loop(
                     intake_batch(repository, batch_events, wait)
                 if batches:
                     consumer.commit()
+                pending = {}
                 consecutive_errors = 0
             except Exception as exc:
                 consecutive_errors += 1

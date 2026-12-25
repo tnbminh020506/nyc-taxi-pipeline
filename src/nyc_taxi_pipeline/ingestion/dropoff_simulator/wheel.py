@@ -119,11 +119,13 @@ class InMemoryDropoffWheel:
         now_ts = aware_time(now).timestamp()
         emitted = 0
         while self._heap and emitted < limit and self._heap[0][0] <= now_ts:
-            _, _, event = heapq.heappop(self._heap)
+            _, _, event = self._heap[0]
             event_id = event["event_id"]
             if event_id in self._emitted_event_ids:
+                heapq.heappop(self._heap)
                 continue
             publisher.publish(event)
+            heapq.heappop(self._heap)
             self._add_bounded(self._emitted_event_ids, self._emitted_order, event_id)
             emitted += 1
         return emitted

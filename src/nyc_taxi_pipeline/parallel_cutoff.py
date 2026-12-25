@@ -248,11 +248,29 @@ def freeze_projection(conn, store, cutoff, snapshot, zones):
     """, (list(zones), *identity, start, cutoff, start, cutoff, *identity))
 
     execute(conn, """
-        UPDATE stream_serving_60m
-        SET is_final = true, updated_at = now()
-        WHERE scope_id = %s AND replay_id = %s
-          AND minute_start >= %s AND minute_start < %s AND NOT is_final
-    """, (*identity, start, cutoff))
+        WITH zones AS (
+            SELECT unnest(%s::int[]) AS zone_id
+            UNION
+            SELECT zone_id FROM stream_minute_counts
+            WHERE scope_id = %s AND replay_id = %s AND minute_start >= %s AND minute_start < %s
+        ),
+        minutes AS (
+            SELECT generate_series(%s::timestamptz, %s::timestamptz - interval '1 minute', interval '1 minute') AS at
+        )
+        INSERT INTO stream_serving_60m(
+            scope_id, replay_id, zone_id, minute_start, minute_end,
+            request_count, pickup_trip_count, dropoff_request_count,
+            completed_trip_count, shared_trip_count, is_final
+        )
+        SELECT %s, %s, z.zone_id, m.at, m.at + interval '1 minute',
+               0, 0, 0, 0, 0, true
+        FROM zones z CROSS JOIN minutes m
+        ORDER BY z.zone_id, m.at
+        ON CONFLICT (replay_id, zone_id, minute_start) DO UPDATE SET
+            is_final = true,
+            updated_at = now()
+        WHERE NOT stream_serving_60m.is_final
+    """, (list(zones), *identity, start, cutoff, start, cutoff, *identity))
     return True
 
 

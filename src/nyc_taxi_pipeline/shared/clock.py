@@ -126,7 +126,8 @@ class SharedClock:
             if until:
                 state["until"] = until.isoformat()
             if previous:
-                state.update(simulation_at=previous["simulation_at"], speed=previous["speed"])
+                now_at = _at(previous, datetime.now(timezone.utc)).isoformat()
+                state.update(simulation_at=now_at, speed=previous["speed"])
             self._save(conn, state)
 
     def _save(self, conn, state):

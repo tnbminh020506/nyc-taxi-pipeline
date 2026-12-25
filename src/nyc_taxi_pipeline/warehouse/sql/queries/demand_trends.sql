@@ -7,7 +7,8 @@ WITH chosen_series AS (
         dg.batch_version,
         dg.zone_id,
         dg.business_date,
-        dg.series_end
+        dg.series_end,
+        br.cutoff
     FROM demand_gradients dg
     INNER JOIN batch_runs br
         ON br.scope_id = dg.scope_id
@@ -28,7 +29,7 @@ latest_per_zone AS (
         business_date,
         series_end
     FROM chosen_series
-    ORDER BY zone_id ASC, series_end DESC
+    ORDER BY zone_id ASC, series_end DESC, cutoff DESC
 )
 SELECT
     dg.scope_id,

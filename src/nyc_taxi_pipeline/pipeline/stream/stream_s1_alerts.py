@@ -146,8 +146,11 @@ def _evaluate_baselines(conn, store: ReplayStateStore, config: dict, win_deltas:
 
 
 def _evaluate_spikes(conn, store: ReplayStateStore, hyper: dict, spike_deltas: dict, zones: set[int]):
-    """Check 15-second spike condition: R(t) > k * R(t-15s) AND R(t) > M."""
-    from psycopg2.extras import execute_values
+    """Read-only evaluation of 15-second spike condition: R(t) > k * R(t-15s) AND R(t) > M.
+
+    Does not mutate ``q1_spike_bucket`` or ``q1_zone_spike_progress`` so Phase 2 Kafka retries
+    remain strictly idempotent.
+    """
     from . import demand_spikes as spikes_mod
 
     tick = timedelta(seconds=15)
@@ -155,46 +158,12 @@ def _evaluate_spikes(conn, store: ReplayStateStore, hyper: dict, spike_deltas: d
     spike_k = float(hyper["spike_k"])
     spike_m = int(hyper["spike_m"])
 
-    with conn.cursor() as cur:
-        execute_values(
-            cur,
-            """
-            INSERT INTO q1_spike_bucket(scope_id, replay_id, zone_id, start_at, requests)
-            VALUES %s
-            ON CONFLICT (scope_id, replay_id, zone_id, start_at) DO UPDATE
-            SET requests = q1_spike_bucket.requests + excluded.requests
-            """,
-            [(store.scope_id, store.replay_id, z, at, n) for (z, at), n in sorted(spike_deltas.items())],
-            page_size=1000,
-        )
-
     zone_bounds: dict[int, tuple[datetime, datetime]] = {}
     for z, at in spike_deltas:
         lo, hi = zone_bounds.get(z, (at, at + tick))
         zone_bounds[z] = (min(lo, at), max(hi, at + tick))
 
     old_prog = {
-        int(r["zone_id"]): r["through_time"]
-        for r in rows(
-            conn,
-            "SELECT zone_id, through_time FROM q1_zone_spike_progress WHERE scope_id=%s AND replay_id=%s AND zone_id=ANY(%s)",
-            (store.scope_id, store.replay_id, list(zones)),
-        )
-    }
-    with conn.cursor() as cur:
-        execute_values(
-            cur,
-            """
-            INSERT INTO q1_zone_spike_progress(scope_id, replay_id, zone_id, first_start, through_time)
-            VALUES %s
-            ON CONFLICT (scope_id, replay_id, zone_id) DO UPDATE
-            SET first_start = least(q1_zone_spike_progress.first_start, excluded.first_start),
-                through_time = greatest(q1_zone_spike_progress.through_time, excluded.through_time)
-            """,
-            [(store.scope_id, store.replay_id, z, lo, hi) for z, (lo, hi) in sorted(zone_bounds.items())],
-            page_size=1000,
-        )
-    new_prog = {
         int(r["zone_id"]): (r["first_start"], r["through_time"])
         for r in rows(
             conn,
@@ -202,6 +171,13 @@ def _evaluate_spikes(conn, store: ReplayStateStore, hyper: dict, spike_deltas: d
             (store.scope_id, store.replay_id, list(zones)),
         )
     }
+    new_prog: dict[int, tuple[datetime, datetime]] = {}
+    for z, (lo, hi) in zone_bounds.items():
+        if z in old_prog:
+            old_first, old_through = old_prog[z]
+            new_prog[z] = (min(old_first, lo), max(old_through, hi))
+        else:
+            new_prog[z] = (lo, hi)
 
     messages, alerted_buckets = [], []
     for z in sorted(zones):
@@ -209,22 +185,48 @@ def _evaluate_spikes(conn, store: ReplayStateStore, hyper: dict, spike_deltas: d
         latest = through_time - tick - grace
         if latest < first_start + tick:
             continue
+        z_deltas = [
+            {"zone_id": z, "start_at": at, "req_delta": n}
+            for (zz, at), n in sorted(spike_deltas.items())
+            if zz == z
+        ]
         affected = sorted({at + shift for (zz, at) in spike_deltas if zz == z for shift in (timedelta(0), tick)})
-        old_cutoff = old_prog[z] - tick - grace if z in old_prog else first_start - tick
+        old_cutoff = old_prog[z][1] - tick - grace if z in old_prog else first_start - tick
         candidates = rows(
             conn,
             """
+            WITH delta(zone_id, start_at, req_delta) AS (
+                SELECT * FROM jsonb_to_recordset(%s::jsonb)
+                  AS d(zone_id int, start_at timestamptz, req_delta bigint)
+            ),
+            merged AS (
+                SELECT
+                    COALESCE(b.zone_id, d.zone_id) AS zone_id,
+                    COALESCE(b.start_at, d.start_at) AS start_at,
+                    COALESCE(b.requests, 0) + COALESCE(d.req_delta, 0) AS requests,
+                    COALESCE(b.alerted, false) AS alerted
+                FROM (
+                    SELECT zone_id, start_at, requests, alerted
+                    FROM q1_spike_bucket
+                    WHERE scope_id = %s AND replay_id = %s AND zone_id = %s
+                      AND start_at BETWEEN %s AND %s
+                ) b
+                FULL OUTER JOIN delta d
+                  ON b.zone_id = d.zone_id AND b.start_at = d.start_at
+            )
             SELECT b.zone_id, b.start_at, b.requests, coalesce(p.requests, 0) AS previous
-            FROM q1_spike_bucket b
-            LEFT JOIN q1_spike_bucket p
-              ON (p.scope_id, p.replay_id, p.zone_id) = (b.scope_id, b.replay_id, b.zone_id)
-             AND p.start_at = b.start_at - interval '15 seconds'
-            WHERE b.scope_id = %s AND b.replay_id = %s AND b.zone_id = %s
-              AND NOT b.alerted AND b.start_at BETWEEN %s AND %s
+            FROM merged b
+            LEFT JOIN merged p
+              ON p.zone_id = b.zone_id AND p.start_at = b.start_at - interval '15 seconds'
+            WHERE NOT b.alerted AND b.start_at BETWEEN %s AND %s
               AND (b.start_at = ANY(%s) OR b.start_at > %s)
               AND b.requests > %s AND b.requests > coalesce(p.requests, 0) * %s::numeric
             """,
-            (store.scope_id, store.replay_id, z, first_start + tick, latest, affected, old_cutoff, spike_m, str(spike_k)),
+            (
+                json_value(z_deltas),
+                store.scope_id, store.replay_id, z, first_start, latest,
+                first_start + tick, latest, affected, old_cutoff, spike_m, str(spike_k),
+            ),
         )
         for r in candidates:
             at, current, prev = r["start_at"], int(r["requests"]), int(r["previous"])
@@ -254,10 +256,47 @@ def _evaluate_spikes(conn, store: ReplayStateStore, hyper: dict, spike_deltas: d
     return messages, alerted_buckets
 
 
-def _commit_s1_totals(conn, store: ReplayStateStore, window_upserts: list, alerted_buckets: list) -> None:
-    """Persist alerted spike flags and compressed S1 window counts after Kafka ack."""
+def _commit_s1_totals(
+    conn,
+    store: ReplayStateStore,
+    window_upserts: list,
+    spike_deltas: dict,
+    alerted_buckets: list,
+    alerts: list[dict] = (),
+) -> None:
+    """Persist spike state, alerted flags, alert history, and compressed S1 window counts after Kafka ack."""
     from psycopg2.extras import execute_values
 
+    if spike_deltas:
+        tick = timedelta(seconds=15)
+        zone_bounds: dict[int, tuple[datetime, datetime]] = {}
+        for z, at in spike_deltas:
+            lo, hi = zone_bounds.get(z, (at, at + tick))
+            zone_bounds[z] = (min(lo, at), max(hi, at + tick))
+        with conn.cursor() as cur:
+            execute_values(
+                cur,
+                """
+                INSERT INTO q1_spike_bucket(scope_id, replay_id, zone_id, start_at, requests)
+                VALUES %s
+                ON CONFLICT (scope_id, replay_id, zone_id, start_at) DO UPDATE
+                SET requests = q1_spike_bucket.requests + excluded.requests
+                """,
+                [(store.scope_id, store.replay_id, z, at, n) for (z, at), n in sorted(spike_deltas.items())],
+                page_size=1000,
+            )
+            execute_values(
+                cur,
+                """
+                INSERT INTO q1_zone_spike_progress(scope_id, replay_id, zone_id, first_start, through_time)
+                VALUES %s
+                ON CONFLICT (scope_id, replay_id, zone_id) DO UPDATE
+                SET first_start = least(q1_zone_spike_progress.first_start, excluded.first_start),
+                    through_time = greatest(q1_zone_spike_progress.through_time, excluded.through_time)
+                """,
+                [(store.scope_id, store.replay_id, z, lo, hi) for z, (lo, hi) in sorted(zone_bounds.items())],
+                page_size=1000,
+            )
     if alerted_buckets:
         execute(
             conn,
@@ -267,6 +306,12 @@ def _commit_s1_totals(conn, store: ReplayStateStore, window_upserts: list, alert
             WHERE b.scope_id = %s AND b.replay_id = %s AND (b.zone_id, b.start_at) = (v.zone_id, v.start_at)
             """,
             (json_value([{"zone_id": z, "start_at": at} for z, at in alerted_buckets]), store.scope_id, store.replay_id),
+        )
+    if alerts:
+        store.put(
+            "alert",
+            [(a.get("message_id") or a["alert_id"], a, a["evaluated_at"], None) for a in alerts],
+            conn=conn,
         )
     if not window_upserts:
         return
@@ -440,7 +485,7 @@ def process_s1_events(
             # Persist new baseline snapshots before releasing DB locks to publish to Kafka.
             _prewrite_baseline_snapshots(conn, store, window_upserts)
         else:
-            _commit_s1_totals(conn, store, window_upserts, alerted_buckets)
+            _commit_s1_totals(conn, store, window_upserts, spike_deltas, alerted_buckets)
             record_receipts(conn, store.scope_id, store.replay_id, "s1", fresh)
             return len(fresh)
 
@@ -456,14 +501,18 @@ def process_s1_events(
         if len(still_fresh) != len(fresh):
             # Partial overlap with a concurrent retry: recompute deltas only for uncommitted offsets.
             win_deltas_2: dict[tuple[int, datetime], int] = defaultdict(int)
+            spike_deltas_2: dict[tuple[int, datetime], int] = defaultdict(int)
             zones_2: set[int] = set()
             for ev in still_fresh:
                 if ev.get("event_type") == "ride_requested":
                     z = int(ev["pickup_zone_id"])
+                    ev_at = parse_iso_timestamp(ev["event_time"])
                     zones_2.add(z)
-                    win_deltas_2[(z, _floor_bin(parse_iso_timestamp(ev["event_time"]), 900))] += 1
+                    win_deltas_2[(z, _floor_bin(ev_at, 900))] += 1
+                    spike_deltas_2[(z, _floor_bin(ev_at, 15))] += 1
             window_upserts, _ = _evaluate_baselines(conn, store, config, win_deltas_2, zones_2) if win_deltas_2 else ([], [])
-        _commit_s1_totals(conn, store, window_upserts, alerted_buckets)
+            spike_deltas = spike_deltas_2
+        _commit_s1_totals(conn, store, window_upserts, spike_deltas, alerted_buckets, alerts=alerts)
         record_receipts(conn, store.scope_id, store.replay_id, "s1", still_fresh)
         return len(still_fresh)
 

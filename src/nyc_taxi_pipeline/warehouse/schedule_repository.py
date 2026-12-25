@@ -57,7 +57,6 @@ def claim_pickup(
 ) -> Optional[PickupLease]:
     """Claim một bản ghi pickup_outbox đã đến hạn (hỗ trợ thu hồi lease hết hạn khi worker crash)."""
     now_dt = parse_iso_timestamp(now)
-    lease_until = now_dt + timedelta(seconds=int(lease_seconds))
     token = f"lease-pickup-{uuid.uuid4().hex[:12]}"
 
     sql = """
@@ -68,7 +67,7 @@ def claim_pickup(
           AND (%(scope_id)s IS NULL OR scope_id = %(scope_id)s)
           AND (
               status = 'pending'
-              OR (status = 'claimed' AND lease_expires_at <= %(now)s::TIMESTAMPTZ)
+              OR (status = 'claimed' AND lease_expires_at <= CURRENT_TIMESTAMP)
           )
         ORDER BY picked_up_at ASC, outbox_id ASC
         FOR UPDATE SKIP LOCKED
@@ -77,7 +76,7 @@ def claim_pickup(
     UPDATE pickup_outbox po
     SET status           = 'claimed',
         lease_token      = %(lease_token)s,
-        lease_expires_at = %(lease_expires_at)s::TIMESTAMPTZ
+        lease_expires_at = CURRENT_TIMESTAMP + make_interval(secs => %(lease_seconds)s)
     FROM candidate c
     WHERE po.outbox_id = c.outbox_id
     RETURNING po.lease_token, po.payload;
@@ -90,7 +89,7 @@ def claim_pickup(
                     "now": now_dt.isoformat(),
                     "scope_id": scope_id,
                     "lease_token": token,
-                    "lease_expires_at": lease_until.isoformat(),
+                    "lease_seconds": int(lease_seconds),
                 },
             )
             row = cur.fetchone()

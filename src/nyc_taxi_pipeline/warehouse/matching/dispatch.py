@@ -495,7 +495,7 @@ def start_solo(
             _record_dispatch(cur, rid, ikey, signature, created)
             cur.execute(
                 """UPDATE ride_requests SET status='solo', consent_reference=%s, version=version+1, updated_at=NOW()
-                   WHERE replay_id=%s AND request_id=%s""", (consent_reference, rid, req_id),
+                   WHERE replay_id=%s AND request_id=%s""", (mem["consent_reference"], rid, req_id),
             )
             _write_journal(
                 cur,

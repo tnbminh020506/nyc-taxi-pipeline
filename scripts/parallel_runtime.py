@@ -74,7 +74,7 @@ def drained(ops, analytics, spans, policy, now):
                   AND NOT EXISTS (SELECT FROM ride_requests r WHERE r.replay_id=%s
                       AND r.request_id=a.payload->'accepted_payload'->>'request_id'))
               OR EXISTS (SELECT FROM mvp_state w WHERE scope_id=%s AND kind='worker_status'
-                  AND item_key='dropoff' AND coalesce((payload->>'due_pending')::int, 0) > 0) AS pending
+                  AND item_key='"dropoff"' AND coalesce((payload->>'due_pending')::int, 0) > 0) AS pending
         """, (ops.scope_id, ops.replay_id, ops.replay_id, now,
               ops.scope_id, ops.replay_id, ops.scope_id))[0]["pending"]
     return not busy and writers_ready(ops, analytics, spans, policy)
