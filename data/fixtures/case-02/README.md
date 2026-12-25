@@ -19,20 +19,20 @@
 
 ---
 
-### 1.2. Chuỗi sự kiện phát trong cửa sổ (`events.jsonl` — 15 dòng)
+### 1.2. Chuỗi sự kiện phát trong cửa sổ (`events.jsonl` — theo thứ tự thời gian đến, cố ý giữ 1 pickup đến trễ để test Out-of-Order)
 
-| # | Giờ sự kiện | Loại sự kiện | ID / Thành viên | Vùng | Quyết định Admission | Mục đích test / Bẫy cần bắt |
+| # | Giờ sự kiện (`event_at`) | Loại sự kiện | ID / Thành viên | Vùng | Quyết định Admission | Mục đích test / Bẫy cần bắt |
 | :-: | :---: | --- | --- | :---: | :---: | --- |
 | 1 | `08:01:00` | `ride_requested` | `u1` (`c02-req-u1`) | `161 → 161` | `accepted` | Request hợp lệ đầu tiên ở Zone `161`. |
 | 2 | `08:01:00` | `ride_requested` | `u1` (`c02-req-u1`) | `161 → 161` | **`duplicate_event_id`** | **Bẫy trùng:** lặp nguyên `event_id` → bị loại, không cộng đúp. |
 | 3 | *(lỗi)* | `{malformed-json...` | — | — | **`malformed_event`** | **Bẫy JSON hỏng:** bị cách ly, không làm sập Spark Admission. |
 | 4 | `08:01:05` | `ride_requested` | `u2` (`c02-req-u2`) | `161 → 230` | `accepted` | Request hợp lệ thứ 2 ở Zone `161`. |
-| 5 | `08:06:00` | `dropoff_completed` | `t-tie-1` (`u1`) | `161` | `accepted` | **Out-of-order #1:** dropoff đến **TRƯỚC** pickup → tạm giữ `pending` ở S2. |
-| 6 | `08:06:00` | `dropoff_completed` | `t-tie-1` (`u2`) | `230` | `accepted` | **Out-of-order #2 + Tie W09:** trùng đúng `08:06:00` với `u1` nhưng khác vùng (`230`). |
-| 7 | `08:06:00` | `dropoff_completed` | `t-tie-1` (`intruder`) | `230` | `accepted` | **Bẫy thành viên lạ:** `intruder` không có trong `request_ids` → S2 gắn **`wrong_member`**, không đếm! |
-| 8 | `08:02:00` | `pickup_completed` | `t-tie-1` (`u1, u2`) | `161` | `accepted` | Pickup đến **SAU** 3 dropoff trên (`dropoff_ordered=false`) → kích hoạt S2 resolve `u1`, `u2` thành `valid` & hoàn tất chuyến. |
-| 9–14 | `08:03:16`..`08:03:26` | 6× `ride_requested` | `z1..z6` | `230 → 230` | `accepted` (×6) | Bucket `08:03:00` có **0** req → bucket `08:03:15` nhảy lên **6** req (`> M=5`). |
-| 15 | `08:04:00` | `ride_requested` | `z7` | `230 → 230` | `accepted` | Đẩy tiến độ qua `08:03:30 + 15s grace` → **kích hoạt Spike `increase_from_zero`**. |
+| 5–10 | `08:03:16`..`08:03:26` | 6× `ride_requested` | `z1..z6` | `230 → 230` | `accepted` (×6) | Bucket `08:03:00` có **0** req → bucket `08:03:15` nhảy lên **6** req (`> M=5`). |
+| 11 | `08:04:00` | `ride_requested` | `z7` | `230 → 230` | `accepted` | Đẩy tiến độ qua `08:03:30 + 15s grace` → **kích hoạt Spike `increase_from_zero`**. |
+| 12 | `08:06:00` | `dropoff_completed` | `t-tie-1` (`u1`) | `161` | `accepted` | **Out-of-order #1:** dropoff đến **TRƯỚC** pickup → tạm giữ `pending` ở S2. |
+| 13 | `08:06:00` | `dropoff_completed` | `t-tie-1` (`u2`) | `230` | `accepted` | **Out-of-order #2 + Tie W09:** trùng đúng `08:06:00` với `u1` nhưng khác vùng (`230`). |
+| 14 | `08:06:00` | `dropoff_completed` | `t-tie-1` (`intruder`) | `230` | `accepted` | **Bẫy thành viên lạ:** `intruder` không có trong `request_ids` → S2 gắn **`wrong_member`**, không đếm! |
+| 15 | `08:02:00` *(đến sau #14)* | `pickup_completed` | `t-tie-1` (`u1, u2`) | `161` | `accepted` | **Cố ý đến muộn sau 3 dropoff `08:06:00`:** kích hoạt S2 resolve `u1`, `u2` thành `valid` & hoàn tất chuyến (`dropoff_ordered=false`). |
 
 ### 1.3. Sự kiện gửi SAU khi cửa sổ `[08:00, 08:15)` đã chốt (`late_after_final.jsonl`)
 

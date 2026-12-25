@@ -19,24 +19,24 @@
 
 ---
 
-### 1.2. Chuỗi sự kiện phát vào hệ thống (`events.jsonl`)
+### 1.2. Chuỗi sự kiện phát vào hệ thống (`events.jsonl` — sắp xếp tăng dần theo `event_at`)
 
 | # | Giờ sự kiện | Loại sự kiện | ID / Thành viên | Vùng (đón → trả) | Ghi chú nghiệp vụ / Mục đích test |
 | :-: | :---: | --- | --- | :---: | --- |
 | 1 | `08:01:02` | `ride_requested` | `r1` | `161 → 161` | Bucket `08:01:00` (#1). `match_eligible=true`, duration `120s`. |
 | 2 | `08:01:08` | `ride_requested` | `r2` | `161 → 161` | Bucket `08:01:00` (#2). Cách `r1` **98.4m** (đón) & **83.7m** (trả) → **khớp ghép `<= 500m`**. |
-| 3 | `08:01:16` | `ride_requested` | `r3` | `161 → 161` | Bucket `08:01:15` (#1). Cách `r1` **522.6m** (> 500m) → **không ghép**, đi solo (`150s`). |
-| 4 | `08:01:18` | `ride_requested` | `r4` | `161 → 161` | Bucket `08:01:15` (#2). Tổng req đạt **4 > baseline 3.0** → **kích hoạt Baseline Alert**. |
-| 5 | `08:01:20` | `ride_requested` | `r5` | `161 → 161` | Bucket `08:01:15` (#3). Đã vượt baseline trước đó → **không bắn lại** Baseline Alert. |
-| 6 | `08:01:22` | `ride_requested` | `r6` | `161 → 161` | Bucket `08:01:15` (#4). |
-| 7 | `08:01:24` | `ride_requested` | `r7` | `161 → 161` | Bucket `08:01:15` (#5). |
-| 8 | `08:01:26` | `ride_requested` | `r8` | `161 → 161` | Bucket `08:01:15` (#6). Bucket đạt **6 req** (`> 2×2` và `> 5`) → **đủ điều kiện Spike 15s**. |
-| 9 | `08:02:00` | `ride_requested` | `r9` | `161 → 161` | Đẩy tiến độ vượt `08:01:30 + 15s grace` → **kích hoạt S1 phát Spike Alert**. |
-| 10 | `08:01:12` | `pickup_completed` | `t-shared-1` (`r1, r2`) | `161` | Đón chung 2 khách `r1`, `r2` → tính **1 pickup**, **1 shared**. |
-| 11 | `08:01:30` | `pickup_completed` | `t-solo-3` (`r3`) | `161` | Đón riêng 1 khách `r3` → tính **1 pickup**, **0 shared**. |
+| 3 | `08:01:12` | `pickup_completed` | `t-shared-1` (`r1, r2`) | `161` | Đón chung 2 khách `r1`, `r2` → tính **1 pickup**, **1 shared**. |
+| 4 | `08:01:16` | `ride_requested` | `r3` | `161 → 161` | Bucket `08:01:15` (#1). Cách `r1` **522.6m** (> 500m) → **không ghép**, đi solo (`150s`). |
+| 5 | `08:01:18` | `ride_requested` | `r4` | `161 → 161` | Bucket `08:01:15` (#2). Tổng req đạt **4 > baseline 3.0** → **kích hoạt Baseline Alert**. |
+| 6 | `08:01:20` | `ride_requested` | `r5` | `161 → 161` | Bucket `08:01:15` (#3). Đã vượt baseline trước đó → **không bắn lại** Baseline Alert. |
+| 7 | `08:01:22` | `ride_requested` | `r6` | `161 → 161` | Bucket `08:01:15` (#4). |
+| 8 | `08:01:24` | `ride_requested` | `r7` | `161 → 161` | Bucket `08:01:15` (#5). |
+| 9 | `08:01:26` | `ride_requested` | `r8` | `161 → 161` | Bucket `08:01:15` (#6). Bucket đạt **6 req** (`> 2×2` và `> 5`) → **đủ điều kiện Spike 15s**. |
+| 10 | `08:01:30` | `pickup_completed` | `t-solo-3` (`r3`) | `161` | Đón riêng 1 khách `r3` → tính **1 pickup**, **0 shared**. |
+| 11 | `08:02:00` | `ride_requested` | `r9` | `161 → 161` | Đẩy tiến độ vượt `08:01:30 + 15s grace` → **kích hoạt S1 phát Spike Alert**. |
 | 12 | `08:03:12` | `dropoff_completed` | `t-shared-1` (`r1`) | `161` | Trả khách đầu (`08:01:12 + 120s`) → chuyến chưa hoàn tất (còn `r2`). |
-| 13 | `08:04:12` | `dropoff_completed` | `t-shared-1` (`r2`) | `161` | Trả khách cuối (`08:01:12 + 180s`) → **`t-shared-1` hoàn tất** tại `08:04:12`, vùng `161`. |
-| 14 | `08:04:00` | `dropoff_completed` | `t-solo-3` (`r3`) | `161` | Trả `r3` (`08:01:30 + 150s`) → **`t-solo-3` hoàn tất** tại `08:04:00`, vùng `161`. |
+| 13 | `08:04:00` | `dropoff_completed` | `t-solo-3` (`r3`) | `161` | Trả `r3` (`08:01:30 + 150s`) → **`t-solo-3` hoàn tất** tại `08:04:00`, vùng `161`. |
+| 14 | `08:04:12` | `dropoff_completed` | `t-shared-1` (`r2`) | `161` | Trả khách cuối (`08:01:12 + 180s`) → **`t-shared-1` hoàn tất** tại `08:04:12`, vùng `161`. |
 | 15 | `08:15:00` | `ride_requested` | `r10` | `161 → 161` | **Biên nửa mở:** đúng `08:15:00` thuộc cửa sổ kế `[08:15, 08:30)`, **không tính vào `08:00–08:15`**. |
 
 *(Ghi chú: `r4..r9` chỉ phục vụ đẩy số đếm request để kích hoạt Baseline & Spike, `match_eligible = false` và không có pickup/dropoff trong cửa sổ này.)*
