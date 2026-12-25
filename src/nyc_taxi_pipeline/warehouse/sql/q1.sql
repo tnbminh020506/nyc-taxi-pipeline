@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS q1_spike_bucket (
     PRIMARY KEY (scope_id, replay_id, zone_id, start_at)
 );
 
-CREATE TABLE IF NOT EXISTS q1_spike_progress (
+CREATE TABLE IF NOT EXISTS q1_zone_spike_progress (
     scope_id text NOT NULL,
     replay_id text NOT NULL,
     zone_id int NOT NULL,

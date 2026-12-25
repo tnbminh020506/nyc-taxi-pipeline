@@ -1,0 +1,54 @@
+{
+  "case": "case-02",
+  "window": {
+    "start": "2025-01-20T08:00:00-05:00",
+    "end": "2025-01-20T08:15:00-05:00"
+  },
+  "admission_decisions": {
+    "accepted": 13,
+    "duplicate_event_id": 1,
+    "malformed_event": 1,
+    "late_after_final": 1
+  },
+  "alerts_from_s1": {
+    "zone_230_spike": {
+      "bucket_start": "2025-01-20T08:03:15-05:00",
+      "previous_count": 0,
+      "current_count": 6,
+      "ratio": null,
+      "reason": "increase_from_zero"
+    }
+  },
+  "window_counts_by_zone": {
+    "161": {
+      "request_count": 2,
+      "pickup_trip_count": 1,
+      "dropoff_request_count": 1,
+      "completed_trip_count": 1,
+      "shared_trip_count": 1
+    },
+    "230": {
+      "request_count": 7,
+      "pickup_trip_count": 0,
+      "dropoff_request_count": 1,
+      "completed_trip_count": 1,
+      "shared_trip_count": 0
+    },
+    "236": {
+      "request_count": 0,
+      "pickup_trip_count": 0,
+      "dropoff_request_count": 0,
+      "completed_trip_count": 0,
+      "shared_trip_count": 0
+    }
+  },
+  "global_counts": {
+    "request_count": 9,
+    "pickup_trip_count": 1,
+    "dropoff_request_count": 2,
+    "completed_trip_count": 1,
+    "shared_trip_count": 1
+  },
+  "wrong_member_dropoffs": ["intruder"],
+  "reconciliation_status": "equal"
+}

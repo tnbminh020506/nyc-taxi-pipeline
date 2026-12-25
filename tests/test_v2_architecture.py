@@ -165,3 +165,33 @@ def test_mermaid_diagram_edge_and_linkstyle_counts_match():
     for m in re.finditer(r"linkStyle\s+([0-9,]+)\s+", mermaid):
         styled.extend(int(i) for i in m.group(1).split(","))
     assert sorted(styled) == list(range(len(edges))), (len(edges), styled)
+
+
+def test_closewise_dashboard_assets_and_overview_endpoint():
+    import json
+    from urllib.request import ProxyHandler, build_opener
+
+    from nyc_taxi_pipeline.pipeline.service.api import start_server
+
+    server, thread = start_server(None, host="127.0.0.1", port=0, reads=None)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    opener = build_opener(ProxyHandler({}))
+    try:
+        with opener.open(f"{base}/", timeout=5) as resp:
+            assert resp.status == 200
+            assert "text/html" in resp.headers["Content-Type"]
+            html = resp.read().decode("utf-8")
+            assert "TaxiFlow V2" in html and "Pipeline Trends" in html
+        with opener.open(f"{base}/dashboard/styles.css", timeout=5) as resp:
+            assert resp.status == 200 and "text/css" in resp.headers["Content-Type"]
+        with opener.open(f"{base}/dashboard/app.js", timeout=5) as resp:
+            assert resp.status == 200 and "javascript" in resp.headers["Content-Type"]
+        with opener.open(f"{base}/api/dashboard/overview", timeout=5) as resp:
+            assert resp.status == 200
+            payload = json.loads(resp.read().decode("utf-8"))
+            assert payload["architecture"] == "v2-parallel"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+

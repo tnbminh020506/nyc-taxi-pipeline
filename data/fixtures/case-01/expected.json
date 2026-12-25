@@ -1,0 +1,38 @@
+{
+  "case": "case-01",
+  "window": {
+    "start": "2025-01-20T08:00:00-05:00",
+    "end": "2025-01-20T08:15:00-05:00"
+  },
+  "baseline": {
+    "zone_id": 161,
+    "slot_15m": 32,
+    "all_days_value": 3.0,
+    "same_weekday_value": 3.0,
+    "reference_windows": 2
+  },
+  "alerts_from_s1": {
+    "baseline_crossing_count": 1,
+    "baseline_triggered_at_request_count": 4,
+    "spike_count": 1,
+    "spike_bucket_start": "2025-01-20T08:01:15-05:00",
+    "spike_previous_count": 2,
+    "spike_current_count": 6,
+    "spike_ratio": 3.0,
+    "spike_reason": "ratio_threshold"
+  },
+  "h3_matching": {
+    "matched_pairs": [["r1", "r2"]],
+    "unmatched_due_to_radius_gt_500m": ["r3"]
+  },
+  "window_counts_zone_161": {
+    "request_count": 9,
+    "pickup_trip_count": 2,
+    "dropoff_request_count": 3,
+    "completed_trip_count": 2,
+    "shared_trip_count": 1
+  },
+  "serving_60m_zone_161_pickups": 2,
+  "next_window_0815_zone_161_requests": 1,
+  "reconciliation_status": "equal"
+}

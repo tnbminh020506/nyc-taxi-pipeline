@@ -177,7 +177,7 @@ def _evaluate_spikes(conn, store: ReplayStateStore, hyper: dict, spike_deltas: d
         int(r["zone_id"]): r["through_time"]
         for r in rows(
             conn,
-            "SELECT zone_id, through_time FROM q1_spike_progress WHERE scope_id=%s AND replay_id=%s AND zone_id=ANY(%s)",
+            "SELECT zone_id, through_time FROM q1_zone_spike_progress WHERE scope_id=%s AND replay_id=%s AND zone_id=ANY(%s)",
             (store.scope_id, store.replay_id, list(zones)),
         )
     }
@@ -185,11 +185,11 @@ def _evaluate_spikes(conn, store: ReplayStateStore, hyper: dict, spike_deltas: d
         execute_values(
             cur,
             """
-            INSERT INTO q1_spike_progress(scope_id, replay_id, zone_id, first_start, through_time)
+            INSERT INTO q1_zone_spike_progress(scope_id, replay_id, zone_id, first_start, through_time)
             VALUES %s
             ON CONFLICT (scope_id, replay_id, zone_id) DO UPDATE
-            SET first_start = least(q1_spike_progress.first_start, excluded.first_start),
-                through_time = greatest(q1_spike_progress.through_time, excluded.through_time)
+            SET first_start = least(q1_zone_spike_progress.first_start, excluded.first_start),
+                through_time = greatest(q1_zone_spike_progress.through_time, excluded.through_time)
             """,
             [(store.scope_id, store.replay_id, z, lo, hi) for z, (lo, hi) in sorted(zone_bounds.items())],
             page_size=1000,
@@ -198,7 +198,7 @@ def _evaluate_spikes(conn, store: ReplayStateStore, hyper: dict, spike_deltas: d
         int(r["zone_id"]): (r["first_start"], r["through_time"])
         for r in rows(
             conn,
-            "SELECT zone_id, first_start, through_time FROM q1_spike_progress WHERE scope_id=%s AND replay_id=%s AND zone_id=ANY(%s)",
+            "SELECT zone_id, first_start, through_time FROM q1_zone_spike_progress WHERE scope_id=%s AND replay_id=%s AND zone_id=ANY(%s)",
             (store.scope_id, store.replay_id, list(zones)),
         )
     }

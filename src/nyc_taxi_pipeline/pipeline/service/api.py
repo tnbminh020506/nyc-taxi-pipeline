@@ -67,6 +67,7 @@ import time
 import threading
 from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -431,6 +432,30 @@ def _read_route(parts: List[str]) -> Optional[Tuple[str, Tuple[str, ...], str]]:
     return None
 
 
+_DASHBOARD_DIR = Path(__file__).resolve().parent / "dashboard"
+_DASHBOARD_ASSETS = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/dashboard": ("index.html", "text/html; charset=utf-8"),
+    "/dashboard/": ("index.html", "text/html; charset=utf-8"),
+    "/dashboard/styles.css": ("styles.css", "text/css; charset=utf-8"),
+    "/dashboard/app.js": ("app.js", "application/javascript; charset=utf-8"),
+}
+
+
+def _latest_run_summary() -> Optional[Row]:
+    """Read the newest run summary.json from output/runs if present (best-effort)."""
+    runs_dir = Path(__file__).resolve().parents[4] / "output" / "runs"
+    if not runs_dir.is_dir():
+        return None
+    summaries = sorted(runs_dir.glob("*/summary.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for path in summaries[:3]:
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -> type:
     class Handler(BaseHTTPRequestHandler):
         server_version = "taxi-dispatch"
@@ -446,6 +471,18 @@ def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -
             self.log_message('"%s" %s latency_ms=%.2f', self.requestline, code, elapsed)
 
         def do_GET(self) -> None:
+            path = urlsplit(self.path).path
+            if path in _DASHBOARD_ASSETS:
+                filename, content_type = _DASHBOARD_ASSETS[path]
+                asset = _DASHBOARD_DIR / filename
+                if asset.is_file():
+                    data = asset.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
             self._serve(self._get)
 
         def do_POST(self) -> None:
@@ -492,6 +529,13 @@ def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -
             return service
 
         def _get(self) -> Row:
+            if self.path == "/api/dashboard/overview":
+                sim = getattr(self.server, "simulation", None)
+                return {
+                    "architecture": "v2-parallel",
+                    "simulation": sim.status() if sim else None,
+                    "latest_summary": _latest_run_summary(),
+                }
             if self.path == "/simulation/status" and getattr(self.server, "simulation", None):
                 return self.server.simulation.status()
             route = _read_route(urlsplit(self.path).path.split("/")[1:])
