@@ -36,9 +36,14 @@ def commands(config, path):
     for mode in ("events", "journal"):
         yield "archive_" + mode, ["run_event_archive.py", mode, *args]
     # V2: intake is embedded inside the Single-Writer Dispatch Service (api).
-    roles = ["q2", "outbox"]
-    if config["mode"] == "demo":
-        roles.extend(("pickup", "dropoff", "customer"))
+    # Fixture replays supply their own pickup/dropoff lifecycle events, so skip synthetic dispatch simulators
+    # while keeping `outbox` to drain `dispatch_state_outbox` rows written by the ride_requests trigger.
+    if config.get("replay", {}).get("fixture_path"):
+        roles = ["outbox"]
+    else:
+        roles = ["q2", "outbox"]
+        if config["mode"] == "demo":
+            roles.extend(("pickup", "dropoff", "customer"))
     for role in roles:
         yield role, ["run_dispatch_worker.py", "--role", role, *args]
     yield "api", ["run_api.py", "--dispatch", "--api-host", config["api"]["host"],

@@ -10,7 +10,7 @@
   "quarantined_reasons_expected": [
     "future_timestamp",
     "foreign_scope",
-    "malformed_json",
+    "malformed_event",
     "missing_timezone_offset"
   ],
   "duplicate_events_expected": 2,

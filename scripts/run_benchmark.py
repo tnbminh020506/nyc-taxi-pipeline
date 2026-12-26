@@ -211,9 +211,23 @@ def _compare_ground_truth(summary: dict[str, Any], expected_path: Path | None) -
     return (len(mismatches) == 0), mismatches
 
 
-def evaluate_run(run_dir: Path, *, expected_path: Path | None = None, compare_path: Path | None = None) -> dict[str, Any]:
+def evaluate_run(
+    run_dir: Path,
+    *,
+    expected_path: Path | None = None,
+    compare_path: Path | None = None,
+    exit_code: int | None = None,
+) -> dict[str, Any]:
     summary_path = run_dir / "summary.json"
-    summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.exists() else {}
+    summary_exists = summary_path.exists()
+    summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_exists else {}
+    if exit_code is None:
+        code_path = run_dir / "e2e_exit_code.txt"
+        if code_path.exists():
+            try:
+                exit_code = int(code_path.read_text(encoding="utf-8").strip())
+            except ValueError:
+                exit_code = None
     api = parse_api_metrics(run_dir)
     spark = parse_spark_metrics(run_dir)
     resources = parse_resource_metrics(run_dir)
@@ -229,7 +243,9 @@ def evaluate_run(run_dir: Path, *, expected_path: Path | None = None, compare_pa
 
     # 7 Scientific Dimensions (excluding Spike accuracy per specification)
     checks = {
-        "reconciliation_equal": reconcile_status == "equal" if reconcile_status is not None else None,
+        "summary_exists": summary_exists,
+        "e2e_exit_ok": (exit_code == 0) if exit_code is not None else None,
+        "reconciliation_equal": reconcile_status == "equal" if reconcile_status is not None else (False if not summary_exists else None),
         "ground_truth_match": gt_ok,
         "zero_restarts": restarts == 0,
         "zero_backlog": backlog_total == 0,
@@ -362,8 +378,9 @@ def run_docker_e2e(
         *(extra_args or []),
     ]
     print(f"[benchmark] Running: {' '.join(cmd)}", flush=True)
+    proc = None
     try:
-        subprocess.run(cmd, cwd=ROOT, check=False)
+        proc = subprocess.run(cmd, cwd=ROOT, check=False)
     finally:
         stop_event.set()
         sampler.join(timeout=5)
@@ -375,6 +392,10 @@ def run_docker_e2e(
     run_dir = RUNS_DIR / created[-1]
     if temp_res.exists():
         temp_res.replace(run_dir / "resources.jsonl")
+    if proc is not None:
+        (run_dir / "e2e_exit_code.txt").write_text(f"{proc.returncode}\n", encoding="utf-8")
+        if proc.returncode != 0:
+            print(f"[benchmark] e2e exited with non-zero code {proc.returncode}", file=sys.stderr)
     return run_dir
 
 

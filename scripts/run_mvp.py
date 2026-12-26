@@ -25,13 +25,23 @@ from nyc_taxi_pipeline.warehouse.connection import parse_iso_timestamp
 LOG = logging.getLogger(__name__)
 
 
+def _fixture_key(event: dict) -> bytes | None:
+    replay_id = event.get("replay_id")
+    entity_id = event.get("trip_id") or event.get("request_id") or event.get("event_id")
+    if isinstance(replay_id, str) and replay_id and isinstance(entity_id, str) and entity_id:
+        return json.dumps([replay_id, entity_id], separators=(",", ":")).encode("utf-8")
+    return None
+
+
 def _publish_fixture_replay(fixture_dir: Path, config, store, publisher, clock, stop, progress=None, until=None):
     """Replay events from a fixture's events.jsonl (including malformed/foreign/future edge-case lines)."""
     events_file = fixture_dir / "events.jsonl"
     if not events_file.exists():
         raise FileNotFoundError(f"Fixture events file not found: {events_file}")
     fixture_name = fixture_dir.name
+    ack_timeout = getattr(publisher, "ack_timeout_seconds", 30)
     count = 0
+    max_frontier = None
     for raw_line in events_file.read_text(encoding="utf-8").splitlines():
         if stop.is_set():
             break
@@ -42,7 +52,7 @@ def _publish_fixture_replay(fixture_dir: Path, config, store, publisher, clock, 
             event = json.loads(line)
         except ValueError:
             # Intentional malformed JSON edge case (e.g., case-07): send raw bytes to Kafka for Admission quarantine.
-            publisher.producer.send(publisher.topic, value=line.encode("utf-8")).get(timeout=30)
+            publisher.producer.send(publisher.topic, value=line.encode("utf-8")).get(timeout=ack_timeout)
             count += 1
             continue
         if isinstance(event, dict):
@@ -57,14 +67,22 @@ def _publish_fixture_replay(fixture_dir: Path, config, store, publisher, clock, 
                     ev_at = parse_iso_timestamp(event["event_at"])
                 except ValueError:
                     ev_at = None
-            # Pace normal events on the replay clock; send future outliers (> until + 1h) immediately for quarantine.
-            if ev_at is not None and (until is None or ev_at <= until + timedelta(hours=1)):
-                clock.wait_until(event["event_at"], stop=stop)
+            is_future_outlier = ev_at is not None and until is not None and ev_at > until + timedelta(hours=1)
+            # Advance replay frontier BEFORE waiting on clock so supervisor can transition WARMING_UP -> READY -> RUNNING.
+            if progress and ev_at is not None and not is_future_outlier:
+                capped = min(ev_at, until) if until is not None else ev_at
+                if max_frontier is None or capped > max_frontier:
+                    max_frontier = capped
+                    progress(capped)
+            # Pace normal events on the replay clock (clamping to `until` because SharedClock caps at `until`);
+            # send future outliers (> until + 1h) immediately for Admission quarantine.
+            if ev_at is not None and not is_future_outlier:
+                wait_target = min(ev_at, until) if until is not None else ev_at
+                clock.wait_until(wait_target, stop=stop)
                 if stop.is_set():
                     break
-            publisher.publish(event)
-            if progress and ev_at is not None and (until is None or ev_at <= until + timedelta(hours=1)):
-                progress(ev_at)
+            payload = json.dumps(event, ensure_ascii=False).encode("utf-8")
+            publisher.producer.send(publisher.topic, key=_fixture_key(event), value=payload).get(timeout=ack_timeout)
             count += 1
     return count
 
