@@ -1,0 +1,26 @@
+[
+  {
+    "day": "2025-01-13",
+    "zone_id": 161,
+    "slot_15m": 94,
+    "requests": 4
+  },
+  {
+    "day": "2025-01-13",
+    "zone_id": 161,
+    "slot_15m": 95,
+    "requests": 4
+  },
+  {
+    "day": "2025-01-14",
+    "zone_id": 161,
+    "slot_15m": 0,
+    "requests": 4
+  },
+  {
+    "day": "2025-01-14",
+    "zone_id": 161,
+    "slot_15m": 1,
+    "requests": 4
+  }
+]

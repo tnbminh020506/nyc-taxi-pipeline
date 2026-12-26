@@ -1,0 +1,25 @@
+{
+  "case": "case-04",
+  "workload": "W2-High-Volume-1s-Bursts",
+  "recommended_speed": 1,
+  "window": {
+    "start": "2025-01-20T08:00:00-05:00",
+    "end": "2025-01-20T08:15:00-05:00"
+  },
+  "total_events": 1201,
+  "global_window_counts": {
+    "request_count": 400,
+    "pickup_trip_count": 400,
+    "dropoff_request_count": 400,
+    "completed_trip_count": 400,
+    "shared_trip_count": 0
+  },
+  "per_zone_counts_161_to_170": {
+    "request_count": 40,
+    "pickup_trip_count": 40,
+    "dropoff_request_count": 40,
+    "completed_trip_count": 40,
+    "shared_trip_count": 0
+  },
+  "reconciliation_status": "equal"
+}

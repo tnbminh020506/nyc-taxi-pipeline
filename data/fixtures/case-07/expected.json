@@ -1,0 +1,33 @@
+{
+  "case": "case-07",
+  "workload": "W6-Late-OutOfOrder-Dirty-P04",
+  "recommended_speed": 1,
+  "window": {
+    "start": "2025-01-20T08:00:00-05:00",
+    "end": "2025-01-20T08:15:00-05:00"
+  },
+  "total_raw_lines": 15,
+  "quarantined_reasons_expected": [
+    "future_timestamp",
+    "foreign_scope",
+    "malformed_json",
+    "missing_timezone_offset"
+  ],
+  "duplicate_events_expected": 2,
+  "accepted_window_counts_zone_161": {
+    "request_count": 3,
+    "pickup_trip_count": 2,
+    "dropoff_request_count": 1,
+    "completed_trip_count": 1,
+    "shared_trip_count": 0
+  },
+  "accepted_window_counts_zone_162": {
+    "request_count": 0,
+    "pickup_trip_count": 0,
+    "dropoff_request_count": 1,
+    "completed_trip_count": 1,
+    "shared_trip_count": 0
+  },
+  "watermark_not_poisoned_r3_accepted": true,
+  "reconciliation_status": "equal"
+}

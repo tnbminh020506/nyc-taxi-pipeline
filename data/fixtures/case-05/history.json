@@ -1,0 +1,38 @@
+[
+  {
+    "day": "2025-01-13",
+    "zone_id": 161,
+    "slot_15m": 32,
+    "requests": 5
+  },
+  {
+    "day": "2025-01-13",
+    "zone_id": 161,
+    "slot_15m": 33,
+    "requests": 5
+  },
+  {
+    "day": "2025-01-13",
+    "zone_id": 161,
+    "slot_15m": 34,
+    "requests": 5
+  },
+  {
+    "day": "2025-01-13",
+    "zone_id": 161,
+    "slot_15m": 35,
+    "requests": 5
+  },
+  {
+    "day": "2025-01-13",
+    "zone_id": 161,
+    "slot_15m": 36,
+    "requests": 5
+  },
+  {
+    "day": "2025-01-13",
+    "zone_id": 161,
+    "slot_15m": 37,
+    "requests": 5
+  }
+]

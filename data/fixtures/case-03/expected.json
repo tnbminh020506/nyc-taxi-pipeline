@@ -1,0 +1,34 @@
+{
+  "case": "case-03",
+  "workload": "W1-Normal-Velocity-EdgeCases",
+  "recommended_speed": 1,
+  "window": {
+    "start": "2025-01-20T08:00:00-05:00",
+    "end": "2025-01-20T08:15:00-05:00"
+  },
+  "total_events": 126,
+  "window_counts_zone_161": {
+    "request_count": 52,
+    "pickup_trip_count": 26,
+    "dropoff_request_count": 5,
+    "completed_trip_count": 5,
+    "shared_trip_count": 21
+  },
+  "window_counts_zone_162": {
+    "request_count": 0,
+    "pickup_trip_count": 0,
+    "dropoff_request_count": 41,
+    "completed_trip_count": 21,
+    "shared_trip_count": 0
+  },
+  "window_counts_zone_163": {
+    "request_count": 0,
+    "pickup_trip_count": 0,
+    "dropoff_request_count": 1,
+    "completed_trip_count": 1,
+    "shared_trip_count": 0
+  },
+  "baseline_zone_161_all_days": 35.0,
+  "baseline_crossing_expected": true,
+  "reconciliation_status": "equal"
+}
