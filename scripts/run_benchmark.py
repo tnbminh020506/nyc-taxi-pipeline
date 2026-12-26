@@ -177,6 +177,40 @@ def sample_docker_resources(out_path: Path, stop_event: threading.Event, interva
         stop_event.wait(interval)
 
 
+def _compare_ground_truth(summary: dict[str, Any], expected_path: Path | None) -> tuple[bool | None, list[str]]:
+    """Compare run summary against a fixture's expected.json (excluding Spike accuracy)."""
+    if expected_path is None or not expected_path.exists():
+        return None, []
+    expected = json.loads(expected_path.read_text(encoding="utf-8"))
+    mismatches: list[str] = []
+    last_win = summary.get("last_window") or {}
+    actual_reconcile = last_win.get("reconciliation_status")
+    exp_reconcile = expected.get("reconciliation_status") or expected.get("reconciliation_status_all_windows")
+    if exp_reconcile and actual_reconcile != exp_reconcile:
+        mismatches.append(f"reconciliation_status: actual={actual_reconcile!r} != expected={exp_reconcile!r}")
+
+    exp_global = expected.get("global_window_counts")
+    act_global = last_win.get("global") or {}
+    if exp_global and act_global:
+        for metric, exp_val in exp_global.items():
+            stream_key = f"stream_{metric}"
+            if stream_key in act_global and act_global[stream_key] != exp_val:
+                mismatches.append(f"{stream_key}: actual={act_global[stream_key]} != expected={exp_val}")
+
+    exp_reasons = expected.get("quarantined_reasons_expected")
+    if exp_reasons:
+        act_reasons = {
+            r.get("reason")
+            for r in summary.get("admission", [])
+            if r.get("decision") == "quarantined"
+        }
+        missing = [r for r in exp_reasons if r not in act_reasons]
+        if missing:
+            mismatches.append(f"missing quarantined reasons: {missing}")
+
+    return (len(mismatches) == 0), mismatches
+
+
 def evaluate_run(run_dir: Path, *, expected_path: Path | None = None, compare_path: Path | None = None) -> dict[str, Any]:
     summary_path = run_dir / "summary.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.exists() else {}
@@ -191,10 +225,12 @@ def evaluate_run(run_dir: Path, *, expected_path: Path | None = None, compare_pa
     backlog_total = sum(int(v) for v in backlog.values() if isinstance(v, (int, float)))
     last_win = summary.get("last_window") or {}
     reconcile_status = last_win.get("reconciliation_status")
+    gt_ok, gt_mismatches = _compare_ground_truth(summary, expected_path)
 
     # 7 Scientific Dimensions (excluding Spike accuracy per specification)
     checks = {
         "reconciliation_equal": reconcile_status == "equal" if reconcile_status is not None else None,
+        "ground_truth_match": gt_ok,
         "zero_restarts": restarts == 0,
         "zero_backlog": backlog_total == 0,
         "zero_http_5xx": api["http_5xx"] == 0,
@@ -234,6 +270,8 @@ def evaluate_run(run_dir: Path, *, expected_path: Path | None = None, compare_pa
             "5_resource": resources,
             "6_accuracy_excl_spike": {
                 "reconciliation_status": reconcile_status,
+                "ground_truth_match": gt_ok,
+                "ground_truth_mismatches": gt_mismatches,
                 "last_window_global": last_win.get("global"),
                 "admission_breakdown": summary.get("admission", []),
                 "expected_file": str(expected_path) if expected_path else None,
@@ -300,18 +338,27 @@ def render_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def run_docker_e2e(start_iso: str, duration_min: int, speed: float, *, extra_args: list[str] | None = None) -> Path | None:
+def run_docker_e2e(
+    start_iso: str,
+    duration_min: int,
+    speed: float,
+    *,
+    fixture: str | None = None,
+    extra_args: list[str] | None = None,
+) -> Path | None:
     before = {p.name for p in RUNS_DIR.iterdir() if p.is_dir()} if RUNS_DIR.exists() else set()
     stop_event = threading.Event()
     temp_res = RUNS_DIR / f"_tmp_resources_{int(time.time())}.jsonl"
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     sampler = threading.Thread(target=sample_docker_resources, args=(temp_res, stop_event, 10.0), daemon=True)
     sampler.start()
+    wall_seconds = max(1, int(round(duration_min * 60 / max(speed, 1e-6))))
     cmd = [
         "docker", "compose", "run", "--rm", "e2e",
         "--start", start_iso,
-        "--duration", str(duration_min),
+        "--duration", str(wall_seconds),
         "--speed", str(speed),
+        *(["--fixture", fixture] if fixture else []),
         *(extra_args or []),
     ]
     print(f"[benchmark] Running: {' '.join(cmd)}", flush=True)

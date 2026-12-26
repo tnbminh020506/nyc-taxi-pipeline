@@ -65,10 +65,18 @@ workloads:
     speed: 1
     dimensions: [scalability, accuracy, reliability]
 
-  overnight:
-    name: TLC 8-Hour Continuous Soak (speed=1x)
+  tlc-15m:
+    name: Real HDFS TLC Replay (1 Window = 15m)
     fixture: null
     start: "2025-01-20T08:00:00-05:00"
-    duration_minutes: 480
-    speed: 1
+    duration_minutes: 15
+    speed: 20
+    dimensions: [performance, throughput, resource, accuracy, reliability]
+
+  tlc-90m:
+    name: Real HDFS TLC Replay (6 Windows = 90m)
+    fixture: null
+    start: "2025-01-20T08:00:00-05:00"
+    duration_minutes: 90
+    speed: 20
     dimensions: [performance, throughput, scalability, stress, resource, accuracy, reliability]

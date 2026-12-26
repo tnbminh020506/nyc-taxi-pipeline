@@ -17,16 +17,22 @@ Thư mục này quản lý toàn bộ cấu hình, kịch bản chạy và kết
 | `W5` | Skewed (85%) | `data/fixtures/case-06` | `1x` | Data skew (85% tải dồn vào 1 vùng nóng `161`) |
 | `W6` | Late & Dirty (P04) | `data/fixtures/case-07` | `1x` | Out-of-order, trùng lặp, outlier `2099`, JSON lỗi |
 | `multiday` | Midnight Rollover | `data/fixtures/case-08` | `1x` | Qua mốc `00:00`, Batch 1 Ngày 2, Batch 3 `previous_day` |
-| `overnight` | TLC Soak 8 giờ | TLC `2025-01-20 08:00` | `1x` | Reliability, Resource (CPU/RAM), Scalability dài giờ |
+| `tlc-15m` | HDFS TLC thật (15p) | HDFS Parquet (`2025-01-20 08:00`) | `20x` | Kiểm chứng nhanh End-to-End trên dữ liệu thật |
+| `tlc-90m` | HDFS TLC thật (90p) | HDFS Parquet (`2025-01-20 08:00`) | `20x` | Scalability, Serving 60m, Batch 2 `K=4`, Resource trên dữ liệu thật |
 
 ## Cách chạy nhanh
 ```powershell
 # 1. Đảm bảo hạ tầng Docker đang chạy
 docker compose up -d
 
-# 2. Chạy một workload cụ thể (ví dụ overnight 8 giờ ở speed=1x)
-.\.venv\Scripts\python.exe benchmark/run.py --workload overnight
+# 2. Chạy trên bộ Fixture (so khớp tự động với expected.json)
+.\.venv\Scripts\python.exe benchmark/run.py --workload W1
+.\.venv\Scripts\python.exe benchmark/run.py --workload W2 --speed 10
 
-# 3. Phân tích một thư mục run đã có và lưu báo cáo vào benchmark/results/
+# 3. Chạy trên dữ liệu HDFS TLC thật
+.\.venv\Scripts\python.exe benchmark/run.py --workload tlc-15m
+.\.venv\Scripts\python.exe benchmark/run.py --workload tlc-90m --speed 20
+
+# 4. Phân tích một thư mục run đã có và lưu báo cáo vào benchmark/results/
 .\.venv\Scripts\python.exe benchmark/run.py --analyze output/runs/tlc-20261224-133839-f9301031
 ```

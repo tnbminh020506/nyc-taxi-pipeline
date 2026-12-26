@@ -1,6 +1,7 @@
 """Start and coordinate the V2 parallel NYC Taxi Pipeline (demo, live, or one-command E2E)."""
 
 import argparse
+import json
 import logging
 import math
 import sys
@@ -24,24 +25,74 @@ from nyc_taxi_pipeline.warehouse.connection import parse_iso_timestamp
 LOG = logging.getLogger(__name__)
 
 
+def _publish_fixture_replay(fixture_dir: Path, config, store, publisher, clock, stop, progress=None, until=None):
+    """Replay events from a fixture's events.jsonl (including malformed/foreign/future edge-case lines)."""
+    events_file = fixture_dir / "events.jsonl"
+    if not events_file.exists():
+        raise FileNotFoundError(f"Fixture events file not found: {events_file}")
+    fixture_name = fixture_dir.name
+    count = 0
+    for raw_line in events_file.read_text(encoding="utf-8").splitlines():
+        if stop.is_set():
+            break
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            # Intentional malformed JSON edge case (e.g., case-07): send raw bytes to Kafka for Admission quarantine.
+            publisher.producer.send(publisher.topic, value=line.encode("utf-8")).get(timeout=30)
+            count += 1
+            continue
+        if isinstance(event, dict):
+            # Rewrite scope/replay to this run's IDs, preserving intentional foreign_scope tests.
+            if event.get("scope_id") == fixture_name:
+                event["scope_id"] = store.scope_id
+            if event.get("replay_id") == fixture_name:
+                event["replay_id"] = store.replay_id
+            ev_at = None
+            if event.get("event_at"):
+                try:
+                    ev_at = parse_iso_timestamp(event["event_at"])
+                except ValueError:
+                    ev_at = None
+            # Pace normal events on the replay clock; send future outliers (> until + 1h) immediately for quarantine.
+            if ev_at is not None and (until is None or ev_at <= until + timedelta(hours=1)):
+                clock.wait_until(event["event_at"], stop=stop)
+                if stop.is_set():
+                    break
+            publisher.publish(event)
+            if progress and ev_at is not None and (until is None or ev_at <= until + timedelta(hours=1)):
+                progress(ev_at)
+            count += 1
+    return count
+
+
 def run_replay(config, store, clock, manifest_uri, stop, progress=None, until=None):
     if store.get("run", "replay_done"):
         return
+    fixture_path = config.get("replay", {}).get("fixture_path")
     with TaxiPublisher.from_config(config) as publisher, WebHDFS(config) as hdfs:
-        source = iter_requests(hdfs, manifest_uri, store.replay_id, store.scope_id,
-                               seed=config["replay"]["coordinate_seed"])
-        if progress:
-            from itertools import takewhile
-            if not publisher.producer.partitions_for(publisher.topic):
-                raise RuntimeError("Replay producer could not load the raw topic")
-            if until:
+        if progress and not publisher.producer.partitions_for(publisher.topic):
+            raise RuntimeError("Replay producer could not load the raw topic")
+        if fixture_path:
+            fdir = Path(fixture_path)
+            if not fdir.is_absolute():
+                fdir = ROOT / fdir
+            count = _publish_fixture_replay(fdir, config, store, publisher, clock, stop, progress=progress, until=until)
+        else:
+            source = iter_requests(hdfs, manifest_uri, store.replay_id, store.scope_id,
+                                   seed=config["replay"]["coordinate_seed"])
+            if progress and until:
+                from itertools import takewhile
                 source = takewhile(lambda e: parse_iso_timestamp(e["event_at"]) < until, source)
-        count = publish_replay(source, publisher, clock, stop=stop, progress=progress)
+            count = publish_replay(source, publisher, clock, stop=stop, progress=progress)
     if not stop.is_set():
         store.put("run", [("replay_done", {"request_count": count}, None, None)])
 
 
-def e2e_config(base, start, duration, speed):
+def e2e_config(base, start, duration, speed, *, fixture=None):
     """Give all workers the same replay bounds and fresh Kafka/warehouse identities."""
     config = load_config(base)
     if config.get("topology") != "parallel" or config.get("mode") != "demo":
@@ -69,11 +120,14 @@ def e2e_config(base, start, duration, speed):
         return {"range_start": left.isoformat(), "range_end": right.isoformat()}
 
     # Store only the overrides, never a copy of the base DSNs or secrets.
+    replay_cfg = {"scope_id": tag, "replay_id": tag}
+    if fixture is not None:
+        replay_cfg["fixture_path"] = str(fixture)
     settings = {
         "ingestion_config": str(base.resolve()), "workspace_root": str(config["_root"]),
         "datasets": {"history": interval(history, history + (last - first)), "replay": interval(start, end)},
         "clock": {"simulation_start": start.isoformat(), "speed": speed},
-        "replay": {"scope_id": tag, "replay_id": tag}, "baseline_scope_id": "history-" + tag,
+        "replay": replay_cfg, "baseline_scope_id": "history-" + tag,
         "kafka": {"topic": "raw." + tag, "accepted_topic": "accepted." + tag,
                   "state_topic": "state." + tag, "alerts_topic": "alerts." + tag},
         "archive": {"group_id": "archive." + tag},
@@ -101,6 +155,7 @@ def main(argv=None):
     parser.add_argument("--start", type=parse_iso_timestamp, help="E2E replay start, ISO 8601 with UTC offset")
     parser.add_argument("--duration", type=float, help="E2E wall seconds after READY (default 360)")
     parser.add_argument("--speed", type=float, help="E2E simulation speed (default 20)")
+    parser.add_argument("--fixture", type=Path, help="Optional fixture directory (e.g. data/fixtures/case-03) instead of TLC HDFS")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     for name in ("kafka", "py4j"):
@@ -111,7 +166,8 @@ def main(argv=None):
         try:
             args.config = e2e_config(args.config or ROOT / "configs/parallel.example.yaml", args.start,
                                      360 if args.duration is None else args.duration,
-                                     20 if args.speed is None else args.speed)
+                                     20 if args.speed is None else args.speed,
+                                     fixture=args.fixture)
         except (ValueError, OverflowError) as error:
             parser.error(str(error))
     elif not args.config or any(x is not None for x in (args.start, args.duration, args.speed)):

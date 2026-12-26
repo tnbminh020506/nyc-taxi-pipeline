@@ -46,11 +46,12 @@ def main(argv: list[str] | None = None) -> int:
         w = workloads[args.workload]
         speed = args.speed if args.speed is not None else w["speed"]
         duration = args.duration if args.duration is not None else w["duration_minutes"]
-        run_dir = RB.run_docker_e2e(w["start"], duration, speed)
+        fixture = w.get("fixture")
+        run_dir = RB.run_docker_e2e(w["start"], duration, speed, fixture=fixture)
         if run_dir is None:
             print("[benchmark] No new run directory detected.", file=sys.stderr)
             return 1
-        expected = (ROOT / w["fixture"] / "expected.json") if w.get("fixture") else None
+        expected = (ROOT / fixture / "expected.json") if fixture else None
         report = RB.evaluate_run(run_dir, expected_path=expected, compare_path=args.compare)
         _save_to_results(run_dir, f"{args.workload}_{run_dir.name}")
         print(RB.render_markdown(report))
