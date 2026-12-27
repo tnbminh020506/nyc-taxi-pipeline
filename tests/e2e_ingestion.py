@@ -1,5 +1,7 @@
 """Chính's end-to-end check. Default: real Docker HDFS/Kafka; --local: contract doubles.
 
+Use --reuse-services to run against already running Kafka and HDFS.
+
 Run from a clean Python 3.13 environment with requirements-ingestion.txt installed.
 The warehouse adapter below is a test double, not Bảo's PostgreSQL implementation.
 """
@@ -450,7 +452,7 @@ def archive_and_readback(consumer, store, root, topic, events):
     return snapshot["snapshot_uri"]
 
 
-def check_environment(local):
+def check_environment(local, *, manage_compose):
     if sys.version_info[:2] != (3, 13):
         raise RuntimeError("Use Python 3.13; see docs/ingestion-report.md")
     result = {"python": sys.version.split()[0], "services": "contract doubles" if local else "real HDFS/Kafka"}
@@ -460,9 +462,9 @@ def check_environment(local):
     if java:
         version = subprocess.run([java, "-version"], capture_output=True, text=True, check=True, timeout=10)
         result["java"] = (version.stdout + version.stderr).strip().splitlines()[0]
-    if not local:
-        if not re.search(r'version "17\.', result.get("java", "")):
-            raise RuntimeError("Set JAVA_HOME/PATH to JDK 17; see docs/ingestion-report.md")
+    if not local and not re.search(r'version "17\.', result.get("java", "")):
+        raise RuntimeError("Set JAVA_HOME/PATH to JDK 17; see docs/ingestion-report.md")
+    if manage_compose:
         if not shutil.which("docker"):
             raise RuntimeError("Docker with Compose v2 is missing; real HDFS/Kafka cannot run. See docs/ingestion-report.md")
         subprocess.run(["docker", "info"], check=True, capture_output=True, timeout=30)
@@ -498,10 +500,14 @@ def messaging(config, topic, local):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--local", action="store_true", help="Contract check with HTTP/Kafka doubles; not real-cluster acceptance")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--local", action="store_true", help="Contract check with HTTP/Kafka doubles")
+    mode.add_argument("--reuse-services", action="store_true",
+                      help="Use Kafka and HDFS endpoints from --config without starting or stopping Compose")
     parser.add_argument("--config", type=Path, default=ROOT / "configs/hdfs-v2.example.yaml")
     parser.add_argument("--report", type=Path, default=ROOT / "output/ingestion-e2e/report.json")
     args = parser.parse_args()
+    manage_compose = not (args.local or args.reuse_services)
     logging.basicConfig(level=logging.WARNING)
     logging.getLogger("kafka").setLevel(logging.ERROR)
     report = {"status": "running", "mode": "local_contract" if args.local else "real_services",
@@ -509,8 +515,8 @@ def main():
               "source": "deterministic local API and TLC Parquet fixtures", "modules": []}
     compose_commands = []
     try:
-        report["environment"] = check_environment(args.local)
-        if not args.local:
+        report["environment"] = check_environment(args.local, manage_compose=manage_compose)
+        if manage_compose:
             compose = ["docker", "compose", "-p", "taxi-ingestion-review-" + uuid.uuid4().hex[:8],
                        "-f", str(ROOT / "docker-compose.hdfs.yml"),
                        "-f", str(ROOT / "docker-compose.ingestion.yml")]
