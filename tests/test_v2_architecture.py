@@ -177,19 +177,254 @@ def test_closewise_dashboard_assets_and_overview_endpoint():
     base = f"http://127.0.0.1:{server.server_address[1]}"
     opener = build_opener(ProxyHandler({}))
     try:
-        with opener.open(f"{base}/", timeout=5) as resp:
-            assert resp.status == 200
-            assert "text/html" in resp.headers["Content-Type"]
-            html = resp.read().decode("utf-8")
-            assert "TaxiFlow V2" in html and "Pipeline Trends" in html
-        with opener.open(f"{base}/dashboard/styles.css", timeout=5) as resp:
-            assert resp.status == 200 and "text/css" in resp.headers["Content-Type"]
-        with opener.open(f"{base}/dashboard/app.js", timeout=5) as resp:
-            assert resp.status == 200 and "javascript" in resp.headers["Content-Type"]
-        with opener.open(f"{base}/api/dashboard/overview", timeout=5) as resp:
+        for path, ctype in (
+            ("/", "text/html"),
+            ("/dashboard/", "text/html"),
+            ("/dashboard/styles.css", "text/css"),
+            ("/styles.css", "text/css"),
+            ("/dashboard/app.js", "javascript"),
+            ("/app.js", "javascript"),
+        ):
+            with opener.open(f"{base}{path}", timeout=5) as resp:
+                assert resp.status == 200
+                assert ctype in resp.headers["Content-Type"]
+                assert resp.headers.get("Cache-Control") == "no-cache"
+                body = resp.read().decode("utf-8")
+                if ctype == "text/html":
+                    assert "TaxiFlow V2" in body and "Pipeline Trends" in body
+                    assert "onerror=" not in body
+        # Query string on overview endpoint must not 404
+        with opener.open(f"{base}/api/dashboard/overview?t=123", timeout=5) as resp:
             assert resp.status == 200
             payload = json.loads(resp.read().decode("utf-8"))
             assert payload["architecture"] == "v2-parallel"
+            assert payload["mode"] == "offline"
+            assert payload["live"] is None
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_dashboard_overview_wires_live_read_service_and_clock():
+    import json
+    from urllib.request import ProxyHandler, Request, build_opener
+
+    from nyc_taxi_pipeline.pipeline.service.api import ReadService, start_server
+
+    ws = datetime(2025, 1, 20, 13, 0, tzinfo=timezone.utc)
+    we = ws + timedelta(minutes=15)
+
+    class FakeLiveRepo:
+        def replay_scopes(self, replay_id):
+            return ["scope-live"] if replay_id == "replay-live-1" else []
+
+        def published_scopes(self):
+            return ["scope-live"]
+
+        def published_batch_runs(self, scope_id):
+            return [{
+                "scope_id": scope_id,
+                "batch_version": "b-001",
+                "cutoff": we,
+                "created_at": we,
+                "published_at": we + timedelta(seconds=12),
+                "publication_status": "published",
+                "b1_status": "staged",
+                "b2_status": "insufficient_data",
+                "b3_status": "staged",
+                "coverage": {"status": "confirmed"},
+                "global_counts": {
+                    "request_count": 12,
+                    "pickup_trip_count": 5,
+                    "dropoff_request_count": 4,
+                    "completed_trip_count": 3,
+                    "shared_trip_count": 1,
+                },
+            }]
+
+        def read_minute_counts(self, replay_id):
+            return [
+                {
+                    "zone_id": 161,
+                    "minute_start": ws + timedelta(minutes=1),
+                    "request_count": 7,
+                    "pickup_trip_count": 3,
+                    "dropoff_request_count": 2,
+                    "completed_trip_count": 2,
+                    "shared_trip_count": 1,
+                    "coverage": "confirmed",
+                    "is_final": True,
+                },
+                {
+                    "zone_id": 230,
+                    "minute_start": ws + timedelta(minutes=2),
+                    "request_count": 5,
+                    "pickup_trip_count": 2,
+                    "dropoff_request_count": 2,
+                    "completed_trip_count": 1,
+                    "shared_trip_count": 0,
+                    "coverage": "confirmed",
+                    "is_final": True,
+                },
+            ]
+
+        def read_reconciliation(self, scope_id, start):
+            return {
+                "scope_id": scope_id,
+                "window_start": start,
+                "batch_version": "b-001",
+                "reconciliation_status": "equal",
+                "global": {
+                    "batch_request_count": 12,
+                    "stream_request_count": 12,
+                    "delta_request_count": 0,
+                    "batch_pickup_trip_count": 5,
+                    "stream_pickup_trip_count": 5,
+                    "delta_pickup_trip_count": 0,
+                    "batch_dropoff_request_count": 4,
+                    "stream_dropoff_request_count": 4,
+                    "delta_dropoff_request_count": 0,
+                    "batch_completed_trip_count": 3,
+                    "stream_completed_trip_count": 3,
+                    "delta_completed_trip_count": 0,
+                    "batch_shared_trip_count": 1,
+                    "stream_shared_trip_count": 1,
+                    "delta_shared_trip_count": 0,
+                    "reconciliation_status": "equal",
+                    "reconciliation_reason": "exact_match",
+                },
+                "rows": [
+                    {
+                        "zone_id": 161,
+                        "zone_name": "Midtown Center",
+                        "borough": "Manhattan",
+                        "batch_request_count": 7,
+                        "stream_request_count": 7,
+                        "delta_request_count": 0,
+                        "batch_pickup_trip_count": 3,
+                        "stream_pickup_trip_count": 3,
+                        "delta_pickup_trip_count": 0,
+                        "batch_dropoff_request_count": 2,
+                        "stream_dropoff_request_count": 2,
+                        "delta_dropoff_request_count": 0,
+                        "batch_completed_trip_count": 2,
+                        "stream_completed_trip_count": 2,
+                        "delta_completed_trip_count": 0,
+                        "batch_shared_trip_count": 1,
+                        "stream_shared_trip_count": 1,
+                        "delta_shared_trip_count": 0,
+                        "reconciliation_status": "equal",
+                        "reconciliation_reason": "exact_match",
+                    },
+                    {
+                        "zone_id": 230,
+                        "zone_name": "Times Sq/Theatre District",
+                        "borough": "Manhattan",
+                        "batch_request_count": 5,
+                        "stream_request_count": 5,
+                        "delta_request_count": 0,
+                        "batch_pickup_trip_count": 2,
+                        "stream_pickup_trip_count": 2,
+                        "delta_pickup_trip_count": 0,
+                        "batch_dropoff_request_count": 2,
+                        "stream_dropoff_request_count": 2,
+                        "delta_dropoff_request_count": 0,
+                        "batch_completed_trip_count": 1,
+                        "stream_completed_trip_count": 1,
+                        "delta_completed_trip_count": 0,
+                        "batch_shared_trip_count": 0,
+                        "stream_shared_trip_count": 0,
+                        "delta_shared_trip_count": 0,
+                        "reconciliation_status": "equal",
+                        "reconciliation_reason": "exact_match",
+                    },
+                ],
+            }
+
+        def read_baseline_pair(self, scope_id, keys):
+            return {
+                (161, keys[0][1]): {"all_days_baseline_value": 4.5, "all_days_reference_windows": 3},
+                # Zone 230 deliberately has NULL baseline (no reference windows)
+                (230, keys[0][1]): {"all_days_baseline_value": None, "all_days_reference_windows": 0},
+            }
+
+        def read_alerts(self, replay_id, since):
+            return [{
+                "alert_id": "a-1",
+                "alert_type": "demand_spike_15s",
+                "zone_id": 161,
+                "bucket_start": (ws + timedelta(minutes=1)).isoformat(),
+                "bucket_end": (ws + timedelta(minutes=1, seconds=15)).isoformat(),
+                "previous_count": 2,
+                "current_count": 6,
+                "ratio": 3.0,
+                "reason": "ratio_threshold",
+            }]
+
+        def latest_daily_pickups(self, scope_id, day):
+            return (
+                {"batch_version": "b-001", "cutoff": we, "b3_status": "staged", "coverage": {"status": "confirmed"}},
+                [{"zone_id": 161, "average_pickup_trips": 3.0, "active_window_count": 1, "pickup_trip_sum": 3}],
+            )
+
+    class FakeClock:
+        def __init__(self):
+            self._state = {
+                "status": "READY",
+                "replay_id": "replay-live-1",
+                "speed": 10.0,
+                "simulation_at": we.isoformat(),
+                "now": we.isoformat(),
+            }
+
+        def status(self):
+            return dict(self._state)
+
+        def state(self):
+            return dict(self._state)
+
+        def command(self, action, **params):
+            if action == "speed":
+                self._state["speed"] = params["speed"]
+            elif action == "start":
+                self._state["status"] = "RUNNING"
+            return dict(self._state)
+
+    reads = ReadService(FakeLiveRepo(), replay_id="replay-live-1", scope_id="scope-live", live=True)
+    server, thread = start_server(None, host="127.0.0.1", port=0, reads=reads)
+    server.simulation = FakeClock()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    opener = build_opener(ProxyHandler({}))
+    try:
+        with opener.open(f"{base}/api/dashboard/overview?window_start=2025-01-20T13:00:00%2B00:00", timeout=5) as resp:
+            assert resp.status == 200
+            payload = json.loads(resp.read().decode("utf-8"))
+        assert payload["mode"] == "live"
+        # Must NOT leak unrelated disk summary.json into live replay
+        assert payload["latest_summary"] is None
+        live = payload["live"]
+        assert live["replay_id"] == "replay-live-1"
+        assert live["scope_id"] == "scope-live"
+        assert len(live["minutes_60m"]) == 2
+        assert live["traffic"]["zones"][0]["pickup_trip_count_60m"] == 3
+        assert live["reconciliation"]["reconciliation_status"] == "equal"
+        assert live["reconciliation"]["global"]["stream_request_count"] == 12
+        assert live["baselines"]["161"]["all_days"] == 4.5
+        assert live["baselines"]["230"]["all_days"] is None
+        assert len(live["alerts"]) == 1
+        assert live["daily_pickups"]["status"] == "available"
+        assert len(live["windows"]) == 1 and live["windows"][0]["seconds"] == 12.0
+
+        # Simulation endpoints work with query params too
+        req = Request(f"{base}/simulation/speed?src=ui", data=json.dumps({"speed": 20}).encode(),
+                      headers={"Content-Type": "application/json"}, method="POST")
+        with opener.open(req, timeout=5) as resp:
+            assert resp.status == 200
+            assert json.loads(resp.read().decode("utf-8"))["speed"] == 20
+        with opener.open(f"{base}/simulation/status?t=1", timeout=5) as resp:
+            assert resp.status == 200
+            assert json.loads(resp.read().decode("utf-8"))["speed"] == 20
     finally:
         server.shutdown()
         server.server_close()

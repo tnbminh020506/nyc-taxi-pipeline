@@ -65,7 +65,7 @@ from decimal import Decimal
 import logging
 import time
 import threading
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -439,13 +439,23 @@ _DASHBOARD_ASSETS = {
     "/dashboard/": ("index.html", "text/html; charset=utf-8"),
     "/dashboard/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/dashboard/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "application/javascript; charset=utf-8"),
 }
 
 
-def _latest_run_summary() -> Optional[Row]:
-    """Read the newest run summary.json from output/runs if present (best-effort)."""
+def _latest_run_summary(replay_id: Optional[str] = None) -> Optional[Row]:
+    """Read summary.json from output/runs. If replay_id is given, only match that exact replay."""
     runs_dir = Path(__file__).resolve().parents[4] / "output" / "runs"
     if not runs_dir.is_dir():
+        return None
+    if replay_id:
+        candidate = runs_dir / replay_id / "summary.json"
+        if candidate.is_file():
+            try:
+                return json.loads(candidate.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
         return None
     summaries = sorted(runs_dir.glob("*/summary.json"), key=lambda p: p.stat().st_mtime, reverse=True)
     for path in summaries[:3]:
@@ -454,6 +464,414 @@ def _latest_run_summary() -> Optional[Row]:
         except (OSError, ValueError):
             continue
     return None
+
+
+def _floor_window(instant: datetime) -> datetime:
+    utc = instant.astimezone(timezone.utc)
+    epoch = int(utc.timestamp())
+    return datetime.fromtimestamp(epoch - (epoch % WINDOW_SECONDS), tz=timezone.utc)
+
+
+def _as_datetime(value: Any) -> Optional[datetime]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value if value.utcoffset() is not None else value.replace(tzinfo=timezone.utc)
+    try:
+        return _instant("timestamp", str(value))
+    except M.DispatchError:
+        return None
+
+
+def _zone_metadata(reads: ReadService, zone_ids: Sequence[int]) -> Dict[int, Row]:
+    if not zone_ids:
+        return {}
+    store = getattr(reads.repository, "store", None)
+    dsn = getattr(store, "dsn", None)
+    if not dsn:
+        return {}
+    try:
+        from nyc_taxi_pipeline.warehouse.connection import transaction
+        from nyc_taxi_pipeline.warehouse.replay_state import rows as query_rows
+
+        with transaction(dsn) as conn:
+            found = query_rows(
+                conn,
+                """
+                SELECT zone_id,
+                       COALESCE(NULLIF(btrim(zone_name), ''), zone_id::TEXT) AS zone_name,
+                       COALESCE(NULLIF(btrim(borough), ''), 'Unknown') AS borough
+                FROM taxi_zones
+                WHERE zone_id = ANY(%s)
+                """,
+                (sorted({int(z) for z in zone_ids}),),
+            )
+        return {int(r["zone_id"]): {"zone_name": r["zone_name"], "borough": r["borough"]} for r in found}
+    except Exception:
+        return {}
+
+
+def _oltp_snapshot(server: Any, replay_id: Optional[str]) -> Optional[Row]:
+    """Best-effort read-only OLTP 3A status breakdown for the active replay."""
+    if not replay_id:
+        return None
+    dispatch_repo = getattr(server, "dispatch_repository", None)
+    store = getattr(dispatch_repo, "store", None)
+    dsn = getattr(store, "dsn", None)
+    if not dsn:
+        return None
+    try:
+        from nyc_taxi_pipeline.warehouse.connection import transaction
+        from nyc_taxi_pipeline.warehouse.replay_state import rows as query_rows
+
+        with transaction(dsn) as conn:
+            req_rows = query_rows(
+                conn,
+                """
+                SELECT status, count(*)::int AS total, coalesce(sum(extension_count), 0)::int AS extensions
+                FROM ride_requests WHERE replay_id = %s GROUP BY status ORDER BY status
+                """,
+                (replay_id,),
+            )
+            trip_rows = query_rows(
+                conn,
+                """
+                SELECT trip_mode, status, count(*)::int AS total
+                FROM trips WHERE replay_id = %s GROUP BY trip_mode, status ORDER BY trip_mode, status
+                """,
+                (replay_id,),
+            )
+            prop_rows = query_rows(
+                conn,
+                """
+                SELECT status, count(*)::int AS total
+                FROM match_proposals WHERE replay_id = %s GROUP BY status ORDER BY status
+                """,
+                (replay_id,),
+            )
+            backlog_state = query_rows(
+                conn,
+                "SELECT count(*)::int AS total FROM dispatch_state_outbox WHERE scope_id = %s",
+                (store.scope_id,),
+            )[0]["total"]
+            backlog_pickups = query_rows(
+                conn,
+                "SELECT count(*)::int AS total FROM pickup_outbox WHERE replay_id = %s AND status <> 'acked'",
+                (replay_id,),
+            )[0]["total"]
+        return {
+            "requests": req_rows,
+            "trips": trip_rows,
+            "proposals": prop_rows,
+            "backlog": {"state_outbox": backlog_state, "pickups": backlog_pickups},
+        }
+    except Exception:
+        return None
+
+
+def _dashboard_overview(server: Any, reads: Optional[ReadService], query: Mapping[str, List[str]]) -> Row:
+    sim = getattr(server, "simulation", None)
+    simulation = sim.status() if sim else None
+
+    if reads is None:
+        return {
+            "architecture": "v2-parallel",
+            "mode": "offline",
+            "simulation": simulation,
+            "latest_summary": _latest_run_summary(),
+            "live": None,
+        }
+
+    try:
+        reads._fresh()
+    except Exception:
+        log.debug("Dashboard refresh skipped", exc_info=True)
+
+    replay_id = (query.get("replay_id") or [None])[0] or reads.replay_id or (simulation or {}).get("replay_id")
+    scope_id = reads.scope_id
+    if not scope_id and replay_id:
+        try:
+            scope_id = reads._scope(replay_id)
+        except M.DispatchError:
+            scope_id = None
+    if not scope_id:
+        try:
+            scopes = reads.repository.published_scopes()
+            if len(scopes) == 1:
+                scope_id = scopes[0]
+        except Exception:
+            scope_id = None
+
+    batch_runs: List[Row] = []
+    if scope_id:
+        try:
+            batch_runs = list(reads.get_batch_runs(scope_id).get("batch_runs") or [])
+        except Exception:
+            batch_runs = []
+
+    raw_minutes: List[Row] = []
+    as_of = _as_datetime((query.get("as_of") or [None])[0])
+    if as_of is None and simulation:
+        as_of = _as_datetime(simulation.get("now") or simulation.get("simulation_at"))
+
+    if reads.live and replay_id:
+        try:
+            if as_of is not None and hasattr(reads.repository, "read_traffic_minutes"):
+                raw_minutes = list(reads.repository.read_traffic_minutes(replay_id, as_of))
+            elif hasattr(reads.repository, "read_minute_counts"):
+                raw_minutes = list(reads.repository.read_minute_counts(replay_id))
+        except Exception:
+            raw_minutes = []
+
+    if as_of is None:
+        latest_cutoffs = [dt for r in batch_runs if (dt := _as_datetime(r.get("cutoff"))) is not None]
+        latest_mins = [dt + timedelta(minutes=1) for r in raw_minutes if (dt := _as_datetime(r.get("minute_start"))) is not None]
+        candidates = latest_cutoffs + latest_mins
+        as_of = max(candidates) if candidates else datetime.now(timezone.utc)
+
+    # Filter minutes to rolling [as_of - 60m, as_of] for time-series charts
+    window_floor = as_of - timedelta(minutes=60)
+    minutes_by_ts: Dict[datetime, Row] = {}
+    for row in raw_minutes:
+        m_start = _as_datetime(row.get("minute_start"))
+        if m_start is None or m_start < window_floor or m_start > as_of:
+            continue
+        bucket = minutes_by_ts.setdefault(
+            m_start,
+            {
+                "minute_start": m_start,
+                "request_count": 0,
+                "pickup_trip_count": 0,
+                "dropoff_request_count": 0,
+                "completed_trip_count": 0,
+                "shared_trip_count": 0,
+                "is_final": True,
+            },
+        )
+        for metric in TV.MINUTE_COUNTS:
+            bucket[metric] += int(row.get(metric) or 0)
+        if not row.get("is_final", False):
+            bucket["is_final"] = False
+    minutes_series = [minutes_by_ts[ts] for ts in sorted(minutes_by_ts)]
+
+    # Build available 15-minute windows (published batch cutoffs + active window)
+    window_map: Dict[datetime, Row] = {}
+    for run in batch_runs:
+        cutoff = _as_datetime(run.get("cutoff"))
+        if cutoff is None:
+            continue
+        ws = cutoff - timedelta(seconds=WINDOW_SECONDS)
+        published_at = _as_datetime(run.get("published_at"))
+        created_at = _as_datetime(run.get("created_at"))
+        seconds = round((published_at - created_at).total_seconds(), 2) if (published_at and created_at) else None
+        window_map[ws] = {
+            "window_start": ws,
+            "window_end": cutoff,
+            "batch_version": run.get("batch_version"),
+            "publication_status": run.get("publication_status"),
+            "b1_status": run.get("b1_status"),
+            "b2_status": run.get("b2_status"),
+            "b3_status": run.get("b3_status"),
+            "coverage": run.get("coverage"),
+            "seconds": seconds,
+            "global_counts": run.get("global_counts"),
+        }
+    active_ws = _floor_window(as_of)
+    has_active_minute = any(
+        (m := _as_datetime(r.get("minute_start"))) is not None and m >= active_ws
+        for r in raw_minutes
+    )
+    if active_ws not in window_map and (not window_map or as_of > active_ws or has_active_minute):
+        window_map[active_ws] = {
+            "window_start": active_ws,
+            "window_end": active_ws + timedelta(seconds=WINDOW_SECONDS),
+            "batch_version": None,
+            "publication_status": "open",
+            "b1_status": None,
+            "b2_status": None,
+            "b3_status": None,
+            "coverage": None,
+            "seconds": None,
+            "global_counts": None,
+        }
+    windows = [window_map[ws] for ws in sorted(window_map)]
+
+    selected_ws = _as_datetime((query.get("window_start") or [None])[0])
+    if selected_ws is not None:
+        selected_ws = _floor_window(selected_ws)
+    elif batch_runs:
+        published_ws = [
+            _as_datetime(r.get("cutoff")) - timedelta(seconds=WINDOW_SECONDS)
+            for r in batch_runs
+            if _as_datetime(r.get("cutoff")) is not None
+        ]
+        selected_ws = max(published_ws) if published_ws else active_ws
+    else:
+        selected_ws = active_ws
+
+    # Serving View 60m
+    traffic = None
+    if reads.live and replay_id:
+        try:
+            traffic = reads.get_traffic(replay_id, as_of.isoformat())
+        except Exception:
+            traffic = None
+
+    # Reconciliation for selected 15m window
+    reconciliation = None
+    if reads.live and replay_id and selected_ws is not None:
+        try:
+            reconciliation = reads.get_reconciliation(replay_id, selected_ws.isoformat())
+        except Exception:
+            reconciliation = None
+
+    # Provisional fallback for open window if reconciliation has no rows yet
+    if (reconciliation is None or not reconciliation.get("rows")) and raw_minutes and selected_ws is not None:
+        selected_we = selected_ws + timedelta(seconds=WINDOW_SECONDS)
+        by_zone: Dict[int, Row] = {}
+        for row in raw_minutes:
+            m_start = _as_datetime(row.get("minute_start"))
+            if m_start is None or m_start < selected_ws or m_start >= selected_we:
+                continue
+            zid = int(row["zone_id"])
+            acc = by_zone.setdefault(
+                zid,
+                {
+                    "zone_id": zid,
+                    "zone_name": str(zid),
+                    "borough": "Unknown",
+                    "window_start": selected_ws,
+                    "window_end": selected_we,
+                    "batch_request_count": None,
+                    "batch_pickup_trip_count": None,
+                    "batch_dropoff_request_count": None,
+                    "batch_completed_trip_count": None,
+                    "batch_shared_trip_count": None,
+                    "stream_request_count": 0,
+                    "stream_pickup_trip_count": 0,
+                    "stream_dropoff_request_count": 0,
+                    "stream_completed_trip_count": 0,
+                    "stream_shared_trip_count": 0,
+                    "delta_request_count": None,
+                    "delta_pickup_trip_count": None,
+                    "delta_dropoff_request_count": None,
+                    "delta_completed_trip_count": None,
+                    "delta_shared_trip_count": None,
+                    "reconciliation_status": "pending",
+                    "reconciliation_reason": "window_open_or_awaiting_batch",
+                },
+            )
+            for metric in TV.MINUTE_COUNTS:
+                acc["stream_" + metric] += int(row.get(metric) or 0)
+        if by_zone:
+            zmeta = _zone_metadata(reads, list(by_zone))
+            for zid, acc in by_zone.items():
+                if zid in zmeta:
+                    acc["zone_name"] = zmeta[zid]["zone_name"]
+                    acc["borough"] = zmeta[zid]["borough"]
+            global_totals = {
+                "batch_request_count": None,
+                "stream_request_count": sum(r["stream_request_count"] for r in by_zone.values()),
+                "delta_request_count": None,
+                "batch_pickup_trip_count": None,
+                "stream_pickup_trip_count": sum(r["stream_pickup_trip_count"] for r in by_zone.values()),
+                "delta_pickup_trip_count": None,
+                "batch_dropoff_request_count": None,
+                "stream_dropoff_request_count": sum(r["stream_dropoff_request_count"] for r in by_zone.values()),
+                "delta_dropoff_request_count": None,
+                "batch_completed_trip_count": None,
+                "stream_completed_trip_count": None,
+                "delta_completed_trip_count": None,
+                "batch_shared_trip_count": None,
+                "stream_shared_trip_count": None,
+                "delta_shared_trip_count": None,
+                "reconciliation_status": "pending",
+                "reconciliation_reason": "awaiting_global_evidence",
+            }
+            reconciliation = {
+                "replay_id": replay_id,
+                "scope_id": scope_id,
+                "window_start": selected_ws,
+                "batch_version": None,
+                "global": global_totals,
+                "reconciliation_status": "pending",
+                "rows": [by_zone[z] for z in sorted(by_zone)],
+            }
+
+    # Enrich traffic zones with zone names/boroughs if available
+    all_zone_ids = set()
+    if traffic and traffic.get("zones"):
+        all_zone_ids.update(int(z["zone_id"]) for z in traffic["zones"] if z.get("zone_id") is not None)
+    if reconciliation and reconciliation.get("rows"):
+        all_zone_ids.update(int(r["zone_id"]) for r in reconciliation["rows"] if r.get("zone_id") is not None)
+    zmeta_all = _zone_metadata(reads, list(all_zone_ids))
+    if traffic and traffic.get("zones"):
+        for z in traffic["zones"]:
+            zid = int(z["zone_id"])
+            if zid in zmeta_all:
+                z.setdefault("zone_name", zmeta_all[zid]["zone_name"])
+                z.setdefault("borough", zmeta_all[zid]["borough"])
+
+    # Enrich baselines for observed zones at selected_ws
+    baselines_by_zone: Dict[str, Any] = {}
+    if all_zone_ids and selected_ws is not None and scope_id and hasattr(reads.repository, "read_baseline_pair"):
+        try:
+            b_scope = reads.baseline_scope_id or scope_id
+            local_ws = DA.new_york_time(selected_ws)
+            keys = [(zid, local_ws) for zid in sorted(all_zone_ids)]
+            pairs = reads.repository.read_baseline_pair(b_scope, keys) or {}
+            for zid in sorted(all_zone_ids):
+                pair = pairs.get((zid, local_ws), {})
+                if pair:
+                    baselines_by_zone[str(zid)] = {
+                        "all_days": pair.get("all_days_baseline_value"),
+                        "same_weekday": pair.get("same_weekday_baseline_value"),
+                        "all_days_reference_windows": pair.get("all_days_reference_windows"),
+                    }
+        except Exception:
+            baselines_by_zone = {}
+
+    # Alerts (last 24h up to as_of)
+    alerts: List[Row] = []
+    if reads.live and replay_id:
+        try:
+            since = as_of - timedelta(hours=24)
+            alerts = list(reads.get_alerts(replay_id, since.isoformat()).get("alerts") or [])
+        except Exception:
+            alerts = []
+
+    # Daily pickups (B3) for current NY business date
+    daily_pickups = None
+    if replay_id and scope_id:
+        try:
+            business_day = DA.new_york_time(as_of).date().isoformat()
+            daily_pickups = reads.get_daily_pickups(replay_id, business_day)
+        except Exception:
+            daily_pickups = None
+
+    oltp = _oltp_snapshot(server, replay_id)
+
+    return {
+        "architecture": "v2-parallel",
+        "mode": "live" if reads.live else "batch-only",
+        "simulation": simulation,
+        "latest_summary": _latest_run_summary(replay_id=replay_id),
+        "live": {
+            "replay_id": replay_id,
+            "scope_id": scope_id,
+            "as_of": as_of,
+            "selected_window_start": selected_ws,
+            "windows": windows,
+            "minutes_60m": minutes_series,
+            "traffic": traffic,
+            "reconciliation": reconciliation,
+            "baselines": baselines_by_zone,
+            "alerts": alerts,
+            "daily_pickups": daily_pickups,
+            "batch_runs": batch_runs,
+            "oltp": oltp,
+        },
+    }
 
 
 def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -> type:
@@ -470,19 +888,32 @@ def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -
             elapsed = (time.monotonic() - started) * 1000 if started else 0
             self.log_message('"%s" %s latency_ms=%.2f', self.requestline, code, elapsed)
 
-        def do_GET(self) -> None:
+        def _send_asset(self, head_only: bool = False) -> bool:
             path = urlsplit(self.path).path
-            if path in _DASHBOARD_ASSETS:
-                filename, content_type = _DASHBOARD_ASSETS[path]
-                asset = _DASHBOARD_DIR / filename
-                if asset.is_file():
-                    data = asset.read_bytes()
-                    self.send_response(200)
-                    self.send_header("Content-Type", content_type)
-                    self.send_header("Content-Length", str(len(data)))
-                    self.end_headers()
-                    self.wfile.write(data)
-                    return
+            if path not in _DASHBOARD_ASSETS:
+                return False
+            filename, content_type = _DASHBOARD_ASSETS[path]
+            asset = _DASHBOARD_DIR / filename
+            if not asset.is_file():
+                return False
+            data = asset.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            if not head_only:
+                self.wfile.write(data)
+            return True
+
+        def do_HEAD(self) -> None:
+            if not self._send_asset(head_only=True):
+                self.send_response(404)
+                self.end_headers()
+
+        def do_GET(self) -> None:
+            if self._send_asset(head_only=False):
+                return
             self._serve(self._get)
 
         def do_POST(self) -> None:
@@ -529,16 +960,14 @@ def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -
             return service
 
         def _get(self) -> Row:
-            if self.path == "/api/dashboard/overview":
-                sim = getattr(self.server, "simulation", None)
-                return {
-                    "architecture": "v2-parallel",
-                    "simulation": sim.status() if sim else None,
-                    "latest_summary": _latest_run_summary(),
-                }
-            if self.path == "/simulation/status" and getattr(self.server, "simulation", None):
+            split = urlsplit(self.path)
+            path = split.path
+            if path == "/api/dashboard/overview":
+                query = parse_qs(split.query, keep_blank_values=True)
+                return _dashboard_overview(self.server, reads, query)
+            if path == "/simulation/status" and getattr(self.server, "simulation", None):
                 return self.server.simulation.status()
-            route = _read_route(urlsplit(self.path).path.split("/")[1:])
+            route = _read_route(path.split("/")[1:])
             if route is not None:
                 return self._read(route)
             replay_id, kind, item, action = self._path()
@@ -549,11 +978,12 @@ def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -
             return getattr(self._dispatch(), _GET[kind])(replay_id, item)
 
         def _post(self) -> Row:
+            path = urlsplit(self.path).path
             control = getattr(self.server, "simulation", None)
-            if self.path.startswith("/simulation/"):
+            if path.startswith("/simulation/"):
                 if not control:
                     raise _HttpError(404, "not_available", "Simulation control is not available in live mode")
-                action = self.path[len("/simulation/"):]
+                action = path[len("/simulation/"):]
                 if action not in ("start", "pause", "resume", "speed", "stop"):
                     raise _HttpError(404, M.NOT_FOUND, "Unknown simulation command")
                 body = self._body() if self.headers.get("Content-Length", "0") != "0" else {}
@@ -568,7 +998,7 @@ def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -
             if control and control.state()["status"] not in ("RUNNING", "STOPPING"):
                 raise _HttpError(409, M.INVALID_STATE, "Simulation is not running")
             body = self._body()  # đọc hết thân trước khi trả lỗi đường dẫn
-            if _read_route(urlsplit(self.path).path.split("/")[1:]) is not None:
+            if _read_route(path.split("/")[1:]) is not None:
                 raise _HttpError(405, "method_not_allowed", "đường dẫn này chỉ nhận GET")
             replay_id, kind, item, action = self._path()
             if action is None:

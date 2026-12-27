@@ -132,8 +132,14 @@ def write_summary(directory, ops, analytics, clock, failures, elapsed):
         """, (ops.scope_id, ops.replay_id))
     published = [b for b in summary["batches"] if b["publication_status"] == "published"]
     if published:
-        start = published[-1]["cutoff"] - WINDOW
-        result = StreamRepository(analytics, None).read_reconciliation(ops.scope_id, start)
+        repository = StreamRepository(analytics, None)
+        statuses = {}
+        for batch in published:
+            cutoff = batch["cutoff"]
+            if cutoff not in statuses:
+                result = repository.read_reconciliation(ops.scope_id, cutoff - WINDOW)
+                statuses[cutoff] = result["reconciliation_status"]
+            batch["reconciliation_status"] = statuses[cutoff]
         summary["last_window"] = {k: result[k] for k in ("window_start", "reconciliation_status", "global")}
     (directory / "summary.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
     LOG.info("Requests %s, trips %s, backlog %s", summary["requests"], summary["trips"], summary["backlog"])

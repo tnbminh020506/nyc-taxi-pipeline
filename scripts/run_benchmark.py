@@ -185,16 +185,36 @@ def _compare_ground_truth(summary: dict[str, Any], expected_path: Path | None) -
     mismatches: list[str] = []
     last_win = summary.get("last_window") or {}
     actual_reconcile = last_win.get("reconciliation_status")
-    exp_reconcile = expected.get("reconciliation_status") or expected.get("reconciliation_status_all_windows")
+    all_windows = expected.get("reconciliation_status_all_windows")
+    exp_reconcile = expected.get("reconciliation_status") or all_windows
     if exp_reconcile and actual_reconcile != exp_reconcile:
         mismatches.append(f"reconciliation_status: actual={actual_reconcile!r} != expected={exp_reconcile!r}")
 
+    if all_windows or "windows_count" in expected:
+        cutoffs = set()
+        for batch in summary.get("batches", []):
+            if batch.get("publication_status") != "published":
+                continue
+            cutoff = batch.get("cutoff")
+            if not cutoff:
+                mismatches.append("published batch missing cutoff")
+                continue
+            cutoffs.add(cutoff)
+            status = batch.get("reconciliation_status")
+            if all_windows and status != all_windows:
+                mismatches.append(f"{cutoff}: reconciliation_status={status!r} != expected={all_windows!r}")
+        count = expected.get("windows_count")
+        if count is not None and len(cutoffs) != count:
+            mismatches.append(f"windows_count: actual={len(cutoffs)} != expected={count}")
+
     exp_global = expected.get("global_window_counts")
     act_global = last_win.get("global") or {}
-    if exp_global and act_global:
+    if exp_global:
         for metric, exp_val in exp_global.items():
             stream_key = f"stream_{metric}"
-            if stream_key in act_global and act_global[stream_key] != exp_val:
+            if stream_key not in act_global:
+                mismatches.append(f"missing {stream_key}: expected={exp_val}")
+            elif act_global[stream_key] != exp_val:
                 mismatches.append(f"{stream_key}: actual={act_global[stream_key]} != expected={exp_val}")
 
     exp_reasons = expected.get("quarantined_reasons_expected")

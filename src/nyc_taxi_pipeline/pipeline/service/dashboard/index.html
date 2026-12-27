@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/dashboard/styles.css" onerror="this.href='styles.css'" />
+  <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -38,35 +38,35 @@
           <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
           </svg>
-          <input type="text" id="globalSearch" placeholder="Search zones, trips..." autocomplete="off" />
-          <kbd class="kbd-chip">⌘K</kbd>
+          <input type="text" id="globalSearch" placeholder="Search zones, boroughs..." autocomplete="off" aria-label="Search zones and boroughs" />
+          <kbd class="kbd-chip" id="kbdShortcut">Ctrl+K</kbd>
         </div>
 
         <nav class="nav-groups" aria-label="Main Navigation">
           <div class="nav-group">
             <div class="nav-group-label">GENERAL</div>
-            <button class="nav-item active" data-view="dashboard">
+            <button class="nav-item active" data-view="dashboard" title="Dashboard" aria-label="Dashboard">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>
                 <rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
               </svg>
               <span>Dashboard</span>
             </button>
-            <button class="nav-item" data-view="traffic">
+            <button class="nav-item" data-view="traffic" title="Serving View 60m" aria-label="Serving View 60m">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
               </svg>
               <span>Serving View 60m</span>
             </button>
-            <button class="nav-item" data-view="alerts">
+            <button class="nav-item" data-view="alerts" title="S1 Alerts & Spikes" aria-label="S1 Alerts and Spikes">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
                 <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
               </svg>
               <span>S1 Alerts &amp; Spikes</span>
-              <span class="nav-badge" id="navAlertCount">2</span>
+              <span class="nav-badge" id="navAlertCount">0</span>
             </button>
-            <button class="nav-item" data-view="reconcile">
+            <button class="nav-item" data-view="reconcile" title="Reconciliation" aria-label="Reconciliation">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/>
               </svg>
@@ -76,19 +76,19 @@
 
           <div class="nav-group">
             <div class="nav-group-label">ARCHITECTURE V2</div>
-            <button class="nav-item" data-view="matching">
+            <button class="nav-item" data-view="matching" title="H3 RAM Matching" aria-label="H3 RAM Matching">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <polygon points="12 2 21 7 21 17 12 22 3 17 3 7 12 2"/>
               </svg>
               <span>H3 RAM Matching</span>
             </button>
-            <button class="nav-item" data-view="batches">
+            <button class="nav-item" data-view="batches" title="Batch 15m Runs" aria-label="Batch 15m Runs">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
               </svg>
               <span>Batch 15m Runs</span>
             </button>
-            <button class="nav-item" data-view="storage">
+            <button class="nav-item" data-view="storage" title="OLTP 3A / OLAP 3B" aria-label="OLTP 3A and OLAP 3B">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>
                 <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>
@@ -100,7 +100,7 @@
       </div>
 
       <div class="sidebar-bottom">
-        <!-- Closewise-style Floating Promo / Simulation Control Card -->
+        <!-- Simulation Control Card -->
         <div class="promo-card" id="simCard">
           <div class="promo-header">
             <div class="promo-icons">
@@ -108,7 +108,7 @@
               <span class="mini-orb orb-cyan">S2</span>
               <span class="mini-orb orb-dark">H3</span>
             </div>
-            <button class="promo-close" id="dismissPromo" aria-label="Dismiss">&times;</button>
+            <button class="promo-close" id="dismissPromo" title="Minimize clock card" aria-label="Minimize clock card">&minus;</button>
           </div>
           <div class="promo-title-row">
             <span class="promo-title">Simulation Clock</span>
@@ -116,16 +116,21 @@
           </div>
           <p class="promo-desc">
             <span class="mono" id="simClockReadout">2025-01-20 08:15 EST</span><br/>
-            Speed <span class="mono" id="simSpeedReadout">20x</span> · Zero DB Poll V2
+            Speed <span class="mono" id="simSpeedReadout">20x</span> &middot; America/New_York
           </p>
           <button class="btn-violet-full" id="simActionBtn">
             <span id="simActionLabel">Control Simulation &rarr;</span>
           </button>
         </div>
 
+        <button class="restore-sim-btn" id="restoreSimBtn" hidden>
+          <span class="pill-solid-violet" id="simMiniBadge">READY</span>
+          <span class="mono" id="simMiniClock">08:15 EST</span>
+        </button>
+
         <div class="nav-group system-group">
           <div class="nav-group-label">SYSTEM</div>
-          <button class="nav-item" id="refreshBtn">
+          <button class="nav-item" id="refreshBtn" title="Sync Live API" aria-label="Sync Live API">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
             </svg>
@@ -137,11 +142,9 @@
           <div class="user-avatar">NY</div>
           <div class="user-meta">
             <div class="user-name">NYC Taxi Cluster</div>
-            <div class="user-email mono" id="connectionMode">live · 3A+3B</div>
+            <div class="user-email mono" id="connectionMode">connecting...</div>
           </div>
-          <svg class="chevron-muted" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="7 15 12 20 17 15"/><polyline points="7 9 12 4 17 9"/>
-          </svg>
+          <span class="conn-dot" id="connDot" title="Connection status"></span>
         </div>
       </div>
     </aside>
@@ -151,9 +154,12 @@
       <!-- Topbar -->
       <header class="topbar">
         <div class="topbar-left">
-          <h1 class="page-title" id="pageTitle">Dashboard</h1>
+          <div class="title-row">
+            <h1 class="page-title" id="pageTitle">Dashboard</h1>
+            <span class="mode-badge mono" id="modeBadge">SNAPSHOT</span>
+          </div>
           <p class="page-subtitle" id="pageSubtitle">
-            vs. historical baseline B1 &middot; <span class="mono" id="lastUpdated">Updated just now</span>
+            Loading pipeline status...
           </p>
         </div>
         <div class="topbar-right">
@@ -163,7 +169,7 @@
               <line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
             </svg>
             <select id="replaySelect" aria-label="Select Replay Session">
-              <option value="tlc-20261224-133839-f9301031">tlc-20261224 (08:00–08:15)</option>
+              <option value="tlc-20261224-133839-f9301031">Snapshot: tlc-20261224 (08:00–08:15)</option>
               <option value="case-01">Fixture: case-01 (Baseline+Spike)</option>
               <option value="case-02">Fixture: case-02 (W09 Edge Cases)</option>
             </select>
@@ -174,17 +180,14 @@
             </svg>
             <select id="boroughSelect" aria-label="Filter Borough">
               <option value="ALL">All boroughs</option>
-              <option value="Manhattan">Manhattan</option>
-              <option value="Queens">Queens</option>
-              <option value="Brooklyn">Brooklyn</option>
             </select>
           </div>
-          <button class="btn-icon-outline" id="bellBtn" title="Alerts" aria-label="Alerts">
+          <button class="btn-icon-outline" id="bellBtn" title="Filter to alerting zones" aria-label="Filter to alerting zones">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
               <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
             </svg>
-            <span class="bell-dot" id="bellDot"></span>
+            <span class="bell-dot" id="bellDot" hidden></span>
           </button>
           <button class="btn-outline" id="exportBtn">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -194,30 +197,30 @@
             <span>Export</span>
           </button>
           <button class="btn-primary-pill" id="openModalBtn">
-            <span>+ Simulate event</span>
+            <span>Clock &amp; Controls</span>
           </button>
         </div>
       </header>
 
       <!-- ==================== ROW 1: 4-COLUMN KPI STRIP ==================== -->
       <section class="kpi-grid" aria-label="Key Performance Indicators">
-        <!-- Card 1 (Dark Inverted Signature Closewise Featured Card) -->
+        <!-- Card 1 (Dark Inverted Featured Card) -->
         <article class="kpi-card kpi-card-dark" id="kpiRequestsCard">
           <div class="kpi-top">
             <div class="kpi-label-wrap">
-              <span class="kpi-icon-chip chip-dark">
+              <span class="kpi-icon-chip chip-dark" aria-hidden="true">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>
+                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
                 </svg>
               </span>
               <span class="kpi-title">Demand Requests (15m)</span>
             </div>
-            <span class="kpi-dots">&middot;&middot;&middot;</span>
+            <button class="kpi-dots-btn" data-jump="alerts" title="Open S1 Alerts view" aria-label="Open S1 Alerts view">&middot;&middot;&middot;</button>
           </div>
-          <div class="kpi-value mono" id="kpiRequests">484</div>
+          <div class="kpi-value mono" id="kpiRequests">—</div>
           <div class="kpi-footer">
-            <span class="delta-pill delta-green mono" id="kpiRequestsDelta">&uarr; 12.4%</span>
-            <span class="kpi-compare">vs B1 baseline avg</span>
+            <span class="delta-pill delta-green mono" id="kpiRequestsDelta">—</span>
+            <span class="kpi-compare" id="kpiRequestsCompare">vs B1 baseline</span>
           </div>
         </article>
 
@@ -225,7 +228,7 @@
         <article class="kpi-card">
           <div class="kpi-top">
             <div class="kpi-label-wrap">
-              <span class="kpi-icon-chip chip-lavender">
+              <span class="kpi-icon-chip chip-lavender" aria-hidden="true">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M5 17H3a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h14l4 4v4a2 2 0 0 1-2 2h-2"/>
                   <circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/>
@@ -233,12 +236,12 @@
               </span>
               <span class="kpi-title">Pickup Trips (60m)</span>
             </div>
-            <span class="kpi-dots">&middot;&middot;&middot;</span>
+            <button class="kpi-dots-btn" data-jump="traffic" title="Open Serving View 60m" aria-label="Open Serving View 60m">&middot;&middot;&middot;</button>
           </div>
-          <div class="kpi-value mono" id="kpiPickups">238</div>
+          <div class="kpi-value mono" id="kpiPickups">—</div>
           <div class="kpi-footer">
-            <span class="delta-pill delta-green mono" id="kpiPickupsDelta">&uarr; 8.1%</span>
-            <span class="kpi-compare">Serving View 60m</span>
+            <span class="delta-pill delta-green mono" id="kpiPickupsDelta">—</span>
+            <span class="kpi-compare" id="kpiPickupsCompare">Serving View 60m</span>
           </div>
         </article>
 
@@ -246,19 +249,19 @@
         <article class="kpi-card">
           <div class="kpi-top">
             <div class="kpi-label-wrap">
-              <span class="kpi-icon-chip chip-cyan">
+              <span class="kpi-icon-chip chip-cyan" aria-hidden="true">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <polyline points="20 6 9 17 4 12"/>
                 </svg>
               </span>
-              <span class="kpi-title">Completed Trips</span>
+              <span class="kpi-title">Completed Trips (15m)</span>
             </div>
-            <span class="kpi-dots">&middot;&middot;&middot;</span>
+            <button class="kpi-dots-btn" data-jump="matching" title="Open H3 Matching view" aria-label="Open H3 Matching view">&middot;&middot;&middot;</button>
           </div>
-          <div class="kpi-value mono" id="kpiCompleted">41</div>
+          <div class="kpi-value mono" id="kpiCompleted">—</div>
           <div class="kpi-footer">
-            <span class="delta-pill delta-amber mono" id="kpiCompletedDelta">0 delta</span>
-            <span class="kpi-compare">Timing Wheel RAM</span>
+            <span class="delta-pill delta-amber mono" id="kpiCompletedDelta">—</span>
+            <span class="kpi-compare" id="kpiCompletedCompare">15m global total</span>
           </div>
         </article>
 
@@ -266,7 +269,7 @@
         <article class="kpi-card">
           <div class="kpi-top">
             <div class="kpi-label-wrap">
-              <span class="kpi-icon-chip chip-emerald">
+              <span class="kpi-icon-chip chip-emerald" aria-hidden="true">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
                   <polyline points="22 4 12 14.01 9 11.01"/>
@@ -274,14 +277,26 @@
               </span>
               <span class="kpi-title">Batch–Stream Match</span>
             </div>
-            <span class="kpi-dots">&middot;&middot;&middot;</span>
+            <button class="kpi-dots-btn" data-jump="reconcile" title="Open Reconciliation view" aria-label="Open Reconciliation view">&middot;&middot;&middot;</button>
           </div>
-          <div class="kpi-value mono" id="kpiReconcileRate">100.0%</div>
+          <div class="kpi-value mono" id="kpiReconcileRate">—</div>
           <div class="kpi-footer">
-            <span class="delta-pill delta-green mono" id="kpiReconcileBadge">EXACT MATCH</span>
-            <span class="kpi-compare" id="kpiBatchTime">Batch 64.3s</span>
+            <span class="delta-pill delta-green mono" id="kpiReconcileBadge">PENDING</span>
+            <span class="kpi-compare" id="kpiBatchTime">Awaiting batch</span>
           </div>
         </article>
+      </section>
+
+      <!-- ==================== CONTEXTUAL DETAIL PANEL (ACTIVE FOR SIDEBAR SUB-VIEWS) ==================== -->
+      <section class="surface-card view-detail-card" id="viewDetailSection" hidden aria-label="View Detail Panel">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title" id="viewDetailTitle">Detail View</h2>
+            <div class="micro-caption" id="viewDetailSub">LIVE V2 READ SERVICE</div>
+          </div>
+          <button class="btn-outline" id="backToOverviewBtn">&larr; Overview</button>
+        </div>
+        <div id="viewDetailBody"></div>
       </section>
 
       <!-- ==================== ROW 2: ANALYTICS SPLIT (2:1) ==================== -->
@@ -305,27 +320,27 @@
                 <button class="seg-btn" data-range="60m">60M</button>
                 <button class="seg-btn" data-range="batch">BATCH</button>
               </div>
-              <div class="micro-caption">EVENTS / MINUTE &middot; SPARK S1 &amp; S2</div>
+              <div class="micro-caption" id="chartCaption">EVENTS / MINUTE &middot; SPARK S1 &amp; S2</div>
             </div>
           </div>
 
           <div class="chart-wrap" id="trendChartWrap">
-            <svg id="trendChartSvg" viewBox="0 0 760 250" preserveAspectRatio="none" role="img" aria-label="Pipeline Trends Chart"></svg>
+            <svg id="trendChartSvg" role="img" aria-label="Pipeline Trends Chart"></svg>
             <div class="chart-tooltip" id="chartTooltip" hidden></div>
           </div>
         </article>
 
-        <!-- Right Card: Activity Breakdown (Closewise Signature Segmented Bar + Hatched Block) -->
+        <!-- Right Card: Activity Breakdown (Mutually Exclusive Grain per Tab) -->
         <article class="surface-card breakdown-card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">Request Breakdown</h2>
-              <div class="micro-caption">OLTP 3A PURE B-TREE &middot; STATUS MIX</div>
+              <h2 class="card-title" id="breakdownTitle">Request Breakdown</h2>
+              <div class="micro-caption" id="breakdownCaption">OLTP 3A PURE B-TREE &middot; STATUS MIX</div>
             </div>
             <div class="segmented" id="breakdownTabs">
               <button class="seg-btn active" data-bmode="requests">REQ</button>
               <button class="seg-btn" data-bmode="trips">TRIP</button>
-              <button class="seg-btn" data-bmode="olap">Q1</button>
+              <button class="seg-btn" data-bmode="recon">RECON</button>
             </div>
           </div>
 
@@ -340,31 +355,33 @@
 
       <!-- ==================== ROW 3: OPERATIONAL SPLIT (2:1) ==================== -->
       <section class="split-grid" aria-label="Zone Reconciliation and Live Alert Timeline">
-        <!-- Left Wide Card: Recent Deals -> Zone Reconciliation Table -->
+        <!-- Left Wide Card: Zone Reconciliation Table -->
         <article class="surface-card table-card">
           <div class="card-header table-header-row">
             <div class="table-title-group">
               <h2 class="card-title">Zone Reconciliation</h2>
-              <span class="count-pill mono" id="zoneCountPill">8</span>
+              <span class="count-pill mono" id="zoneCountPill">0</span>
               <div class="segmented filter-tabs" id="tableFilterTabs">
-                <button class="seg-btn active" data-filter="all">All <span class="mono" id="tabAllCount">8</span></button>
-                <button class="seg-btn" data-filter="equal">Equal <span class="mono" id="tabEqualCount">6</span></button>
-                <button class="seg-btn" data-filter="alert">Alerting <span class="mono" id="tabAlertCount">2</span></button>
-                <button class="seg-btn" data-filter="zero">Zero <span class="mono" id="tabZeroCount">1</span></button>
+                <button class="seg-btn active" data-filter="all">All <span class="mono" id="tabAllCount">0</span></button>
+                <button class="seg-btn" data-filter="equal">Equal <span class="mono" id="tabEqualCount">0</span></button>
+                <button class="seg-btn" data-filter="alert">Alerting <span class="mono" id="tabAlertCount">0</span></button>
+                <button class="seg-btn" data-filter="pending">Pending <span class="mono" id="tabPendingCount">0</span></button>
+                <button class="seg-btn" data-filter="mismatch">Mismatch <span class="mono" id="tabMismatchCount">0</span></button>
+                <button class="seg-btn" data-filter="zero">Zero <span class="mono" id="tabZeroCount">0</span></button>
               </div>
             </div>
-            <button class="link-violet" id="viewAllZonesBtn">View all &rarr;</button>
+            <button class="link-violet" id="viewAllZonesBtn">Reset filters &rarr;</button>
           </div>
 
           <div class="table-scroll">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th class="col-check"><input type="checkbox" id="selectAllRows" aria-label="Select all zones" /></th>
+                  <th class="col-check"><input type="checkbox" id="selectAllRows" aria-label="Select all visible zones" /></th>
                   <th>ZONE / BOROUGH</th>
                   <th>REQUESTS (S1)</th>
                   <th>STAGE / STATUS</th>
-                  <th>COMPLETION RATE</th>
+                  <th>COMPLETION / BATCH</th>
                   <th class="col-right">DELTA (S&minus;B)</th>
                 </tr>
               </thead>
@@ -372,7 +389,7 @@
             </table>
           </div>
 
-          <!-- Bulk action floating bar (Closewise pattern) -->
+          <!-- Bulk action floating bar -->
           <div class="bulk-bar" id="bulkBar" hidden>
             <span class="mono"><strong id="bulkCount">0</strong> zones selected</span>
             <div class="bulk-actions">
@@ -382,21 +399,21 @@
           </div>
         </article>
 
-        <!-- Right Card: Client Meetings -> Window Calendar Strip & Live Alert Timeline -->
+        <!-- Right Card: Window Calendar Strip & Live Alert Timeline -->
         <article class="surface-card timeline-card">
           <div class="card-header">
             <div>
               <h2 class="card-title">Alerts &amp; Windows</h2>
-              <div class="micro-caption" id="timelineSub">S1 Baseline + Spike &middot; Jan 20, 2025</div>
+              <div class="micro-caption" id="timelineSub">S1 Baseline + Spike</div>
             </div>
             <div class="timeline-nav">
-              <button class="circle-btn" id="prevWinBtn" aria-label="Previous window">&lsaquo;</button>
-              <button class="circle-btn" id="nextWinBtn" aria-label="Next window">&rsaquo;</button>
-              <button class="circle-btn circle-violet" id="quickAddAlertBtn" title="Simulate alert" aria-label="Simulate alert">+</button>
+              <button class="circle-btn" id="prevWinBtn" title="Previous 15m window" aria-label="Previous 15m window">&lsaquo;</button>
+              <button class="circle-btn" id="nextWinBtn" title="Next 15m window" aria-label="Next 15m window">&rsaquo;</button>
+              <button class="circle-btn circle-violet" id="quickAddAlertBtn" title="Clock & Controls" aria-label="Clock and Controls">+</button>
             </div>
           </div>
 
-          <!-- 5-slot Window Calendar Strip (Active slot inverted black) -->
+          <!-- Window Calendar Strip -->
           <div class="window-strip" id="windowStrip"></div>
 
           <!-- Timeline Feed Cards -->
@@ -406,59 +423,69 @@
     </main>
   </div>
 
-  <!-- ==================== CLOSEWISE MODAL: SIMULATE EVENT / CLOCK ==================== -->
+  <!-- ==================== MODAL: SIMULATION CLOCK & LOCAL PREVIEW ==================== -->
   <div class="modal-backdrop" id="simModal" hidden>
     <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
       <div class="modal-header">
         <div>
-          <h3 class="modal-title" id="modalTitle">Simulate Event &amp; Clock Control</h3>
-          <p class="modal-sub">Inject a synthetic event or control the live V2 Simulation Clock API</p>
+          <h3 class="modal-title" id="modalTitle">Simulation Clock &amp; Controls</h3>
+          <p class="modal-sub" id="modalSub">Control the live V2 Simulation Clock API or test offline fixture previews</p>
         </div>
         <button class="modal-close" id="closeModalBtn" aria-label="Close">&times;</button>
       </div>
 
       <div class="modal-body">
         <div class="form-row">
-          <label class="form-label" for="modalZoneInput">Zone ID &amp; Name</label>
-          <select id="modalZoneInput" class="form-input">
-            <option value="161">161 — Midtown Center (Manhattan)</option>
-            <option value="230">230 — Times Sq/Theatre District (Manhattan)</option>
-            <option value="236">236 — Upper East Side North (Manhattan)</option>
-            <option value="138">138 — LaGuardia Airport (Queens)</option>
-          </select>
-        </div>
-
-        <div class="form-row">
-          <label class="form-label">Event Scenario</label>
-          <div class="pill-choice-group" id="scenarioChoices">
-            <button type="button" class="choice-pill active" data-scenario="spike">Spike 15s Burst (+6 req)</button>
-            <button type="button" class="choice-pill" data-scenario="shared">H3 Shared Pair (100m)</button>
-            <button type="button" class="choice-pill" data-scenario="baseline">Baseline Crossing</button>
-          </div>
-        </div>
-
-        <div class="form-row">
           <label class="form-label">Simulation Clock Command (Live API)</label>
           <div class="pill-choice-group" id="clockCommands">
             <button type="button" class="choice-pill" data-cmd="start">Start</button>
             <button type="button" class="choice-pill" data-cmd="pause">Pause</button>
             <button type="button" class="choice-pill" data-cmd="resume">Resume</button>
-            <button type="button" class="choice-pill" data-cmd="speed20">Speed 20x</button>
             <button type="button" class="choice-pill" data-cmd="stop">Stop</button>
           </div>
+        </div>
+
+        <div class="form-row">
+          <label class="form-label">Simulation Speed (Live API)</label>
+          <div class="pill-choice-group" id="speedCommands">
+            <button type="button" class="choice-pill" data-speed="1">1x</button>
+            <button type="button" class="choice-pill" data-speed="5">5x</button>
+            <button type="button" class="choice-pill" data-speed="10">10x</button>
+            <button type="button" class="choice-pill" data-speed="20">20x</button>
+            <button type="button" class="choice-pill" data-speed="60">60x</button>
+          </div>
+        </div>
+
+        <hr class="modal-divider" />
+
+        <div id="localPreviewSection">
+          <div class="form-row">
+            <label class="form-label" for="modalZoneInput">Local UI Preview Event (Offline / Fixture Only)</label>
+            <select id="modalZoneInput" class="form-input"></select>
+          </div>
+
+          <div class="form-row" style="margin-top: 10px;">
+            <label class="form-label">Preview Scenario</label>
+            <div class="pill-choice-group" id="scenarioChoices">
+              <button type="button" class="choice-pill active" data-scenario="spike">Spike 15s Burst (+6 req)</button>
+              <button type="button" class="choice-pill" data-scenario="shared">H3 Shared Pair (+1 trip)</button>
+              <button type="button" class="choice-pill" data-scenario="baseline">Baseline Crossing</button>
+            </div>
+          </div>
+          <p class="modal-note" id="previewNote" hidden>Local preview mutation is disabled while viewing a Live API dataset.</p>
         </div>
       </div>
 
       <div class="modal-footer">
-        <button class="btn-outline" id="cancelModalBtn">Cancel</button>
-        <button class="btn-primary-pill" id="applySimBtn">+ Apply to Dashboard</button>
+        <button class="btn-outline" id="cancelModalBtn">Close</button>
+        <button class="btn-primary-pill" id="applySimBtn">+ Apply Local Preview</button>
       </div>
     </div>
   </div>
 
   <!-- Toast Notification -->
-  <div class="toast" id="toast" hidden></div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/dashboard/app.js" onerror="const s=document.createElement('script');s.src='app.js';document.body.appendChild(s);"></script>
+  <script src="app.js" defer></script>
 </body>
 </html>
