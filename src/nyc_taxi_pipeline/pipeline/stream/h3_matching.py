@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
+import logging
 import math
 import time
 from collections import defaultdict, deque
@@ -16,6 +18,8 @@ from ...warehouse.matching_repository import haversine_meters
 from ...warehouse.replay_state import rows
 
 RADIUS_METERS = 500.0
+MAX_REQUEST_ID_LENGTH = 200
+LOG = logging.getLogger(__name__)
 
 
 def covered_cells(lat: float, lon: float) -> list[str]:
@@ -71,6 +75,10 @@ class InMemoryH3Matcher:
         self.queue: deque[str] = deque()
         self.queued: set[str] = set()
         self.retry_after: dict[str, float] = {}
+        self.parked: set[str] = set()
+        self.failed_pairs: dict[tuple[str, str], tuple[int, int]] = {}
+        self.awaiting_state: dict[str, int] = {}
+        self.api_pause_until = 0.0
         self._last_prune: float = time.monotonic()
 
     def _record_rejected_pair(self, a: str, b: str) -> None:
@@ -98,6 +106,7 @@ class InMemoryH3Matcher:
                     self._rejected_by_req.pop(other, None)
         self.queued.discard(request_id)
         self.retry_after.pop(request_id, None)
+        self.parked.discard(request_id)
 
     def prune_stale_versions(self, now_mono: float | None = None) -> int:
         """Evict version tombstones for non-active requests older than version_ttl_seconds."""
@@ -111,11 +120,18 @@ class InMemoryH3Matcher:
         for rid in stale:
             self._version_seen_at.pop(rid, None)
             self.versions.pop(rid, None)
+        self.failed_pairs = {
+            pair: versions for pair, versions in self.failed_pairs.items()
+            if tuple(self.versions.get(rid) for rid in pair) == versions
+        }
+        for rid in stale:
+            self.awaiting_state.pop(rid, None)
         self._last_prune = now_m
         return len(stale)
 
     def _enqueue(self, request_id: str) -> None:
-        if request_id not in self.queued:
+        if request_id in self.requests and request_id not in self.awaiting_state and request_id not in self.queued:
+            self.parked.discard(request_id)
             self.queued.add(request_id)
             self.queue.append(request_id)
 
@@ -146,10 +162,14 @@ class InMemoryH3Matcher:
             if kind != "request_state":
                 continue
             rid = event["request_id"]
+            if not isinstance(rid, str) or not rid.strip() or len(rid) > MAX_REQUEST_ID_LENGTH:
+                LOG.warning("Ignoring invalid ride request ID in Q2")
+                continue
             version = int(event["version"])
             if version <= self.versions.get(rid, 0):
                 continue
             self.versions[rid] = version
+            self.awaiting_state.pop(rid, None)
             self._version_seen_at[rid] = now_mono
             changed += 1
             coords = (
@@ -185,6 +205,11 @@ class InMemoryH3Matcher:
             self.cells[home].add(rid)
             self.retry_after.pop(rid, None)
             if enqueue:
+                if self.parked:
+                    for cell in covered_cells(p_lat, p_lon):
+                        for neighbor in self.cells.get(cell, ()):
+                            if neighbor in self.parked:
+                                self._enqueue(neighbor)
                 self._enqueue(rid)
         if now_mono - self._last_prune >= 60.0:
             self.prune_stale_versions(now_mono)
@@ -222,96 +247,116 @@ class InMemoryH3Matcher:
         )
         return self.apply_states(events, enqueue=enqueue)
 
-    def find_partner(self, request_id: str, now: datetime) -> dict | None:
-        """Pure CPU H3 + Haversine 500m search on RAM (0 DB calls, 0 PostGIS)."""
+    def _ranked_candidates(self, request_id: str, now: datetime):
         anchor = self.requests.get(request_id)
-        if anchor is None:
-            return None
-        now_dt = _as_dt(now)
-        if anchor["requested_at"] > now_dt or anchor["expires_at"] <= now_dt:
-            return None
-        best = None
-        best_key = None
+        if anchor is None or request_id in self.awaiting_state:
+            return
+        if anchor["requested_at"] > now or anchor["expires_at"] <= now:
+            return
         p_lat, p_lon = anchor["pickup_lat"], anchor["pickup_lon"]
         d_lat, d_lon = anchor["dropoff_lat"], anchor["dropoff_lon"]
         for cell in covered_cells(p_lat, p_lon):
             for cand_id in self.cells.get(cell, ()):
-                if cand_id == request_id:
+                if cand_id == request_id or cand_id in self.awaiting_state:
                     continue
-                if _pair_key(request_id, cand_id) in self.rejected_pairs:
+                pair = _pair_key(request_id, cand_id)
+                if pair in self.rejected_pairs:
                     continue
-                cand = self.requests.get(cand_id)
-                if cand is None:
+                failed_versions = self.failed_pairs.get(pair)
+                if failed_versions and failed_versions == (self.versions[pair[0]], self.versions[pair[1]]):
                     continue
-                if cand["requested_at"] > now_dt or cand["expires_at"] <= now_dt:
+                cand = self.requests[cand_id]
+                if cand["requested_at"] > now or cand["expires_at"] <= now:
                     continue
                 p_dist = haversine_meters(p_lat, p_lon, cand["pickup_lat"], cand["pickup_lon"])
                 if p_dist > self.radius_m:
                     continue
                 d_dist = haversine_meters(d_lat, d_lon, cand["dropoff_lat"], cand["dropoff_lon"])
-                if d_dist > self.radius_m:
-                    continue
-                rank = (cand["requested_at"], p_dist, d_dist, cand_id)
-                if best_key is None or rank < best_key:
-                    best_key = rank
-                    best = cand
-        return best
+                if d_dist <= self.radius_m:
+                    yield cand["requested_at"], p_dist, d_dist, cand_id
 
-    def propose_one(self, api: str, now: datetime, session) -> bool:
-        """Pop one ready waiting request from RAM and submit a match proposal to Dispatch API."""
+    def find_partner(self, request_id: str, now: datetime) -> dict | None:
+        """Return the best current candidate without allocating a heap for a single lookup."""
+        rank = min(self._ranked_candidates(request_id, _as_dt(now)), default=None)
+        return self.requests[rank[-1]] if rank is not None else None
+
+    def propose_one(self, api: str, now: datetime, session, *, deadline=None, max_proposals=4) -> bool:
+        """Process one anchor, trying each candidate at most once for the current versions."""
         now_mono = time.monotonic()
-        scanned = len(self.queue)
-        for _ in range(scanned):
+        if now_mono < self.api_pause_until:
+            return False
+        now_dt = _as_dt(now)
+        for _ in range(len(self.queue)):
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
             rid = self.queue.popleft()
-            self.queued.discard(rid)
-            anchor = self.requests.get(rid)
-            if anchor is None:
+            if rid not in self.queued:
                 continue
-            due_retry = self.retry_after.get(rid, 0.0)
-            if due_retry > now_mono:
+            self.queued.remove(rid)
+            anchor = self.requests.get(rid)
+            if anchor is None or rid in self.awaiting_state or anchor["expires_at"] <= now_dt:
+                continue
+            if self.retry_after.get(rid, 0.0) > now_mono:
                 self._enqueue(rid)
                 continue
-            now_dt = _as_dt(now)
             if anchor["requested_at"] > now_dt:
                 self.retry_after[rid] = now_mono + 0.5
                 self._enqueue(rid)
                 continue
-            partner = self.find_partner(rid, now_dt)
-            if partner is None:
-                return True
-            versions = {rid: anchor["version"], partner["request_id"]: partner["version"]}
-            identity = hashlib.sha256(json.dumps(versions, sort_keys=True).encode()).hexdigest()
+            candidates = list(self._ranked_candidates(rid, now_dt))
+            heapq.heapify(candidates)
             path = f"/replays/{quote(self.replay_id, safe='')}/requests/{quote(rid, safe='')}/reserve"
-            try:
-                response = session.post(
-                    api.rstrip("/") + path,
-                    json={
-                        "partner_id": partner["request_id"],
-                        "versions": versions,
-                        "idempotency_key": "q2:" + identity,
-                    },
-                    timeout=10,
-                )
-            except RequestException:
-                response = None
-            if response is None or response.status_code == 404 or response.status_code >= 500:
-                self.retry_after[rid] = time.monotonic() + 1.0
-                self._enqueue(rid)
-                return True
-            if response.status_code in (409, 422):
-                # Record pair rejection locally if API returned pair_rejected, or retry with another partner.
+            for _ in range(min(max_proposals, len(candidates))):
+                remaining = 10.0 if deadline is None else deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                partner_id = heapq.heappop(candidates)[-1]
+                pair = _pair_key(rid, partner_id)
+                versions = {member: self.versions[member] for member in pair}
+                identity = hashlib.sha256(json.dumps(versions, sort_keys=True).encode()).hexdigest()
+                try:
+                    response = session.post(
+                        api.rstrip("/") + path,
+                        json={
+                            "partner_id": partner_id,
+                            "versions": versions,
+                            "idempotency_key": "q2:" + identity,
+                        },
+                        timeout=min(10.0, remaining),
+                    )
+                except RequestException:
+                    response = None
+                if response is None or response.status_code >= 500:
+                    # The reservation may have committed. Wait for newer authoritative state,
+                    # which also arrives on deadline expiry, before proposing either member again.
+                    LOG.warning("Q2 reservation outcome unknown for %s; awaiting state", identity)
+                    self.awaiting_state.update(versions)
+                    self.api_pause_until = time.monotonic() + 1.0
+                    return True
+                if 200 <= response.status_code < 300:
+                    self.awaiting_state.update(versions)
+                    return True
+
+                self.failed_pairs[pair] = tuple(versions.values())
                 try:
                     code = response.json().get("error", {}).get("code")
-                except ValueError:
+                except (ValueError, AttributeError):
                     code = None
                 if code == "pair_rejected":
-                    self._record_rejected_pair(rid, partner["request_id"])
-                    self._enqueue(rid)
-                elif code in ("version_conflict", "invalid_state", "partner_unavailable", "already_reserved"):
-                    self.retry_after[rid] = time.monotonic() + 0.25
-                    self._enqueue(rid)
+                    self._record_rejected_pair(*pair)
+                if response.status_code in (400, 404):
+                    LOG.warning("Q2 reservation rejected: HTTP %s (%s)", response.status_code, code)
+                if response.status_code in (400, 404, 409, 422):
+                    continue
+                LOG.warning("Q2 reservation rejected: HTTP %s (%s)", response.status_code, code)
+                if response.status_code in (401, 403, 429):
+                    self.api_pause_until = time.monotonic() + 1.0
+                self.parked.add(rid)
                 return True
-            response.raise_for_status()
+            if candidates:
+                self._enqueue(rid)
+            else:
+                self.parked.add(rid)
             return True
         return False
 

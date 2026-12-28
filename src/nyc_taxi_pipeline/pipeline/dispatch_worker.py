@@ -19,6 +19,43 @@ from nyc_taxi_pipeline.warehouse.connection import transaction
 from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore, execute, rows
 
 
+Q2_BUSY_POLL_MS = 10
+Q2_TURN_SECONDS = 1.0
+Q2_ANCHORS_PER_POLL = 4
+Q2_PROPOSALS_PER_ANCHOR = 4
+Q2_DRAIN_SECONDS = 10.0
+
+
+def q2_drain_status(store, status, frozen, *, seconds, now):
+    """Persist the cutoff deadline across worker restarts and report unfinished requests."""
+    if not frozen or (status and status["finished"]):
+        return status
+    if status is None:
+        status = {"deadline": now + seconds, "finished": False}
+    elif now < status["deadline"]:
+        return status
+    else:
+        with transaction(store.dsn) as conn:
+            remaining = rows(conn, """
+                SELECT count(*) AS total FROM ride_requests
+                WHERE replay_id = %s AND (status = 'reserved'
+                    OR (status = 'waiting' AND match_eligible))
+            """, (store.replay_id,))[0]["total"]
+        status = {**status, "finished": True, "remaining_requests": remaining}
+    store.put("worker_status", [("q2_drain", status, None, None)], replace=True)
+    if status["finished"]:
+        print(json.dumps({"role": "q2", "drain": status}), flush=True)
+    return status
+
+
+def customer_matching_open(clock, drain):
+    """Let consent handling share the bounded Q2 window after the clock freezes."""
+    return worker_active(clock) and (
+        not clock_frozen(clock)
+        or (drain is not None and not drain["finished"] and time.time() < drain["deadline"])
+    )
+
+
 def emit_state(store, producer, topic, limit):
     """Batch-relay OLTP state/dispatch outbox rows to Kafka (<= 100ms idle poll, 0 single-row claim)."""
     with transaction(store.dsn) as conn:
@@ -281,7 +318,9 @@ def main(argv=None):
     matcher = InMemoryH3Matcher(store.scope_id, store.replay_id) if role == "q2" else None
     wheel = InMemoryDropoffWheel() if role == "dropoff" else None
     if matcher is not None:
-        matcher.warmup_from_store(store, enqueue=not clock_frozen(sim_clock))
+        matcher.warmup_from_store(store)
+    q2_drain = store.get("worker_status", "q2_drain") if matcher is not None else None
+    q2_drain_seconds = float(api.get("q2_drain_seconds", Q2_DRAIN_SECONDS))
 
     with ExitStack() as stack:
         session = stack.enter_context(Session())
@@ -314,7 +353,7 @@ def main(argv=None):
         next_expiry_check = 0
         reported = time.monotonic()
         consumed = 0
-        work_cleared = False
+        q2_progress = False
         tick_ms = 100
         while True:
             wait_for_run(consumer, active, pending)
@@ -327,7 +366,9 @@ def main(argv=None):
                 repository.expire_requests(store.replay_id, instant)
                 next_expiry_check = time.monotonic() + tick_ms / 1000
             if role == "customer":
-                if clock_frozen(sim_clock):
+                if q2_drain is None and clock_frozen(sim_clock):
+                    q2_drain = store.get("worker_status", "q2_drain")
+                if not customer_matching_open(sim_clock, q2_drain):
                     if not args.once:
                         time.sleep(0.1)
                 else:
@@ -337,7 +378,7 @@ def main(argv=None):
                         policy,
                         pool,
                         now(),
-                        lambda: active() and not clock_frozen(sim_clock),
+                        lambda: customer_matching_open(sim_clock, q2_drain),
                         cursor,
                         limit,
                     )
@@ -350,7 +391,10 @@ def main(argv=None):
                 if not emitted and not args.once:
                     time.sleep(0.1)
             else:
-                batches = pending or consumer.poll(timeout_ms=tick_ms if role == "intake" else 100, max_records=limit)
+                poll_ms = tick_ms if role == "intake" else 100
+                if role == "q2" and q2_progress and matcher.pending_count:
+                    poll_ms = Q2_BUSY_POLL_MS
+                batches = pending or consumer.poll(timeout_ms=poll_ms, max_records=limit)
                 pending = {}
                 q2_events = []
                 intake_events = []
@@ -391,21 +435,30 @@ def main(argv=None):
                 if intake_events:
                     intake_batch(repository, intake_events, wait)
                 if q2_events:
-                    matcher.apply_states(q2_events, enqueue=not clock_frozen(sim_clock))
+                    matcher.apply_states(q2_events, enqueue=not (q2_drain and q2_drain["finished"]))
                 if batches:
                     if consumer.config.get("group_id"):
                         consumer.commit()
                     consumed += sum(map(len, batches.values()))
                 if role == "q2":
-                    if clock_frozen(sim_clock):
-                        if not work_cleared:
-                            matcher.clear_work()
-                            work_cleared = True
-                    else:
-                        work_cleared = False
-                        for _ in range(limit):
-                            if not active() or clock_frozen(sim_clock) or not matcher.propose_one(api_url, now(), session):
+                    q2_progress = False
+                    wall_now = time.time()
+                    q2_drain = q2_drain_status(
+                        store, q2_drain, clock_frozen(sim_clock),
+                        seconds=q2_drain_seconds, now=wall_now,
+                    )
+                    if not (q2_drain and q2_drain["finished"]):
+                        budget = Q2_TURN_SECONDS
+                        if q2_drain:
+                            budget = min(budget, q2_drain["deadline"] - wall_now)
+                        deadline = time.monotonic() + budget
+                        for _ in range(min(limit, Q2_ANCHORS_PER_POLL)):
+                            if not active() or not matcher.propose_one(
+                                api_url, now(), session, deadline=deadline,
+                                max_proposals=Q2_PROPOSALS_PER_ANCHOR,
+                            ):
                                 break
+                            q2_progress = True
                 elif role == "dropoff":
                     if active():
                         instant = now()
