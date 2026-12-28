@@ -58,8 +58,8 @@ def test_required_global_counts(score, change):
     elif change == "empty":
         counts.clear()
     report = score("case-04", {"last_window": {"reconciliation_status": "equal", "global": counts}})
-    assert report["slo_checks"]["ground_truth_match"] is (change == "correct")
-    assert report["overall_status"] == ("PASS" if change == "correct" else "FAIL")
+    assert report["slo_checks"]["ground_truth_match"] is (None if change == "correct" else False)
+    assert report["overall_status"] == ("INCOMPLETE" if change == "correct" else "FAIL")
 
 
 @pytest.mark.parametrize("case,n", [("case-05", 6), ("case-06", 2), ("case-08", 4)])
@@ -78,8 +78,8 @@ def test_all_published_windows(score, case, n, change):
     elif change == "staging":
         batches[0]["publication_status"] = "staging"
     report = score(case, {"batches": batches, "last_window": {"reconciliation_status": "equal"}})
-    assert report["slo_checks"]["ground_truth_match"] is (change == "complete")
-    assert report["overall_status"] == ("PASS" if change == "complete" else "FAIL")
+    assert report["slo_checks"]["ground_truth_match"] is (None if change == "complete" else False)
+    assert report["overall_status"] == ("INCOMPLETE" if change == "complete" else "FAIL")
 
 
 def test_summary_retains_earlier_mismatch(tmp_path, monkeypatch, score):

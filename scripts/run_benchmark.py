@@ -1,33 +1,28 @@
-"""Scientific Benchmark Harness for NYC Taxi Pipeline V2 (6 Workloads x 7 Dimensions).
-
-Usage examples:
-  # Analyze an existing run directory and produce benchmark_result.json + benchmark_report.md:
-  python scripts/run_benchmark.py --analyze output/runs/tlc-20261224-133839-f9301031
-
-  # Run a single fixture case at speed=1x (via docker compose):
-  python scripts/run_benchmark.py --case data/fixtures/case-03 --speed 1
-
-  # Run the full overnight suite (case-03..case-08 at speed=1x + optional TLC soak):
-  python scripts/run_benchmark.py --suite overnight --speed 1 --tlc-duration 300
-"""
+"""Metrics and Docker execution shared by the CLI in benchmark/run.py."""
 from __future__ import annotations
 
-import argparse
 import json
+import re
 import math
 import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from benchmark.validation import evaluate as validate_fixture
+
 FIXTURES_DIR = ROOT / "data" / "fixtures"
 RUNS_DIR = ROOT / "output" / "runs"
 
-DEFAULT_CASES = ("case-03", "case-04", "case-05", "case-06", "case-07", "case-08")
+
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float | None:
@@ -50,7 +45,7 @@ def parse_api_metrics(run_dir: Path) -> dict[str, Any]:
                     latencies.append(float(line.rsplit("latency_ms=", 1)[1].split()[0]))
                 except ValueError:
                     pass
-            if " 500 " in line or " 502 " in line or " 503 " in line or "status=5" in line:
+            if re.search(r'(?:HTTP/[0-9.]+" |status=)5[0-9]{2}\b', line):
                 http_5xx += 1
     latencies.sort()
     return {
@@ -237,6 +232,7 @@ def evaluate_run(
     expected_path: Path | None = None,
     compare_path: Path | None = None,
     exit_code: int | None = None,
+    output_dir: Path | None = None,
 ) -> dict[str, Any]:
     summary_path = run_dir / "summary.json"
     summary_exists = summary_path.exists()
@@ -253,13 +249,33 @@ def evaluate_run(
     resources = parse_resource_metrics(run_dir)
 
     batches = summary.get("batches", [])
-    batch_secs = [round(float(b["seconds"]), 2) for b in batches if b.get("seconds") is not None]
+    batch_secs = [round(float(b["seconds"]), 2) for b in batches
+                  if b.get("publication_status") == "published" and b.get("seconds") is not None]
     restarts = sum(int(v) for v in (summary.get("restarts") or {}).values())
     backlog = summary.get("backlog") or {}
     backlog_total = sum(int(v) for v in backlog.values() if isinstance(v, (int, float)))
     last_win = summary.get("last_window") or {}
     reconcile_status = last_win.get("reconciliation_status")
+    cfg_file = run_dir / "config.yaml"
+    config = yaml.safe_load(cfg_file.read_text(encoding="utf8")) if cfg_file.exists() else {}
+    fixture = config.get("replay", {}).get("fixture_path")
+    if fixture:
+        name = Path(fixture).name
+        saved = run_dir / "inputs" / name / "expected.json"
+        expected_path = saved if saved.parent.exists() else FIXTURES_DIR / name / "expected.json"
+    slo = yaml.safe_load((ROOT / "benchmark/workloads.yaml").read_text(encoding="utf8"))["slo"]
+    validation = dict(correctness="N/A", input_integrity="N/A", checks=[], inputs=[])
     gt_ok, gt_mismatches = _compare_ground_truth(summary, expected_path)
+    if expected_path:
+        validation = validate_fixture(run_dir, expected_path, config, skip_spike=slo["exclude_spike_accuracy"])
+        if gt_ok is False:
+            validation["correctness"] = "FAIL"
+        gt_ok = {"PASS": True, "FAIL": False}.get(validation["correctness"])
+        gt_mismatches += [c["field"] + ": " + c["status"] for c in validation["checks"]
+                          if c["status"] in ("FAIL","UNSUPPORTED","INCOMPLETE")]
+    published = [b for b in batches if b.get("publication_status") == "published"]
+    if any(b.get("reconciliation_status") != "equal" for b in published):
+        reconcile_status = "mismatch"
 
     # 7 Scientific Dimensions (excluding Spike accuracy per specification)
     checks = {
@@ -270,17 +286,52 @@ def evaluate_run(
         "zero_restarts": restarts == 0,
         "zero_backlog": backlog_total == 0,
         "zero_http_5xx": api["http_5xx"] == 0,
-        "api_p95_under_200ms": (api["p95_ms"] is None or api["p95_ms"] < 200.0),
+        "api_p95_under_200ms": None if api["p95_ms"] is None else api["p95_ms"] < slo["api_p95_ms_max"],
         "batch_time_stable": (
-            True if len(batch_secs) < 3 else (batch_secs[-1] <= max(batch_secs[0] * 1.5, batch_secs[0] + 15.0))
+            None if len(batch_secs) < 3 or len(batch_secs) != len(published) else batch_secs[-1] <= batch_secs[0] * slo["batch_time_growth_ratio_max"]
         ),
     }
-    passed = all(v is not False for v in checks.values())
+    def group(*keys):
+        values = [checks[k] for k in keys]
+        return "FAIL" if False in values else "INCOMPLETE" if None in values else "PASS"
+
+    if "restarts" not in summary:
+        checks["zero_restarts"] = None
+    if not backlog:
+        checks["zero_backlog"] = None
+    if not api["requests"] and not api["http_5xx"]:
+        checks["zero_http_5xx"] = None
+    if expected_path:
+        checks["fixture_inputs"] = {"PASS": True, "FAIL": False}.get(validation["input_integrity"])
+    groups = dict(execution=group("summary_exists", "e2e_exit_ok"),
+                  input_integrity=validation["input_integrity"],
+                  correctness=validation["correctness"],
+                  performance=group("api_p95_under_200ms", *(["batch_time_stable"] if len(published)>=3 else [])))
+    if fixture and not api["requests"]:
+        # Fixture dispatch simulators are disabled. There is no API load to measure.
+        groups["performance"] = group("batch_time_stable") if len(published)>=3 else "N/A"
+    if not fixture and config.get("datasets", {}).get("replay"):
+        bounds = config["datasets"]["replay"]
+        start, end = [datetime.fromisoformat(bounds[k]) for k in ("range_start", "range_end")]
+        step = timedelta(minutes=15)
+        start = datetime.fromtimestamp(math.ceil(start.timestamp()/900)*900, timezone.utc)
+        wanted = {start + i * step for i in range(1, (end-start)//step + 1)}
+        got = {datetime.fromisoformat(b["cutoff"]) for b in published if b.get("cutoff")}
+        checks["published_cutoffs"] = got == wanted and len(published) == len(wanted)
+    for name, keys in (("reliability", ("zero_restarts","zero_backlog","zero_http_5xx")),
+                       ("consistency", ("reconciliation_equal","published_cutoffs"))):
+        enabled = [k for k in keys if k in checks and slo.get(k, True)
+                   and not (fixture and checks[k] is None and k == "zero_http_5xx")]
+        groups[name] = group(*enabled) if enabled else "N/A"
+    if not summary_exists or exit_code not in (0, None):
+        groups["execution"] = "ERROR"
+    overall = next((s for s in ("ERROR","FAIL","INCOMPLETE") if s in groups.values()), "PASS")
 
     report: dict[str, Any] = {
         "replay_id": summary.get("replay_id", run_dir.name),
         "analyzed_at": datetime.now(timezone.utc).isoformat(),
-        "overall_status": "PASS" if passed else "FAIL",
+        "overall_status": overall,
+        "groups": groups, "validation": validation, "slo": slo,
         "elapsed_seconds": summary.get("elapsed_seconds"),
         "dimensions": {
             "1_performance": {
@@ -294,7 +345,7 @@ def evaluate_run(
                 "spark_total_rows": {k: v["rows"] for k, v in spark.items()},
             },
             "3_scalability": {
-                "windows_published": len(batch_secs),
+                "windows_published": len(published),
                 "first_vs_last_batch_sec": [batch_secs[0], batch_secs[-1]] if len(batch_secs) >= 2 else batch_secs,
                 "batch_time_stable": checks["batch_time_stable"],
             },
@@ -304,7 +355,7 @@ def evaluate_run(
                 "http_5xx": api["http_5xx"],
             },
             "5_resource": resources,
-            "6_accuracy_excl_spike": {
+            "6_accuracy": {
                 "reconciliation_status": reconcile_status,
                 "ground_truth_match": gt_ok,
                 "ground_truth_mismatches": gt_mismatches,
@@ -334,6 +385,8 @@ def evaluate_run(
             else None,
         }
 
+    run_dir = output_dir or run_dir
+    (run_dir / "validation.json").write_text(json.dumps(validation, indent=2), encoding="utf8")
     (run_dir / "benchmark_result.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     (run_dir / "benchmark_report.md").write_text(render_markdown(report), encoding="utf-8")
     return report
@@ -344,7 +397,7 @@ def render_markdown(report: dict[str, Any]) -> str:
     perf = d["1_performance"]
     tp = d["2_throughput"]
     stress = d["4_stress"]
-    acc = d["6_accuracy_excl_spike"]
+    acc = d.get("6_accuracy") or d["6_accuracy_excl_spike"]
     rel = d["7_reliability"]
     lines = [
         f"# Benchmark Report — `{report['replay_id']}`",
@@ -367,10 +420,19 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- **Scalability:** `{d['3_scalability']['windows_published']}` windows published, first-vs-last Batch = `{d['3_scalability']['first_vs_last_batch_sec']}`",
         f"- **Stress:** Max Kafka lag = `{stress['max_kafka_lag']}`, HTTP 5xx = `{stress['http_5xx']}`",
         f"- **Resource:** `{d['5_resource']['samples']}` samples collected across `{len(d['5_resource']['services'])}` containers",
-        f"- **Accuracy (excl. Spike):** Reconciliation = `{acc['reconciliation_status']}`",
+        f"- **Accuracy:** Reconciliation = `{acc['reconciliation_status']}`",
         f"- **Reliability:** Restarts = `{rel['worker_restarts']}`, Final backlog = `{rel['final_backlog']}`",
         "",
     ]
+    if "coverage" in report["validation"]:
+        coverage = report["validation"]["coverage"]
+        lines.append(f"Ground truth coverage: {coverage['checked']}/{coverage['required']} ({coverage['percent']}%)")
+    lines += ["## Assessment", *[f"- {k}: **{v}**" for k,v in report["groups"].items()],
+              "", "|Check|Expected|Actual|Status|Evidence|", "|---|---|---|---|---|"]
+    detail = report["validation"]
+    for c in detail["inputs"] + detail["checks"]:
+        lines.append("|" + "|".join(str(c[k]).replace("|","&#124;") for k in
+                     ("field","expected","actual","status","source")) + "|")
     return "\n".join(lines)
 
 
@@ -388,9 +450,10 @@ def run_docker_e2e(
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     sampler = threading.Thread(target=sample_docker_resources, args=(temp_res, stop_event, 10.0), daemon=True)
     sampler.start()
-    wall_seconds = max(1, int(round(duration_min * 60 / max(speed, 1e-6))))
+    wall_seconds = duration_min * 60 / speed
+    container = "taxi-benchmark-" + uuid4().hex[:12]
     cmd = [
-        "docker", "compose", "run", "--rm", "e2e",
+        "docker", "compose", "run", "--rm", "--name", container, "e2e",
         "--start", start_iso,
         "--duration", str(wall_seconds),
         "--speed", str(speed),
@@ -400,16 +463,21 @@ def run_docker_e2e(
     print(f"[benchmark] Running: {' '.join(cmd)}", flush=True)
     proc = None
     try:
-        proc = subprocess.run(cmd, cwd=ROOT, check=False)
+        proc = subprocess.run(cmd, cwd=ROOT, check=False, timeout=wall_seconds + 1200)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        subprocess.run(["docker", "stop", container], cwd=ROOT, timeout=60, check=False)
+        raise
     finally:
         stop_event.set()
-        sampler.join(timeout=5)
+        sampler.join(timeout=10)
     after = {p.name for p in RUNS_DIR.iterdir() if p.is_dir()} if RUNS_DIR.exists() else set()
     created = sorted(after - before)
     if not created:
         temp_res.unlink(missing_ok=True)
         return None
-    run_dir = RUNS_DIR / created[-1]
+    if len(created) != 1:
+        raise RuntimeError(f"Ambiguous run directories: {created}")
+    run_dir = RUNS_DIR / created[0]
     if temp_res.exists():
         temp_res.replace(run_dir / "resources.jsonl")
     if proc is not None:
@@ -419,33 +487,9 @@ def run_docker_e2e(
     return run_dir
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--analyze", type=Path, help="Analyze an existing output/runs/<replay_id> directory")
-    parser.add_argument("--compare", type=Path, help="Optional previous benchmark_result.json for delta comparison")
-    parser.add_argument("--tlc", action="store_true", help="Run a TLC replay benchmark via docker compose")
-    parser.add_argument("--start", default="2025-01-20T08:00:00-05:00", help="Start timestamp for --tlc")
-    parser.add_argument("--duration", type=int, default=90, help="Duration in minutes for --tlc")
-    parser.add_argument("--speed", type=float, default=1.0, help="Replay speed (default 1.0)")
-    args = parser.parse_args(argv)
-
-    if args.analyze:
-        report = evaluate_run(args.analyze, compare_path=args.compare)
-        print(render_markdown(report))
-        print(f"Saved: {args.analyze / 'benchmark_result.json'} and {args.analyze / 'benchmark_report.md'}")
-        return 0 if report["overall_status"] == "PASS" else 1
-
-    if args.tlc:
-        run_dir = run_docker_e2e(args.start, args.duration, args.speed)
-        if run_dir is None:
-            print("[benchmark] No new run directory detected.", file=sys.stderr)
-            return 1
-        report = evaluate_run(run_dir, compare_path=args.compare)
-        print(render_markdown(report))
-        return 0 if report["overall_status"] == "PASS" else 1
-
-    parser.print_help()
-    return 0
+def main(argv=None):
+    from benchmark.run import main as cli
+    return cli(argv)
 
 
 if __name__ == "__main__":

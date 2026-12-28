@@ -5,7 +5,7 @@
   - `161` — Midtown Center
   - `230` — Times Sq/Theatre District
   - `236` — Upper East Side North *(vùng không có sự kiện để test dòng 0)*
-- **Ngưỡng áp dụng:** `spike_k = 2.0`, `spike_m = 5`, `spike_grace = 15s`.
+- **Ngưỡng áp dụng:** `spike_k = 2.0`, `spike_m = 5`, `spike_ewma_alpha = 0.5`.
 
 ---
 
@@ -28,7 +28,7 @@
 | 3 | *(lỗi)* | `{malformed-json...` | — | — | **`malformed_event`** | **Bẫy JSON hỏng:** bị cách ly, không làm sập Spark Admission. |
 | 4 | `08:01:05` | `ride_requested` | `u2` (`c02-req-u2`) | `161 → 230` | `accepted` | Request hợp lệ thứ 2 ở Zone `161`. |
 | 5–10 | `08:03:16`..`08:03:26` | 6× `ride_requested` | `z1..z6` | `230 → 230` | `accepted` (×6) | Bucket `08:03:00` có **0** req → bucket `08:03:15` nhảy lên **6** req (`> M=5`). |
-| 11 | `08:04:00` | `ride_requested` | `z7` | `230 → 230` | `accepted` | Đẩy tiến độ qua `08:03:30 + 15s grace` → **kích hoạt Spike `increase_from_zero`**. |
+| 11 | `08:04:00` | `ride_requested` | `z7` | `230 → 230` | `accepted` | Yêu cầu mới sau khoảng im lặng. S1 đánh giá bucket spike trước theo đồng hồ replay. |
 | 12 | `08:06:00` | `dropoff_completed` | `t-tie-1` (`u1`) | `161` | `accepted` | **Out-of-order #1:** dropoff đến **TRƯỚC** pickup → tạm giữ `pending` ở S2. |
 | 13 | `08:06:00` | `dropoff_completed` | `t-tie-1` (`u2`) | `230` | `accepted` | **Out-of-order #2 + Tie W09:** trùng đúng `08:06:00` với `u1` nhưng khác vùng (`230`). |
 | 14 | `08:06:00` | `dropoff_completed` | `t-tie-1` (`intruder`) | `230` | `accepted` | **Bẫy thành viên lạ:** `intruder` không có trong `request_ids` → S2 gắn **`wrong_member`**, không đếm! |
@@ -67,7 +67,7 @@
 
 | Loại cảnh báo | Nguồn phát | Mốc áp dụng | Điều kiện đạt được | Ghi chú |
 | --- | :---: | --- | --- | --- |
-| **Demand Spike 15s** | **S1** | Bucket `08:03:15–08:03:30`, Zone `230` | `R_prev = 0`, `R_cur = 6 > M(5)` | `ratio = null`, `reason = "increase_from_zero"` |
+| **Demand Spike 15s** | **S1** | Bucket `08:03:15–08:03:30`, Zone `230` | `R_prev = 0`, trung vị `0`, `R_cur = 6 > M(5)` | Đúng 1 đợt, `ratio = null`, `reason = increase_from_zero`, EWMA lúc mở `3` |
 
 ---
 

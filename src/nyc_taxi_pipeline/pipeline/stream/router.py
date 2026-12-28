@@ -288,11 +288,15 @@ def total_quality(summaries: List[Dict[str, Any]]) -> Dict[str, int]:
     return totals
 
 
-def monitor_stream(query: StreamingQuery, name: str) -> None:
+def monitor_stream(query: StreamingQuery, name: str, *, on_poll=None) -> None:
     """Persist throughput, trigger duration and Kafka lag without retaining an unbounded history."""
     directory = os.getenv("TAXI_LOG_DIR")
     if not directory:
-        query.awaitTermination()
+        if on_poll is None:
+            query.awaitTermination()
+        else:
+            while not query.awaitTermination(1):
+                on_poll()
         return
     last = -1
     with (Path(directory) / f"{name}.jsonl").open("a", encoding="utf-8") as sink:
@@ -313,6 +317,8 @@ def monitor_stream(query: StreamingQuery, name: str) -> None:
                     last = p["batchId"]
             if ended:
                 return
+            if on_poll is not None:
+                on_poll()
 
 
 def wait_and_log(

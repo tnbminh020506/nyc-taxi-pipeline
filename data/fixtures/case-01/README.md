@@ -2,7 +2,7 @@
 
 - **Cửa sổ kiểm tra:** `[08:00, 08:15)` ngày thứ Hai `2025-01-20` (giờ New York `-05:00`, `slot_15m = 32`).
 - **Phạm vi vùng:** `161` (Midtown Center, Manhattan).
-- **Ngưỡng áp dụng:** `spike_k = 2.0`, `spike_m = 5`, `spike_grace = 15s`, bán kính ghép `<= 500m`.
+- **Ngưỡng áp dụng:** `spike_k = 2.0`, `spike_m = 5`, `spike_ewma_alpha = 0.5`, bán kính ghép `<= 500m`.
 
 ---
 
@@ -31,9 +31,9 @@
 | 6 | `08:01:20` | `ride_requested` | `r5` | `161 → 161` | Bucket `08:01:15` (#3). Đã vượt baseline trước đó → **không bắn lại** Baseline Alert. |
 | 7 | `08:01:22` | `ride_requested` | `r6` | `161 → 161` | Bucket `08:01:15` (#4). |
 | 8 | `08:01:24` | `ride_requested` | `r7` | `161 → 161` | Bucket `08:01:15` (#5). |
-| 9 | `08:01:26` | `ride_requested` | `r8` | `161 → 161` | Bucket `08:01:15` (#6). Bucket đạt **6 req** (`> 2×2` và `> 5`) → **đủ điều kiện Spike 15s**. |
+| 9 | `08:01:26` | `ride_requested` | `r8` | `161 → 161` | Bucket `08:01:15` (#6). Bucket đạt **6 req** (trung vị của `[0,0,0,2]` là `0`, số đếm `> 5`) → **đủ điều kiện Spike 15s**. |
 | 10 | `08:01:30` | `pickup_completed` | `t-solo-3` (`r3`) | `161` | Đón riêng 1 khách `r3` → tính **1 pickup**, **0 shared**. |
-| 11 | `08:02:00` | `ride_requested` | `r9` | `161 → 161` | Đẩy tiến độ vượt `08:01:30 + 15s grace` → **kích hoạt S1 phát Spike Alert**. |
+| 11 | `08:02:00` | `ride_requested` | `r9` | `161 → 161` | Yêu cầu mới sau bucket spike. S1 đánh giá bucket trước theo đồng hồ replay. |
 | 12 | `08:03:12` | `dropoff_completed` | `t-shared-1` (`r1`) | `161` | Trả khách đầu (`08:01:12 + 120s`) → chuyến chưa hoàn tất (còn `r2`). |
 | 13 | `08:04:00` | `dropoff_completed` | `t-solo-3` (`r3`) | `161` | Trả `r3` (`08:01:30 + 150s`) → **`t-solo-3` hoàn tất** tại `08:04:00`, vùng `161`. |
 | 14 | `08:04:12` | `dropoff_completed` | `t-shared-1` (`r2`) | `161` | Trả khách cuối (`08:01:12 + 180s`) → **`t-shared-1` hoàn tất** tại `08:04:12`, vùng `161`. |
@@ -61,7 +61,7 @@
 | Loại cảnh báo | Nguồn phát | Mốc áp dụng | Điều kiện đạt được | Số lượng cảnh báo |
 | --- | :---: | --- | --- | :---: |
 | **Baseline Crossing** | **S1** | Window `08:00–08:15`, Zone `161` | Tại `r4`: `prev = 3 <= 3.0 < current = 4` (gộp `all_days` & `same_weekday`) | **Đúng 1** (không bắn lặp ở `r5..r9`) |
-| **Demand Spike 15s** | **S1** | Bucket `08:01:15–08:01:30`, Zone `161` | `R_prev = 2`, `R_cur = 6` (`6 > 2×2` và `6 > 5`, `ratio = 3.0`, `reason = ratio_threshold`) | **Đúng 1** (phát sau khi `r9` đẩy grace) |
+| **Demand Spike 15s** | **S1** | Bucket `08:01:15–08:01:30`, Zone `161` | `R_prev = 2`, trung vị `0`, `R_cur = 6`, `ratio = null`, `reason = increase_from_zero`, EWMA lúc mở `3` | **Đúng 1** |
 
 ---
 

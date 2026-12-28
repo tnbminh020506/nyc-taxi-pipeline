@@ -295,12 +295,16 @@ def publish_snapshot_batch(spark, uri, settings, repository, history):
     return O.run_batch_cycle(spark, snapshot, settings, repository, history=history)
 
 
-def publish_pending_cutoffs(spark, cutoffs, settings, repository, history):
+def publish_pending_cutoffs(spark, cutoffs, settings, repository, history, evidence=None):
     failures = {}
     for row in cutoffs.pending():
         try:
             session = spark.newSession()
             report = publish_snapshot_batch(session, cutoffs.pin_snapshot(row), settings, repository, history)
+            if evidence is not None and report.quality.get("B3"):
+                with evidence.open("a", encoding="utf8") as sink:
+                    print(json.dumps(dict(cutoff=report.cutoff.isoformat(), batch_version=report.batch_version,
+                                          previous_day=report.quality["B3"].get("previous_day"))), file=sink)
             logging.getLogger("run_batch").info("Published %s at %s", report.batch_version, report.cutoff)
         except Exception as error:
             failures[row["cutoff"].isoformat()] = str(error)[:2000]
@@ -358,7 +362,9 @@ def run_postgres(args):
             spark.range(1).count()
             worker_ready()
         while True:
-            failures = publish_pending_cutoffs(spark, cutoffs, settings, repository, history)
+            fixture = config.get("replay", {}).get("fixture_path")
+            evidence = Path(args.config).parent / "batch-quality.jsonl" if fixture else None
+            failures = publish_pending_cutoffs(spark, cutoffs, settings, repository, history, evidence)
             _emit({"failures": failures}, args.report)
             if args.once:
                 return int(bool(failures))

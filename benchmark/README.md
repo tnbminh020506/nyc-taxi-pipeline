@@ -1,38 +1,62 @@
-# Scientific Benchmark Suite — NYC Taxi Pipeline V2
+# Benchmark NYC Taxi Pipeline
 
-Thư mục này quản lý toàn bộ cấu hình, kịch bản chạy và kết quả đối chiếu hiệu năng theo **6 Workloads (W1–W6)** × **7 Khía cạnh đánh giá khoa học** (tạm bỏ đánh giá độ chính xác của Spike 15s theo thống nhất hiện tại).
+Chạy PowerShell từ thư mục có `docker-compose.yml`. Docker cần image MVP và các dịch vụ nền. Các worker đọc mã nguồn từ thư mục repo được mount vào `/workspace`.
 
-## Cấu trúc thư mục
-- `workloads.yaml` — Định nghĩa chuẩn 6 workloads + Multi-Day + Overnight Soak và ngưỡng SLO.
-- `run.py` — Trình chạy & tổng hợp báo cáo benchmark (lưu bản sao kết quả vào `results/`).
-- `results/` — Lưu các báo cáo `benchmark_result.json` và `benchmark_report.md` để so sánh giữa các phiên bản.
-
-## 6 Workloads chuẩn
-| Mã | Tên | Fixture / Nguồn | Tốc độ mặc định | Mục tiêu |
-| :--- | :--- | :--- | :---: | :--- |
-| `W1` | Normal + Velocity | `data/fixtures/case-03` | `1x` | Hiệu năng cơ sở, ghép chuyến 1s burst, tie-breaking |
-| `W2` | High Volume | `data/fixtures/case-04` | `1x` | Thông lượng (5 đợt 1s × 240 events/s) |
-| `W3` | Spike *(tạm bỏ accuracy)* | `data/fixtures/case-01` | `1x` | Đột biến cục bộ (chỉ đo performance/stability) |
-| `W4` | Sparse + 90m | `data/fixtures/case-05` | `1x` | 20 vùng thưa, Serving 60m eviction, Batch 2 `K=4` |
-| `W5` | Skewed (85%) | `data/fixtures/case-06` | `1x` | Data skew (85% tải dồn vào 1 vùng nóng `161`) |
-| `W6` | Late & Dirty (P04) | `data/fixtures/case-07` | `1x` | Out-of-order, trùng lặp, outlier `2099`, JSON lỗi |
-| `multiday` | Midnight Rollover | `data/fixtures/case-08` | `1x` | Qua mốc `00:00`, Batch 1 Ngày 2, Batch 3 `previous_day` |
-| `tlc-15m` | HDFS TLC thật (15p) | HDFS Parquet (`2025-01-20 08:00`) | `20x` | Kiểm chứng nhanh End-to-End trên dữ liệu thật |
-| `tlc-90m` | HDFS TLC thật (90p) | HDFS Parquet (`2025-01-20 08:00`) | `20x` | Scalability, Serving 60m, Batch 2 `K=4`, Resource trên dữ liệu thật |
-
-## Cách chạy nhanh
 ```powershell
-# 1. Đảm bảo hạ tầng Docker đang chạy
+$py = ".\.venv\Scripts\python.exe"
 docker compose up -d
-
-# 2. Chạy trên bộ Fixture (so khớp tự động với expected.json)
-.\.venv\Scripts\python.exe benchmark/run.py --workload W1
-.\.venv\Scripts\python.exe benchmark/run.py --workload W2 --speed 10
-
-# 3. Chạy trên dữ liệu HDFS TLC thật
-.\.venv\Scripts\python.exe benchmark/run.py --workload tlc-15m
-.\.venv\Scripts\python.exe benchmark/run.py --workload tlc-90m --speed 20
-
-# 4. Phân tích một thư mục run đã có và lưu báo cáo vào benchmark/results/
-.\.venv\Scripts\python.exe benchmark/run.py --analyze output/runs/tlc-20261224-133839-f9301031
+& $py benchmark/run.py --check-coverage
+& $py benchmark/run.py --case 03
+& $py benchmark/run.py --workload W1 --speed 10
+& $py benchmark/run.py --suite fixtures
+& $py benchmark/run.py --suite overnight --speed 1 --tlc-duration 300
 ```
+
+Chọn một lệnh chạy mỗi lần. Suite fixtures chạy tuần tự case-01 đến case-08. Overnight chạy thêm TLC ở 1x mặc định, tổng thời gian replay khoảng 9 giờ 15 phút, chưa tính khởi tạo và drain. Tốc độ cao giúp thử nhanh nhưng có thể làm thay đổi cách các sự kiện được gom vào micro-batch.
+
+| Case | Workload | Phút | Nội dung chính |
+|---|---|---:|---|
+| 01 | W3 | 15 | Baseline, cảnh báo, H3, Serving, biên cửa sổ |
+| 02 | case-02 | 15 | Admission, sai thành viên, phát sự kiện muộn sau FINAL |
+| 03 | W1 | 15 | Đếm theo zone, baseline 35, cảnh báo |
+| 04 | W2 | 15 | Burst, tổng toàn hệ thống và từng zone |
+| 05 | W4 | 90 | Sáu cửa sổ, gradient K=4 và loại dữ liệu cũ khỏi Serving |
+| 06 | W5 | 30 | Hai cửa sổ, phân phối 85% ở zone 161 |
+| 07 | W6 | 15 | Quarantine, duplicate, r3 sau timestamp năm 2099 |
+| 08 | multiday | 60 | Chuyến qua nửa đêm và trạng thái previous_day của Batch 3 |
+
+## TLC, chạy lại và đối chiếu
+
+```powershell
+& $py benchmark/run.py --workload tlc-15m
+& $py benchmark/run.py --workload tlc-90m
+& $py benchmark/run.py --tlc --start "2025-01-20T08:00:00-05:00" --duration 300 --speed 1
+& $py benchmark/run.py --resume <suite_id>
+& $py benchmark/run.py --suite fixtures --failed-only
+& $py benchmark/run.py --analyze output/runs/<replay_id>
+& $py benchmark/run.py --analyze output/runs/<replay_id> --compare <benchmark_result.json>
+```
+
+Thay các chuỗi trong dấu nhọn bằng ID hoặc đường dẫn thật. Đơn vị của `--duration` là phút mô phỏng. Với Docker E2E trực tiếp, `--duration` là giây thực. TLC 15m và 90m mặc định 20x. Cấu hình ở [workloads.yaml](workloads.yaml).
+
+- `--resume` dùng cấu hình đã lưu, chạy lại từ đầu từng job chưa có kết quả. Job đã có kết quả lỗi được giữ lại.
+- `--failed-only` tạo suite mới từ FAIL, ERROR và INCOMPLETE của suite cùng loại được cập nhật gần nhất.
+- Mỗi E2E có thời hạn bằng thời lượng replay cộng 20 phút cho khởi động và xử lý nốt. Suite ghi kết quả sau mỗi job rồi tiếp tục nếu job lỗi.
+- `--analyze` đọc thư mục gốc trong `output/runs` và ghi vào thư mục analysis mới. Phiên cũ thiếu bằng chứng được đánh dấu INCOMPLETE khi chưa phát hiện sai lệch cụ thể.
+
+## Nguồn và phạm vi kiểm tra
+
+Fixture lưu bản sao đầu vào trong `output/runs/<replay_id>/inputs`. Batch 1 đọc manifest cục bộ trỏ tới các file Parquet tạo từ từng slot của `history.json`. Với lịch sử tổng hợp, mỗi request thành một dòng riêng. Chỉ những slot được khai báo mới có coverage. CSV xác định danh sách zone của phiên, giữ nguyên thông tin những zone đã tồn tại trong bảng dùng chung. TLC vẫn dùng manifest HDFS.
+
+`expected.json` chỉ dùng để chấm. Đối chiếu số đếm riêng cho cả Batch và Stream. Với case-01, worker Q2 trực tiếp được tắt trong chế độ fixture. Phép thử H3 độc lập chạy lại tìm cặp từ request được Admission chấp nhận, kiểm tra khoảng cách r3 tới r1. Kết quả này không chứng minh luồng đồng ý và điều phối trực tiếp. Case-05 lấy mẫu Serving theo phút mô phỏng. Case-08 đọc kết quả previous_day do Batch 3 phát khi công bố. Case-01 và case-02 chấm spike 15 giây từ cảnh báo S1 đã lưu, gồm số đợt, bucket, trung vị tham chiếu, tỷ lệ và EWMA lúc mở.
+
+## Đọc báo cáo
+
+Mở `benchmark/results/<suite_id>/suite_report.md` hoặc `suite_summary.csv`. Mỗi job có đường dẫn về phiên gốc trong `run_reference.json`. Xem `validation.json` để tra từng giá trị expected, actual và nguồn. Số liệu hiệu năng ở `metrics.json`. Báo cáo từng phiên lưu trong `benchmark_report.md` và `benchmark_result.json`.
+
+- PASS và FAIL biểu thị kết quả đối chiếu. ERROR là lỗi thực thi. INCOMPLETE biểu thị thiếu bằng chứng hoặc có trường chưa hỗ trợ. N/A áp dụng cho tiêu chí ngoài phạm vi, ví dụ Ground Truth của TLC và độ trễ API khi fixture không tạo tải API.
+- Coverage tính theo trường nghiệp vụ đã được đo, bao gồm cả phép đo sai. Các trường mô tả được tách riêng. `--check-coverage` kiểm tra ánh xạ tĩnh trước khi chạy, chưa xác minh kết quả thực tế.
+- SLO API yêu cầu P95 dưới 200 ms. Với ít nhất ba cửa sổ, thời gian Batch cuối không vượt 1,5 lần cửa sổ đầu theo YAML. Chỉ số tổng hợp giữ lỗi SLO kể cả khi kết quả nghiệp vụ đúng.
+- Mã thoát 0 khi PASS. Dùng `--suite` để tiếp tục qua nhiều job có lỗi.
+
+Chạy test bằng `& $py -m pytest tests -q`.

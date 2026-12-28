@@ -1,0 +1,638 @@
+{
+  "replay_id": "tlc-20261228-061529-f9683d0d",
+  "analyzed_at": "2026-12-28T06:18:12.399384+00:00",
+  "overall_status": "PASS",
+  "groups": {
+    "execution": "PASS",
+    "input_integrity": "PASS",
+    "correctness": "PASS",
+    "consistency": "PASS",
+    "reliability": "PASS",
+    "performance": "N/A"
+  },
+  "validation": {
+    "correctness": "PASS",
+    "input_integrity": "PASS",
+    "checks": [
+      {
+        "field": "case",
+        "expected": "case-02",
+        "actual": "case-02",
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "reconciliation_status",
+        "expected": "equal",
+        "actual": "equal",
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "window.start",
+        "expected": "2025-01-20T08:00:00-05:00",
+        "actual": "2025-01-20T08:00:00-05:00",
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "window.end",
+        "expected": "2025-01-20T08:15:00-05:00",
+        "actual": "2025-01-20T08:15:00-05:00",
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "admission_decisions.accepted",
+        "expected": 13,
+        "actual": 13,
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "admission_decisions.duplicate_event_id",
+        "expected": 1,
+        "actual": 1,
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "admission_decisions.malformed_event",
+        "expected": 1,
+        "actual": 1,
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "admission_decisions.late_after_final",
+        "expected": 1,
+        "actual": 1,
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.161.request_count",
+        "expected": 2,
+        "actual": 2,
+        "source": "161/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.161.request_count",
+        "expected": 2,
+        "actual": 2,
+        "source": "161/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.161.pickup_trip_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "161/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.161.pickup_trip_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "161/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.161.dropoff_request_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "161/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.161.dropoff_request_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "161/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.161.completed_trip_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "161/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.161.completed_trip_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "161/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.161.shared_trip_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "161/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.161.shared_trip_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "161/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.230.request_count",
+        "expected": 7,
+        "actual": 7,
+        "source": "230/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.230.request_count",
+        "expected": 7,
+        "actual": 7,
+        "source": "230/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.230.pickup_trip_count",
+        "expected": 0,
+        "actual": 0,
+        "source": "230/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.230.pickup_trip_count",
+        "expected": 0,
+        "actual": 0,
+        "source": "230/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.230.dropoff_request_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "230/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.230.dropoff_request_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "230/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.230.completed_trip_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "230/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.230.completed_trip_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "230/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.230.shared_trip_count",
+        "expected": 0,
+        "actual": 0,
+        "source": "230/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.230.shared_trip_count",
+        "expected": 0,
+        "actual": 0,
+        "source": "230/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.236.request_count",
+        "expected": 0,
+        "actual": 0,
+        "source": "236/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.236.request_count",
+        "expected": 0,
+        "actual": 0,
+        "source": "236/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.236.pickup_trip_count",
+        "expected": 0,
+        "actual": 0,
+        "source": "236/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.236.pickup_trip_count",
+        "expected": 0,
+        "actual": 0,
+        "source": "236/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.236.dropoff_request_count",
+        "expected": 0,
+        "actual": 0,
+        "source": "236/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.236.dropoff_request_count",
+        "expected": 0,
+        "actual": 0,
+        "source": "236/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.236.completed_trip_count",
+        "expected": 0,
+        "actual": 0,
+        "source": "236/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.236.completed_trip_count",
+        "expected": 0,
+        "actual": 0,
+        "source": "236/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.236.shared_trip_count",
+        "expected": 0,
+        "actual": 0,
+        "source": "236/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_by_zone.236.shared_trip_count",
+        "expected": 0,
+        "actual": 0,
+        "source": "236/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "global_counts.request_count",
+        "expected": 9,
+        "actual": 9,
+        "source": "global/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "global_counts.request_count",
+        "expected": 9,
+        "actual": 9,
+        "source": "global/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "global_counts.pickup_trip_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "global/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "global_counts.pickup_trip_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "global/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "global_counts.dropoff_request_count",
+        "expected": 2,
+        "actual": 2,
+        "source": "global/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "global_counts.dropoff_request_count",
+        "expected": 2,
+        "actual": 2,
+        "source": "global/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "global_counts.completed_trip_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "global/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "global_counts.completed_trip_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "global/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "global_counts.shared_trip_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "global/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "global_counts.shared_trip_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "global/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "wrong_member_dropoffs",
+        "expected": [
+          "intruder"
+        ],
+        "actual": [
+          "intruder"
+        ],
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "alerts_from_s1.zone_230_spike.bucket_start",
+        "expected": "2025-01-20T08:03:15-05:00",
+        "actual": null,
+        "status": "SKIPPED",
+        "source": "Spike 15s excluded"
+      },
+      {
+        "field": "alerts_from_s1.zone_230_spike.current_count",
+        "expected": 6,
+        "actual": null,
+        "status": "SKIPPED",
+        "source": "Spike 15s excluded"
+      },
+      {
+        "field": "alerts_from_s1.zone_230_spike.previous_count",
+        "expected": 0,
+        "actual": null,
+        "status": "SKIPPED",
+        "source": "Spike 15s excluded"
+      },
+      {
+        "field": "alerts_from_s1.zone_230_spike.ratio",
+        "expected": null,
+        "actual": null,
+        "status": "SKIPPED",
+        "source": "Spike 15s excluded"
+      },
+      {
+        "field": "alerts_from_s1.zone_230_spike.reason",
+        "expected": "increase_from_zero",
+        "actual": null,
+        "status": "SKIPPED",
+        "source": "Spike 15s excluded"
+      }
+    ],
+    "inputs": [
+      {
+        "field": "replay_id",
+        "expected": "tlc-20261228-061529-f9683d0d",
+        "actual": "tlc-20261228-061529-f9683d0d",
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "events.jsonl",
+        "expected": "210711c479e55da9f79885810df6d410b2648ffe2555a500d400d93921dc3b9c",
+        "actual": "210711c479e55da9f79885810df6d410b2648ffe2555a500d400d93921dc3b9c",
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "events.jsonl.acks",
+        "expected": 15,
+        "actual": 15,
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "history.json",
+        "expected": "8a450b8edb001c48557c1284deccc124590d426dc8bef19289930b362bf862ec",
+        "actual": "8a450b8edb001c48557c1284deccc124590d426dc8bef19289930b362bf862ec",
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "taxi_zone_lookup.csv",
+        "expected": "61f9a34380c63caf489a873064133945cbc36b80dd9456fdabab1b24ed713d06",
+        "actual": "61f9a34380c63caf489a873064133945cbc36b80dd9456fdabab1b24ed713d06",
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "late_after_final.jsonl",
+        "expected": "dc75606a2ffeaf2f538c12c7762f407540026af20bf58fa86e6eef54937ef655",
+        "actual": "dc75606a2ffeaf2f538c12c7762f407540026af20bf58fa86e6eef54937ef655",
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "late_after_final.jsonl.acks",
+        "expected": 1,
+        "actual": 1,
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "window_starts",
+        "expected": [
+          "2025-01-20T08:00:00-05:00"
+        ],
+        "actual": [
+          "2025-01-20T08:00:00-05:00"
+        ],
+        "source": "fixture inputs",
+        "status": "PASS"
+      }
+    ]
+  },
+  "slo": {
+    "reconciliation_equal": true,
+    "zero_restarts": true,
+    "zero_backlog": true,
+    "zero_http_5xx": true,
+    "api_p95_ms_max": 200.0,
+    "batch_time_growth_ratio_max": 1.5,
+    "exclude_spike_accuracy": true
+  },
+  "elapsed_seconds": 157.379,
+  "dimensions": {
+    "1_performance": {
+      "api_latency_ms": {
+        "p50_ms": null,
+        "p95_ms": null,
+        "p99_ms": null,
+        "requests": 0
+      },
+      "spark_avg_trigger_ms": {
+        "admission": 2692.8,
+        "stream_s1": 2242.8,
+        "stream_s2": 2053.2
+      },
+      "batch_seconds_per_window": [
+        48.25
+      ],
+      "batch_avg_seconds": 48.25
+    },
+    "2_throughput": {
+      "spark_rows_per_sec": {
+        "admission": 0.99,
+        "stream_s1": 1.16,
+        "stream_s2": 1.27
+      },
+      "spark_total_rows": {
+        "admission": 16,
+        "stream_s1": 13,
+        "stream_s2": 13
+      }
+    },
+    "3_scalability": {
+      "windows_published": 1,
+      "first_vs_last_batch_sec": [
+        48.25
+      ],
+      "batch_time_stable": null
+    },
+    "4_stress": {
+      "max_kafka_lag": {
+        "admission": 0,
+        "stream_s1": 0,
+        "stream_s2": 0
+      },
+      "last_kafka_lag": {
+        "admission": 0,
+        "stream_s1": 0,
+        "stream_s2": 0
+      },
+      "http_5xx": 0
+    },
+    "5_resource": {
+      "samples": 14,
+      "services": {
+        "nyc-taxi-pipeline-analytics-1": {
+          "peak_mem_mb": 167.5,
+          "avg_cpu_pct": 8.5,
+          "rss_growth_pct": 6.6
+        },
+        "nyc-taxi-pipeline-datanode-1-1": {
+          "peak_mem_mb": 263.4,
+          "avg_cpu_pct": 1.2,
+          "rss_growth_pct": -3.5
+        },
+        "nyc-taxi-pipeline-datanode-2-1": {
+          "peak_mem_mb": 267.0,
+          "avg_cpu_pct": 0.7,
+          "rss_growth_pct": -3.6
+        },
+        "nyc-taxi-pipeline-kafka-1": {
+          "peak_mem_mb": 924.3,
+          "avg_cpu_pct": 37.9,
+          "rss_growth_pct": 3.2
+        },
+        "nyc-taxi-pipeline-namenode-1": {
+          "peak_mem_mb": 384.4,
+          "avg_cpu_pct": 97.9,
+          "rss_growth_pct": -25.6
+        },
+        "nyc-taxi-pipeline-postgres-1": {
+          "peak_mem_mb": 178.2,
+          "avg_cpu_pct": 21.7,
+          "rss_growth_pct": 6.7
+        },
+        "taxi-benchmark-b87ab8bd5b02": {
+          "peak_mem_mb": 4036.6,
+          "avg_cpu_pct": 355.9,
+          "rss_growth_pct": 169.2
+        }
+      }
+    },
+    "6_accuracy_excl_spike": {
+      "reconciliation_status": "equal",
+      "ground_truth_match": true,
+      "ground_truth_mismatches": [],
+      "last_window_global": {
+        "batch_request_count": 9,
+        "stream_request_count": 9,
+        "delta_request_count": 0,
+        "batch_pickup_trip_count": 1,
+        "stream_pickup_trip_count": 1,
+        "delta_pickup_trip_count": 0,
+        "batch_dropoff_request_count": 2,
+        "stream_dropoff_request_count": 2,
+        "delta_dropoff_request_count": 0,
+        "batch_completed_trip_count": 1,
+        "stream_completed_trip_count": 1,
+        "delta_completed_trip_count": 0,
+        "batch_shared_trip_count": 1,
+        "stream_shared_trip_count": 1,
+        "delta_shared_trip_count": 0,
+        "reconciliation_status": "equal",
+        "reconciliation_reason": "exact_match"
+      },
+      "admission_breakdown": [
+        {
+          "decision": "accepted",
+          "reason": "on_time",
+          "total": 13
+        },
+        {
+          "decision": "duplicate",
+          "reason": "duplicate_event_id",
+          "total": 1
+        },
+        {
+          "decision": "quarantined",
+          "reason": "late_after_final",
+          "total": 1
+        },
+        {
+          "decision": "quarantined",
+          "reason": "malformed_event",
+          "total": 1
+        }
+      ],
+      "expected_file": "C:\\Users\\Admin\\Truong-Nguyen-Binh-Minh\\School\\Bigdata\\nyc-taxi-pipeline\\output\\runs\\tlc-20261228-061529-f9683d0d\\inputs\\case-02\\expected.json"
+    },
+    "7_reliability": {
+      "worker_restarts": 0,
+      "final_backlog": {
+        "state_outbox": 0,
+        "pickups": 0
+      },
+      "requests_summary": [
+        {
+          "status": "awaiting_extension",
+          "total": 9,
+          "extensions": 0
+        }
+      ],
+      "trips_summary": []
+    }
+  },
+  "slo_checks": {
+    "summary_exists": true,
+    "e2e_exit_ok": true,
+    "reconciliation_equal": true,
+    "ground_truth_match": true,
+    "zero_restarts": true,
+    "zero_backlog": true,
+    "zero_http_5xx": null,
+    "api_p95_under_200ms": null,
+    "batch_time_stable": null,
+    "fixture_inputs": true
+  }
+}

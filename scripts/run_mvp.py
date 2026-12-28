@@ -33,9 +33,9 @@ def _fixture_key(event: dict) -> bytes | None:
     return None
 
 
-def _publish_fixture_replay(fixture_dir: Path, config, store, publisher, clock, stop, progress=None, until=None):
+def _publish_fixture_replay(fixture_dir: Path, config, store, publisher, clock, stop, progress=None, until=None, filename="events.jsonl"):
     """Replay events from a fixture's events.jsonl (including malformed/foreign/future edge-case lines)."""
-    events_file = fixture_dir / "events.jsonl"
+    events_file = fixture_dir / filename
     if not events_file.exists():
         raise FileNotFoundError(f"Fixture events file not found: {events_file}")
     fixture_name = fixture_dir.name
@@ -151,6 +151,13 @@ def e2e_config(base, start, duration, speed, *, fixture=None):
         "archive": {"group_id": "archive." + tag},
         "q1": {"checkpoint": None},  # Derive the checkpoint from the new scope, even with a custom base.
     }
+    if fixture is not None:
+        from scripts.fixture_inputs import lookup, history_windows
+        folder = ROOT / fixture
+        settings["zones_for_demo"] = [int(r["LocationID"]) for r in lookup(folder)]
+        slots = history_windows(folder)
+        settings["datasets"]["history"] = interval(min(slots).replace(tzinfo=zone),
+                                                   max(slots).replace(tzinfo=zone) + WINDOW)
     # The example version labels the original monthly files. Keep custom version strings intact.
     if config["source"].get("source_version") == origin.astimezone(zone).strftime("%Y-%m"):
         first_month = history.astimezone(zone).strftime("%Y-%m")
@@ -158,8 +165,16 @@ def e2e_config(base, start, duration, speed, *, fixture=None):
         settings["source"] = {"source_version": "..".join(sorted({first_month, last_month}))}
     path = ROOT / "output" / "runs" / tag / "config.yaml"
     path.parent.mkdir(parents=True)
+    if fixture is not None:
+        import shutil
+        snapshot = path.parent / "inputs" / folder.name
+        snapshot.mkdir(parents=True)
+        for name in ("events.jsonl", "history.json", "taxi_zone_lookup.csv", "late_after_final.jsonl", "expected.json"):
+            if (folder / name).is_file():
+                shutil.copyfile(folder / name, snapshot / name)
+        replay_cfg["fixture_path"] = str(snapshot.relative_to(ROOT))
     path.write_text(yaml.safe_dump(settings, sort_keys=False), encoding="utf-8")
-    LOG.info("E2E %s | TLC %s to %s | %g seconds at %gx", tag, start.astimezone(zone),
+    LOG.info("E2E %s | %s %s to %s | %g seconds at %gx", tag, fixture or "TLC", start.astimezone(zone),
              end.astimezone(zone), duration, speed)
     return path
 

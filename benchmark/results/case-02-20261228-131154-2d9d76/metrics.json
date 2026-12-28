@@ -1,0 +1,152 @@
+{
+  "1_performance": {
+    "api_latency_ms": {
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "requests": 0
+    },
+    "spark_avg_trigger_ms": {
+      "admission": 2297.6,
+      "stream_s1": 1918.8,
+      "stream_s2": 1766.0
+    },
+    "batch_seconds_per_window": [],
+    "batch_avg_seconds": null
+  },
+  "2_throughput": {
+    "spark_rows_per_sec": {
+      "admission": 1.31,
+      "stream_s1": 1.25,
+      "stream_s2": 1.36
+    },
+    "spark_total_rows": {
+      "admission": 15,
+      "stream_s1": 12,
+      "stream_s2": 12
+    }
+  },
+  "3_scalability": {
+    "windows_published": 0,
+    "first_vs_last_batch_sec": [],
+    "batch_time_stable": null
+  },
+  "4_stress": {
+    "max_kafka_lag": {
+      "admission": 0,
+      "stream_s1": 0,
+      "stream_s2": 0
+    },
+    "last_kafka_lag": {
+      "admission": 0,
+      "stream_s1": 0,
+      "stream_s2": 0
+    },
+    "http_5xx": 0
+  },
+  "5_resource": {
+    "samples": 17,
+    "services": {
+      "nyc-taxi-pipeline-analytics-1": {
+        "peak_mem_mb": 164.5,
+        "avg_cpu_pct": 2.9,
+        "rss_growth_pct": 5.3
+      },
+      "nyc-taxi-pipeline-datanode-1-1": {
+        "peak_mem_mb": 263.6,
+        "avg_cpu_pct": 3.6,
+        "rss_growth_pct": 8.7
+      },
+      "nyc-taxi-pipeline-datanode-2-1": {
+        "peak_mem_mb": 266.6,
+        "avg_cpu_pct": 3.2,
+        "rss_growth_pct": 2.1
+      },
+      "nyc-taxi-pipeline-kafka-1": {
+        "peak_mem_mb": 901.7,
+        "avg_cpu_pct": 39.9,
+        "rss_growth_pct": 3.3
+      },
+      "nyc-taxi-pipeline-namenode-1": {
+        "peak_mem_mb": 369.1,
+        "avg_cpu_pct": 92.1,
+        "rss_growth_pct": 15.1
+      },
+      "nyc-taxi-pipeline-postgres-1": {
+        "peak_mem_mb": 181.1,
+        "avg_cpu_pct": 19.4,
+        "rss_growth_pct": 5.2
+      },
+      "taxi-benchmark-e6e5ae982bf3": {
+        "peak_mem_mb": 3521.5,
+        "avg_cpu_pct": 312.7,
+        "rss_growth_pct": 115.6
+      }
+    }
+  },
+  "6_accuracy_excl_spike": {
+    "reconciliation_status": null,
+    "ground_truth_match": false,
+    "ground_truth_mismatches": [
+      "reconciliation_status: actual=None != expected='equal'",
+      "case: INCOMPLETE",
+      "reconciliation_status: INCOMPLETE",
+      "window.start: INCOMPLETE",
+      "window.end: INCOMPLETE",
+      "admission_decisions.accepted: INCOMPLETE",
+      "admission_decisions.duplicate_event_id: INCOMPLETE",
+      "admission_decisions.malformed_event: INCOMPLETE",
+      "admission_decisions.late_after_final: INCOMPLETE",
+      "window_counts_by_zone.161.request_count: INCOMPLETE",
+      "window_counts_by_zone.161.request_count: INCOMPLETE",
+      "window_counts_by_zone.161.pickup_trip_count: INCOMPLETE",
+      "window_counts_by_zone.161.pickup_trip_count: INCOMPLETE",
+      "window_counts_by_zone.161.dropoff_request_count: INCOMPLETE",
+      "window_counts_by_zone.161.dropoff_request_count: INCOMPLETE",
+      "window_counts_by_zone.161.completed_trip_count: INCOMPLETE",
+      "window_counts_by_zone.161.completed_trip_count: INCOMPLETE",
+      "window_counts_by_zone.161.shared_trip_count: INCOMPLETE",
+      "window_counts_by_zone.161.shared_trip_count: INCOMPLETE",
+      "window_counts_by_zone.230.request_count: INCOMPLETE",
+      "window_counts_by_zone.230.request_count: INCOMPLETE",
+      "window_counts_by_zone.230.pickup_trip_count: INCOMPLETE",
+      "window_counts_by_zone.230.pickup_trip_count: INCOMPLETE",
+      "window_counts_by_zone.230.dropoff_request_count: INCOMPLETE",
+      "window_counts_by_zone.230.dropoff_request_count: INCOMPLETE",
+      "window_counts_by_zone.230.completed_trip_count: INCOMPLETE",
+      "window_counts_by_zone.230.completed_trip_count: INCOMPLETE",
+      "window_counts_by_zone.230.shared_trip_count: INCOMPLETE",
+      "window_counts_by_zone.230.shared_trip_count: INCOMPLETE",
+      "window_counts_by_zone.236.request_count: INCOMPLETE",
+      "window_counts_by_zone.236.request_count: INCOMPLETE",
+      "window_counts_by_zone.236.pickup_trip_count: INCOMPLETE",
+      "window_counts_by_zone.236.pickup_trip_count: INCOMPLETE",
+      "window_counts_by_zone.236.dropoff_request_count: INCOMPLETE",
+      "window_counts_by_zone.236.dropoff_request_count: INCOMPLETE",
+      "window_counts_by_zone.236.completed_trip_count: INCOMPLETE",
+      "window_counts_by_zone.236.completed_trip_count: INCOMPLETE",
+      "window_counts_by_zone.236.shared_trip_count: INCOMPLETE",
+      "window_counts_by_zone.236.shared_trip_count: INCOMPLETE",
+      "global_counts.request_count: INCOMPLETE",
+      "global_counts.request_count: INCOMPLETE",
+      "global_counts.pickup_trip_count: INCOMPLETE",
+      "global_counts.pickup_trip_count: INCOMPLETE",
+      "global_counts.dropoff_request_count: INCOMPLETE",
+      "global_counts.dropoff_request_count: INCOMPLETE",
+      "global_counts.completed_trip_count: INCOMPLETE",
+      "global_counts.completed_trip_count: INCOMPLETE",
+      "global_counts.shared_trip_count: INCOMPLETE",
+      "global_counts.shared_trip_count: INCOMPLETE",
+      "wrong_member_dropoffs: INCOMPLETE"
+    ],
+    "last_window_global": null,
+    "admission_breakdown": [],
+    "expected_file": "C:\\Users\\Admin\\Truong-Nguyen-Binh-Minh\\School\\Bigdata\\nyc-taxi-pipeline\\output\\runs\\tlc-20261228-061158-e49aab3a\\inputs\\case-02\\expected.json"
+  },
+  "7_reliability": {
+    "worker_restarts": 0,
+    "final_backlog": {},
+    "requests_summary": [],
+    "trips_summary": []
+  }
+}

@@ -12,16 +12,18 @@ V2 architecture:
 import argparse
 import os
 import sys
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
+from threading import Lock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from nyc_taxi_pipeline.ingestion.config import hdfs_root, load_config
+from nyc_taxi_pipeline.ingestion.config import dataset_ranges, hdfs_root, load_config
 from nyc_taxi_pipeline.pipeline.stream import q1_worker
 from nyc_taxi_pipeline.shared.clock import worker_ready
-from nyc_taxi_pipeline.warehouse.connection import read_sql, transaction
+from nyc_taxi_pipeline.warehouse.connection import parse_iso_timestamp, read_sql, transaction
 from nyc_taxi_pipeline.warehouse.replay_state import ReplayStateStore, execute
 
 
@@ -51,6 +53,8 @@ def run_spark_branch(store: ReplayStateStore, config: dict, branch: str, topic: 
         ).selectExpr("CAST(value AS STRING) AS value")
 
         if branch == "s1":
+            batch_lock = Lock()
+            after_s1_batch = None
             handler = partial(
                 q1_worker.run_s1_partition,
                 dsn=store.dsn,
@@ -61,8 +65,11 @@ def run_spark_branch(store: ReplayStateStore, config: dict, branch: str, topic: 
 
             def process_batch(df, _batch_id):
                 # Partition by pickup_zone_id so all events for a zone run together in parallel.
-                keyed = df.withColumn("part_key", F.get_json_object("value", "$.pickup_zone_id"))
-                keyed.repartition(partitions, "part_key").select("value").foreachPartition(handler)
+                with batch_lock:
+                    keyed = df.withColumn("part_key", F.get_json_object("value", "$.pickup_zone_id"))
+                    keyed.repartition(partitions, "part_key").select("value").foreachPartition(handler)
+                if after_s1_batch is not None:
+                    after_s1_batch()
 
         else:
             handler = partial(
@@ -95,7 +102,55 @@ def run_spark_branch(store: ReplayStateStore, config: dict, branch: str, topic: 
         if os.getenv("TAXI_READY_DIR"):
             query.processAllAvailable()
             worker_ready()
-        monitor_stream(query, f"stream_{branch}")
+        if branch != "s1":
+            monitor_stream(query, f"stream_{branch}")
+            return
+
+        from nyc_taxi_pipeline.pipeline.stream.spike_finalizer import (
+            finalize_spikes, publish_pending_spikes, spike_boundary,
+        )
+        from nyc_taxi_pipeline.pipeline.stream.stream_s1_alerts import s1_publisher
+        from nyc_taxi_pipeline.shared.clock import SharedClock
+
+        start, _ = dataset_ranges(config)["replay"]
+        operational = ReplayStateStore.from_config(config) if config.get("mode") == "demo" else None
+        shared_clock = SharedClock(operational) if operational else None
+        last_boundary = None
+        with s1_publisher(config) as publish:
+            def tick_spikes():
+                nonlocal last_boundary
+                # A clock tick can also run with an idle Kafka source.
+                if not batch_lock.acquire(blocking=False):
+                    return
+                try:
+                    if shared_clock:
+                        if not shared_clock.state():
+                            launch = operational.get("run", "launch") or {}
+                            if not (config["clock"].get("wall_start") or launch.get("wall_start")):
+                                return
+                            now = operational.replay_clock(config).now()
+                        else:
+                            state = shared_clock.status()
+                            if state["status"] in ("WARMING_UP", "READY"):
+                                return
+                            now = parse_iso_timestamp(state["now"])
+                    else:
+                        now = datetime.now(timezone.utc)
+                    boundary = spike_boundary(now)
+                    if boundary != last_boundary:
+                        finalize_spikes(store, config, start, now)
+                        publish_pending_spikes(store, publish)
+                        last_boundary = boundary
+                finally:
+                    batch_lock.release()
+
+            if once:
+                monitor_stream(query, "stream_s1")
+                tick_spikes()
+            else:
+                after_s1_batch = tick_spikes
+                monitor_stream(query, "stream_s1", on_poll=tick_spikes)
+                after_s1_batch = None
     finally:
         spark.stop()
 

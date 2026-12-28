@@ -6,9 +6,17 @@ slo:
   zero_http_5xx: true
   api_p95_ms_max: 200.0
   batch_time_growth_ratio_max: 1.5
-  exclude_spike_accuracy: true
+  exclude_spike_accuracy: false
 
 workloads:
+  case-02:
+    name: Admission, dirty input and late after final
+    fixture: data/fixtures/case-02
+    start: "2025-01-20T08:00:00-05:00"
+    duration_minutes: 15
+    speed: 1
+    dimensions: [accuracy, reliability]
+
   W1:
     name: Normal + Velocity Edge Cases
     fixture: data/fixtures/case-03
@@ -26,12 +34,12 @@ workloads:
     dimensions: [throughput, performance, stress, resource]
 
   W3:
-    name: Spike Burst (Accuracy Excluded)
+    name: Spike Burst
     fixture: data/fixtures/case-01
     start: "2025-01-20T08:00:00-05:00"
     duration_minutes: 15
     speed: 1
-    dimensions: [performance, reliability]
+    dimensions: [performance, accuracy, reliability]
 
   W4:
     name: Sparse Multi-Zone + 90m Serving View

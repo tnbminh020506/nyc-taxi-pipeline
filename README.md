@@ -54,13 +54,23 @@ Tổng toàn hệ thống có thể khớp dù một vùng thiếu dòng dữ li
 
 ## Chạy Benchmark (Fixture & Dữ liệu HDFS thật)
 
-Thư mục [`benchmark/`](benchmark/README.md) hỗ trợ chạy chuẩn hóa cả trên các bộ kiểm thử có Ground Truth (`data/fixtures/case-03..case-08`) lẫn trên dữ liệu Yellow Taxi thật từ HDFS, tự động lấy mẫu CPU/RAM và xuất báo cáo 7 khía cạnh vào `benchmark/results/`.
+Xem [hướng dẫn chạy suite và chấm lại](benchmark/README.md). Chạy từ thư mục repo.
+
+```powershell
+.\.venv\Scripts\python.exe benchmark/run.py --check-coverage
+.\.venv\Scripts\python.exe benchmark/run.py --case 02
+.\.venv\Scripts\python.exe benchmark/run.py --suite fixtures
+.\.venv\Scripts\python.exe benchmark/run.py --suite overnight --speed 1 --tlc-duration 300
+```
+
+Thư mục [`benchmark/`](benchmark/README.md) hỗ trợ chạy chuẩn hóa cả trên các bộ kiểm thử có Ground Truth (`data/fixtures/case-01..case-08`) lẫn trên dữ liệu Yellow Taxi thật từ HDFS, tự động lấy mẫu CPU/RAM và xuất báo cáo 7 khía cạnh vào `benchmark/results/`.
 
 ```powershell
 # 1. Khởi động hạ tầng nền
 docker compose up -d
 
 # 2. Chạy trên Fixture (phát events.jsonl và tự động so khớp expected.json)
+.\.venv\Scripts\python.exe benchmark/run.py --workload W3          # case-01: Baseline, H3, Serving
 .\.venv\Scripts\python.exe benchmark/run.py --workload W1          # case-03: Normal + Velocity 1s burst (1x)
 .\.venv\Scripts\python.exe benchmark/run.py --workload W2          # case-04: High volume 240 events/s (1x)
 .\.venv\Scripts\python.exe benchmark/run.py --workload W4          # case-05: Sparse + 90m Serving 60m + B2 K=4

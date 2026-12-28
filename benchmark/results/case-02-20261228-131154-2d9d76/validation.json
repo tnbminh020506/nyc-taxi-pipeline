@@ -1,0 +1,446 @@
+{
+  "correctness": "FAIL",
+  "input_integrity": "INCOMPLETE",
+  "checks": [
+    {
+      "field": "case",
+      "expected": "case-02",
+      "actual": null,
+      "source": "actual.json",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "reconciliation_status",
+      "expected": "equal",
+      "actual": null,
+      "source": "actual.json",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window.start",
+      "expected": "2025-01-20T08:00:00-05:00",
+      "actual": null,
+      "source": "actual.json",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window.end",
+      "expected": "2025-01-20T08:15:00-05:00",
+      "actual": null,
+      "source": "actual.json",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "admission_decisions.accepted",
+      "expected": 13,
+      "actual": null,
+      "source": "actual.json",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "admission_decisions.duplicate_event_id",
+      "expected": 1,
+      "actual": null,
+      "source": "actual.json",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "admission_decisions.malformed_event",
+      "expected": 1,
+      "actual": null,
+      "source": "actual.json",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "admission_decisions.late_after_final",
+      "expected": 1,
+      "actual": null,
+      "source": "actual.json",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.161.request_count",
+      "expected": 2,
+      "actual": null,
+      "source": "161/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.161.request_count",
+      "expected": 2,
+      "actual": null,
+      "source": "161/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.161.pickup_trip_count",
+      "expected": 1,
+      "actual": null,
+      "source": "161/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.161.pickup_trip_count",
+      "expected": 1,
+      "actual": null,
+      "source": "161/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.161.dropoff_request_count",
+      "expected": 1,
+      "actual": null,
+      "source": "161/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.161.dropoff_request_count",
+      "expected": 1,
+      "actual": null,
+      "source": "161/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.161.completed_trip_count",
+      "expected": 1,
+      "actual": null,
+      "source": "161/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.161.completed_trip_count",
+      "expected": 1,
+      "actual": null,
+      "source": "161/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.161.shared_trip_count",
+      "expected": 1,
+      "actual": null,
+      "source": "161/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.161.shared_trip_count",
+      "expected": 1,
+      "actual": null,
+      "source": "161/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.230.request_count",
+      "expected": 7,
+      "actual": null,
+      "source": "230/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.230.request_count",
+      "expected": 7,
+      "actual": null,
+      "source": "230/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.230.pickup_trip_count",
+      "expected": 0,
+      "actual": null,
+      "source": "230/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.230.pickup_trip_count",
+      "expected": 0,
+      "actual": null,
+      "source": "230/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.230.dropoff_request_count",
+      "expected": 1,
+      "actual": null,
+      "source": "230/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.230.dropoff_request_count",
+      "expected": 1,
+      "actual": null,
+      "source": "230/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.230.completed_trip_count",
+      "expected": 1,
+      "actual": null,
+      "source": "230/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.230.completed_trip_count",
+      "expected": 1,
+      "actual": null,
+      "source": "230/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.230.shared_trip_count",
+      "expected": 0,
+      "actual": null,
+      "source": "230/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.230.shared_trip_count",
+      "expected": 0,
+      "actual": null,
+      "source": "230/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.236.request_count",
+      "expected": 0,
+      "actual": null,
+      "source": "236/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.236.request_count",
+      "expected": 0,
+      "actual": null,
+      "source": "236/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.236.pickup_trip_count",
+      "expected": 0,
+      "actual": null,
+      "source": "236/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.236.pickup_trip_count",
+      "expected": 0,
+      "actual": null,
+      "source": "236/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.236.dropoff_request_count",
+      "expected": 0,
+      "actual": null,
+      "source": "236/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.236.dropoff_request_count",
+      "expected": 0,
+      "actual": null,
+      "source": "236/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.236.completed_trip_count",
+      "expected": 0,
+      "actual": null,
+      "source": "236/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.236.completed_trip_count",
+      "expected": 0,
+      "actual": null,
+      "source": "236/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.236.shared_trip_count",
+      "expected": 0,
+      "actual": null,
+      "source": "236/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_counts_by_zone.236.shared_trip_count",
+      "expected": 0,
+      "actual": null,
+      "source": "236/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "global_counts.request_count",
+      "expected": 9,
+      "actual": null,
+      "source": "global/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "global_counts.request_count",
+      "expected": 9,
+      "actual": null,
+      "source": "global/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "global_counts.pickup_trip_count",
+      "expected": 1,
+      "actual": null,
+      "source": "global/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "global_counts.pickup_trip_count",
+      "expected": 1,
+      "actual": null,
+      "source": "global/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "global_counts.dropoff_request_count",
+      "expected": 2,
+      "actual": null,
+      "source": "global/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "global_counts.dropoff_request_count",
+      "expected": 2,
+      "actual": null,
+      "source": "global/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "global_counts.completed_trip_count",
+      "expected": 1,
+      "actual": null,
+      "source": "global/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "global_counts.completed_trip_count",
+      "expected": 1,
+      "actual": null,
+      "source": "global/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "global_counts.shared_trip_count",
+      "expected": 1,
+      "actual": null,
+      "source": "global/batch",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "global_counts.shared_trip_count",
+      "expected": 1,
+      "actual": null,
+      "source": "global/stream",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "wrong_member_dropoffs",
+      "expected": [
+        "intruder"
+      ],
+      "actual": null,
+      "source": "actual.json",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "alerts_from_s1.zone_230_spike.bucket_start",
+      "expected": "2025-01-20T08:03:15-05:00",
+      "actual": null,
+      "status": "SKIPPED",
+      "source": "Spike 15s excluded"
+    },
+    {
+      "field": "alerts_from_s1.zone_230_spike.current_count",
+      "expected": 6,
+      "actual": null,
+      "status": "SKIPPED",
+      "source": "Spike 15s excluded"
+    },
+    {
+      "field": "alerts_from_s1.zone_230_spike.previous_count",
+      "expected": 0,
+      "actual": null,
+      "status": "SKIPPED",
+      "source": "Spike 15s excluded"
+    },
+    {
+      "field": "alerts_from_s1.zone_230_spike.ratio",
+      "expected": null,
+      "actual": null,
+      "status": "SKIPPED",
+      "source": "Spike 15s excluded"
+    },
+    {
+      "field": "alerts_from_s1.zone_230_spike.reason",
+      "expected": "increase_from_zero",
+      "actual": null,
+      "status": "SKIPPED",
+      "source": "Spike 15s excluded"
+    }
+  ],
+  "inputs": [
+    {
+      "field": "replay_id",
+      "expected": "tlc-20261228-061158-e49aab3a",
+      "actual": null,
+      "source": "fixture inputs",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "events.jsonl",
+      "expected": "05580ebe739b62c76c41d85dd1778b9b71e69c83952ccf4bedd5d5184e813304",
+      "actual": null,
+      "source": "fixture inputs",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "events.jsonl.acks",
+      "expected": 15,
+      "actual": null,
+      "source": "fixture inputs",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "history.json",
+      "expected": "8a450b8edb001c48557c1284deccc124590d426dc8bef19289930b362bf862ec",
+      "actual": null,
+      "source": "fixture inputs",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "taxi_zone_lookup.csv",
+      "expected": "61f9a34380c63caf489a873064133945cbc36b80dd9456fdabab1b24ed713d06",
+      "actual": null,
+      "source": "fixture inputs",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "late_after_final.jsonl",
+      "expected": "dc75606a2ffeaf2f538c12c7762f407540026af20bf58fa86e6eef54937ef655",
+      "actual": null,
+      "source": "fixture inputs",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "late_after_final.jsonl.acks",
+      "expected": 1,
+      "actual": null,
+      "source": "fixture inputs",
+      "status": "INCOMPLETE"
+    },
+    {
+      "field": "window_starts",
+      "expected": [
+        "2025-01-20T08:00:00-05:00"
+      ],
+      "actual": null,
+      "source": "fixture inputs",
+      "status": "INCOMPLETE"
+    }
+  ]
+}

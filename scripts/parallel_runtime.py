@@ -174,6 +174,8 @@ def run(config, path, start, manifest, until, *, auto_start=False):
 
     if config["mode"] not in ("demo","live"):
         raise ValueError("parallel mode must be demo or live")
+    fixture_path = config.get("replay", {}).get("fixture_path")
+    fixture = ROOT / fixture_path if fixture_path else None
     operational = ReplayStateStore.from_config(config)
     analytical = ReplayStateStore.from_config(config,role="olap")
     if operational.dsn == analytical.dsn:
@@ -204,7 +206,10 @@ def run(config, path, start, manifest, until, *, auto_start=False):
             raise ValueError("Scope already pinned to a different launch")
         first_launch = not launch
         if first_launch:
-            if not manifest:
+            if fixture:
+                from scripts.fixture_inputs import prepare
+                manifest = prepare(fixture, directory, analytical, config["business_timezone"])
+            elif not manifest:
                 LOG.info("Preparing and verifying HDFS datasets...")
                 manifest = publish_datasets(config)["manifest_uri"]
             beginnings = consumer.beginning_offsets(parts)
@@ -273,6 +278,7 @@ def run(config, path, start, manifest, until, *, auto_start=False):
         with transaction(analytical.dsn) as conn:
             last = rows(conn,"SELECT max(cutoff) AS cutoff FROM mvp_cutoffs WHERE scope_id=%s",(analytical.scope_id,))[0]
         cutoff = (last["cutoff"] or first) + WINDOW
+        late_sent = False
         stable = None
         stopping = False
         next_progress = 0
@@ -321,8 +327,11 @@ def run(config, path, start, manifest, until, *, auto_start=False):
                     time.sleep(0.2)
                     continue
                 now = datetime.fromisoformat(status["now"])
+                if fixture and fixture.name == "case-05" and now >= start + WINDOW * 4:
+                    from scripts.fixture_evidence import observe_serving
+                    observe_serving(directory, analytical, now)
                 if auto_start and time.monotonic() >= next_progress:
-                    phase = "Draining" if now >= until else "Replaying TLC"
+                    phase = "Draining" if now >= until else f"Replaying {fixture.name if fixture else 'TLC'}"
                     expected = max(0, (until - first) // WINDOW)
                     published = expected - pending_windows(analytical, first, until)
                     LOG.info("%s | clock %s | Batch %d/%d", phase, now, published, expected)
@@ -348,8 +357,24 @@ def run(config, path, start, manifest, until, *, auto_start=False):
                             stable = spans
                             time.sleep(1)
                             continue
+                        from nyc_taxi_pipeline.pipeline.stream.spike_finalizer import spikes_drained
+                        if not spikes_drained(analytical, start, now):
+                            time.sleep(1)
+                            continue
+                        if fixture and not late_sent and (fixture / "late_after_final.jsonl").exists():
+                            from scripts.run_mvp import _publish_fixture_replay, TaxiPublisher
+                            with TaxiPublisher.from_config(config) as publisher:
+                                n = _publish_fixture_replay(fixture, config, operational, publisher, clock, stop,
+                                                            until=until, filename="late_after_final.jsonl")
+                            operational.put("run", [("late_sent", {"count": n}, None, None)])
+                            late_sent = True
+                            stable = None
+                            continue
                         clock.finish()
                     write_summary(directory, operational, analytical, clock, failures, time.monotonic()-started)
+                    if fixture:
+                        from scripts.fixture_evidence import collect
+                        collect(directory, operational, analytical, config)
                     if auto_start:
                         LOG.info("Finished. Run docker compose run --rm report --replay-id %s", operational.replay_id)
                     return 0
