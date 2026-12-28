@@ -52,6 +52,8 @@ Fixture lưu bản sao đầu vào trong `output/runs/<replay_id>/inputs`. Batch
 
 ## Đọc báo cáo
 
+Replay ở chế độ demo ghi thêm `output/runs/<replay_id>/spike_measurement.json`. Mục Spike timing observation trong báo cáo benchmark cho biết số yêu cầu S1 ghi tại biên bucket, trong 2 giây, từ trên 2 đến 5 giây và sau 5 giây thực. So quyết định đã chạy với số đếm mà S1 ghi được trước biên cộng 5 giây, giữ nguyên tham chiếu và trạng thái đợt đang mở. Báo riêng bucket thiếu mốc đồng hồ, đang trong đợt đã mở hoặc được đánh giá sau hạn giả định. Thời điểm ghi đo tại SQL sát lúc commit lô. Số đo dùng để phân tích và giữ nguyên tiêu chí chấm benchmark. Có thể tắt bằng `q1.spike_measurement: false`.
+
 Mở `benchmark/results/<suite_id>/suite_report.md` hoặc `suite_summary.csv`. Mỗi job có đường dẫn về phiên gốc trong `run_reference.json`. Xem `validation.json` để tra từng giá trị expected, actual và nguồn. Số liệu hiệu năng ở `metrics.json`. Báo cáo từng phiên lưu trong `benchmark_report.md` và `benchmark_result.json`.
 
 - PASS và FAIL biểu thị kết quả đối chiếu. ERROR là lỗi thực thi. INCOMPLETE biểu thị thiếu bằng chứng hoặc có trường chưa hỗ trợ. N/A áp dụng cho tiêu chí ngoài phạm vi, ví dụ Ground Truth của TLC và độ trễ API khi fixture không tạo tải API.

@@ -109,6 +109,7 @@ def run_spark_branch(store: ReplayStateStore, config: dict, branch: str, topic: 
         from nyc_taxi_pipeline.pipeline.stream.spike_finalizer import (
             finalize_spikes, publish_pending_spikes, spike_boundary,
         )
+        from nyc_taxi_pipeline.pipeline.stream.spike_measurement import measurement_enabled
         from nyc_taxi_pipeline.pipeline.stream.stream_s1_alerts import s1_publisher
         from nyc_taxi_pipeline.shared.clock import SharedClock
 
@@ -116,6 +117,7 @@ def run_spark_branch(store: ReplayStateStore, config: dict, branch: str, topic: 
         operational = ReplayStateStore.from_config(config) if config.get("mode") == "demo" else None
         shared_clock = SharedClock(operational) if operational else None
         last_boundary = None
+        measure_spikes = measurement_enabled(config)
         with s1_publisher(config) as publish:
             def tick_spikes():
                 nonlocal last_boundary
@@ -123,22 +125,29 @@ def run_spark_branch(store: ReplayStateStore, config: dict, branch: str, topic: 
                 if not batch_lock.acquire(blocking=False):
                     return
                 try:
+                    anchor = None
                     if shared_clock:
                         if not shared_clock.state():
                             launch = operational.get("run", "launch") or {}
                             if not (config["clock"].get("wall_start") or launch.get("wall_start")):
                                 return
-                            now = operational.replay_clock(config).now()
+                            clock = operational.replay_clock(config)
+                            now = clock.now()
+                            anchor = (clock.simulation_start, clock.wall_start, clock.speed)
                         else:
                             state = shared_clock.status()
                             if state["status"] in ("WARMING_UP", "READY"):
                                 return
                             now = parse_iso_timestamp(state["now"])
+                            if state["status"] == "RUNNING":
+                                anchor = (state["simulation_at"], state["wall_at"], state["speed"])
                     else:
                         now = datetime.now(timezone.utc)
+                        epoch = datetime.fromtimestamp(0, timezone.utc)
+                        anchor = (epoch, epoch, 1)
                     boundary = spike_boundary(now)
                     if boundary != last_boundary:
-                        finalize_spikes(store, config, start, now)
+                        finalize_spikes(store, config, start, now, observe=measure_spikes, clock_anchor=anchor)
                         publish_pending_spikes(store, publish)
                         last_boundary = boundary
                 finally:

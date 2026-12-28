@@ -372,6 +372,9 @@ def evaluate_run(
         },
         "slo_checks": checks,
     }
+    measurement_path = run_dir / "spike_measurement.json"
+    if measurement_path.is_file():
+        report["spike_measurement"] = json.loads(measurement_path.read_text(encoding="utf-8"))
 
     if compare_path and compare_path.exists():
         prev = json.loads(compare_path.read_text(encoding="utf-8"))
@@ -427,6 +430,19 @@ def render_markdown(report: dict[str, Any]) -> str:
     if "coverage" in report["validation"]:
         coverage = report["validation"]["coverage"]
         lines.append(f"Ground truth coverage: {coverage['checked']}/{coverage['required']} ({coverage['percent']}%)")
+    if measurement := report.get("spike_measurement"):
+        decisions = measurement["decisions"]
+        requests = measurement["requests"]
+        lines += [
+            "", "## Spike timing observation",
+            f"- Waiting {measurement['grace_wall_seconds']} wall seconds would open "
+            f"{decisions['changed_to_spike']} additional spikes across {decisions['compared']} comparable buckets.",
+            f"- Requests after the boundary: up to 2s = {requests['within_2s']}, "
+            f"2–5s = {requests['within_5s']}, after 5s = {requests['after_5s']}.",
+            f"- Buckets without a clock boundary = {decisions['unknown_boundary']}. "
+            f"Buckets already evaluated after the deadline = {decisions['evaluated_after_deadline']}.",
+            "",
+        ]
     lines += ["## Assessment", *[f"- {k}: **{v}**" for k,v in report["groups"].items()],
               "", "|Check|Expected|Actual|Status|Evidence|", "|---|---|---|---|---|"]
     detail = report["validation"]

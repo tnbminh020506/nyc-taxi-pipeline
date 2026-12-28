@@ -75,6 +75,30 @@ CREATE TABLE IF NOT EXISTS q1_spike_bucket (
 CREATE INDEX IF NOT EXISTS idx_q1_spike_bucket_time
     ON q1_spike_bucket (scope_id, replay_id, start_at);
 
+CREATE TABLE IF NOT EXISTS q1_spike_arrival_observations (
+    scope_id text NOT NULL,
+    replay_id text NOT NULL,
+    zone_id int NOT NULL,
+    bucket_start timestamptz NOT NULL,
+    request_count bigint NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE INDEX IF NOT EXISTS idx_q1_spike_arrival_replay
+    ON q1_spike_arrival_observations (scope_id, replay_id, bucket_start);
+
+CREATE TABLE IF NOT EXISTS q1_spike_seal_observations (
+    scope_id text NOT NULL,
+    replay_id text NOT NULL,
+    start_at timestamptz NOT NULL,
+    through_at timestamptz NOT NULL,
+    evaluated_at timestamptz NOT NULL,
+    simulation_anchor timestamptz,
+    wall_anchor timestamptz,
+    speed double precision,
+    PRIMARY KEY (scope_id, replay_id, through_at)
+);
+
 CREATE TABLE IF NOT EXISTS q1_zone_spike_progress (
     scope_id text NOT NULL,
     replay_id text NOT NULL,

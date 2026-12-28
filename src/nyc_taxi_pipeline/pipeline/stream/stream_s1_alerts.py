@@ -152,6 +152,8 @@ def _commit_s1_totals(
     window_upserts: list,
     spike_deltas: dict,
     alerts: list[dict] = (),
+    *,
+    measure_spikes: bool = False,
 ) -> None:
     """Persist spike counts and the existing baseline results after Kafka ack."""
     from psycopg2.extras import execute_values
@@ -159,7 +161,7 @@ def _commit_s1_totals(
     if spike_deltas:
         from .spike_finalizer import record_spike_counts
 
-        record_spike_counts(conn, store, spike_deltas)
+        record_spike_counts(conn, store, spike_deltas, measure=measure_spikes)
     if alerts:
         store.put(
             "alert",
@@ -293,6 +295,9 @@ def process_s1_events(
     publish: Callable[[list[dict]], None],
 ) -> int:
     """Process one zone-partitioned micro-batch for Stream 1 (Baseline + Spike 15s)."""
+    from .spike_measurement import measurement_enabled
+
+    measure_spikes = measurement_enabled(config)
     scoped = [
         ev for ev in events
         if ev.get("scope_id") == store.scope_id and ev.get("replay_id") == store.replay_id
@@ -335,7 +340,7 @@ def process_s1_events(
             # Persist new baseline snapshots before releasing DB locks to publish to Kafka.
             _prewrite_baseline_snapshots(conn, store, window_upserts)
         else:
-            _commit_s1_totals(conn, store, window_upserts, spike_deltas)
+            _commit_s1_totals(conn, store, window_upserts, spike_deltas, measure_spikes=measure_spikes)
             record_receipts(conn, store.scope_id, store.replay_id, "s1", fresh)
             return len(fresh)
 
@@ -362,7 +367,7 @@ def process_s1_events(
                     spike_deltas_2[(z, _floor_bin(ev_at, 15))] += 1
             window_upserts, _ = _evaluate_baselines(conn, store, config, win_deltas_2, zones_2) if win_deltas_2 else ([], [])
             spike_deltas = spike_deltas_2
-        _commit_s1_totals(conn, store, window_upserts, spike_deltas, alerts=alerts)
+        _commit_s1_totals(conn, store, window_upserts, spike_deltas, alerts=alerts, measure_spikes=measure_spikes)
         record_receipts(conn, store.scope_id, store.replay_id, "s1", still_fresh)
         return len(still_fresh)
 

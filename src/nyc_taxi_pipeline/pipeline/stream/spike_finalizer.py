@@ -27,7 +27,7 @@ def _state(store, conn):
     return store.get("spike_clock", store.replay_id, conn=conn)
 
 
-def record_spike_counts(conn, store, deltas):
+def record_spike_counts(conn, store, deltas, *, measure=False):
     """Workers may write different zones concurrently, but cannot race the clock seal."""
     from psycopg2.extras import execute_values
 
@@ -44,6 +44,14 @@ def record_spike_counts(conn, store, deltas):
                 ON CONFLICT (scope_id, replay_id, zone_id, start_at) DO UPDATE
                 SET requests = q1_spike_bucket.requests + excluded.requests
             """, values, page_size=1000)
+    if measure:
+        with conn.cursor() as cur:
+            execute_values(cur, """
+                INSERT INTO q1_spike_arrival_observations
+                    (scope_id, replay_id, zone_id, bucket_start, request_count)
+                VALUES %s
+            """, [(store.scope_id, store.replay_id, zone, at, count)
+                  for (zone, at), count in deltas.items()], page_size=1000)
 
 
 def _open_alert(store, zone, at, count, reference, k, minimum, cutoff, evaluated_at):
@@ -94,7 +102,7 @@ def _episode_entry(alert):
     return alert["alert_id"], alert, alert["evaluated_at"], None
 
 
-def finalize_spikes(store, config, start, now):
+def finalize_spikes(store, config, start, now, *, observe=False, clock_anchor=None):
     """Persist the cursor, episode views and Kafka notifications atomically."""
     cutoff = spike_boundary(now)
     first = spike_boundary(start)
@@ -123,6 +131,14 @@ def finalize_spikes(store, config, start, now):
         )}
         changed, opened = {}, []
         evaluated = datetime.now(timezone.utc).isoformat()
+        if observe and previous < cutoff:
+            execute(conn, """
+                INSERT INTO q1_spike_seal_observations
+                    (scope_id, replay_id, start_at, through_at, evaluated_at,
+                     simulation_anchor, wall_anchor, speed)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+            """, (store.scope_id, store.replay_id, previous, cutoff, evaluated,
+                  *(clock_anchor or (None, None, None))))
         for zone in counts.keys() | active.keys():
             alert = active.get(zone)
             zone_counts = counts[zone]

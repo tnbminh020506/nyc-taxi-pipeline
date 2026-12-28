@@ -372,6 +372,19 @@ def run(config, path, start, manifest, until, *, auto_start=False):
                             continue
                         clock.finish()
                     write_summary(directory, operational, analytical, clock, failures, time.monotonic()-started)
+                    if demo:
+                        from nyc_taxi_pipeline.pipeline.stream.spike_measurement import (
+                            collect_spike_measurements, measurement_enabled,
+                        )
+                        if measurement_enabled(config):
+                            try:
+                                measurement = collect_spike_measurements(analytical, config)
+                                if measurement is not None:
+                                    (directory / "spike_measurement.json").write_text(
+                                        json.dumps(measurement, indent=2) + "\n", encoding="utf8",
+                                    )
+                            except Exception:
+                                LOG.warning("Spike measurement unavailable", exc_info=True)
                     if fixture:
                         from scripts.fixture_evidence import collect
                         collect(directory, operational, analytical, config)
