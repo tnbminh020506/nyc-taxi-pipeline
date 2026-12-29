@@ -153,10 +153,11 @@ def main():
             assert zone["reconciliation_status"]=="equal" and zone["batch_request_count"]==expected,zone
         with transaction(db.dsn) as conn:
             counts = rows(conn, """
-                SELECT w.request_count FROM batch_window_counts w JOIN batch_runs b USING (scope_id,batch_version)
+                SELECT w.window_start, w.request_count
+                FROM batch_window_counts w JOIN batch_runs b USING (scope_id,batch_version)
                 WHERE w.scope_id=%s AND b.cutoff=%s AND w.zone_id=1 ORDER BY w.window_start
             """, (tag,second))
-        assert [r["request_count"] for r in counts] == [5,1],counts
+        assert counts == [{"window_start": cutoff, "request_count": 1}], counts
         print("PASS P01: pending extended, 08:12 quarantined after final, 08:15 accepted in next window")
         assert enqueue_final_correction(cfg, ops, db, start, second, spans)["status"] == "queued"
         run("run_batch.py", "watch", "--once", "--range-start", start.isoformat(), "--zones", "1,2")

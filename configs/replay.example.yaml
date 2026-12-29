@@ -29,6 +29,9 @@ storage:
     "datanode-3:9868": http://datanode-3:9868
 warehouse:
   dsn: null # Resolved from POSTGRES_DSN.
+batch:
+  separate_reconciliation: true
+  concurrent_jobs: 2
 api:
   host: 0.0.0.0
   port: 8080
