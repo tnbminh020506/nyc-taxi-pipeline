@@ -23,8 +23,11 @@ kiểm mọi offset trong ``archive_offset_ranges`` đều đọc được và c
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Dict, List, Sequence, Tuple
 
 from pyspark import StorageLevel
@@ -271,6 +274,48 @@ def _read_lines(spark: SparkSession, paths: Sequence[str], schema: T.StructType)
         return spark.createDataFrame([], schema)
     # FAILFAST: một dòng hỏng làm lượt chạy lỗi thay vì mất dòng một cách âm thầm.
     return spark.read.schema(schema).option("mode", "FAILFAST").json(list(paths))
+
+
+class ArchiveFileCache:
+    """Keep immutable archive files locally for the lifetime of a local Spark worker."""
+
+    def __init__(self) -> None:
+        self._directory = TemporaryDirectory(prefix="taxi-batch-archive-")
+
+    def close(self) -> None:
+        self._directory.cleanup()
+
+    def localize(self, spark: SparkSession, snapshot: Snapshot) -> Snapshot:
+        context = spark.sparkContext
+        hadoop_path = context._jvm.org.apache.hadoop.fs.Path
+        conf = context._jsc.hadoopConfiguration()
+        directory = Path(self._directory.name).resolve()
+        receipts = []
+        for receipt in snapshot.receipts:
+            if receipt["kind"] not in (KIND_EVENTS, KIND_ADMISSION):
+                receipts.append(receipt)
+                continue
+            uri = receipt["hdfs_path"]
+            identity = json.dumps([uri, receipt.get("sha256")])
+            suffix = ".json.gz" if uri.endswith(".gz") else ".json"
+            destination = directory / (sha256(identity.encode()).hexdigest() + suffix)
+            if not destination.is_file():
+                source = hadoop_path(uri)
+                with TemporaryDirectory(dir=directory) as staging:
+                    downloaded = Path(staging) / "archive.json"
+                    fs = source.getFileSystem(conf)
+                    stream = fs.open(source)
+                    try:
+                        output = context._jvm.java.io.FileOutputStream(str(downloaded))
+                        try:
+                            context._jvm.org.apache.hadoop.io.IOUtils.copyBytes(stream, output, conf, False)
+                        finally:
+                            output.close()
+                    finally:
+                        stream.close()
+                    downloaded.replace(destination)
+            receipts.append({**receipt, "hdfs_path": destination.as_uri()})
+        return replace(snapshot, receipts=tuple(receipts))
 
 
 def _in_ranges(ranges: Sequence[Dict[str, Any]]) -> Column:
