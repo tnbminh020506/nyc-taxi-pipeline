@@ -19,6 +19,9 @@ ALTER TABLE transition_journal ADD COLUMN IF NOT EXISTS archive_lease_token TEXT
 ALTER TABLE transition_journal ADD COLUMN IF NOT EXISTS archive_lease_until TIMESTAMPTZ;
 
 -- @olap
+ALTER TABLE q1_publication ADD COLUMN IF NOT EXISTS frozen_at TIMESTAMPTZ;
+ALTER TABLE q1_publication ALTER COLUMN frozen_at SET DEFAULT clock_timestamp();
+
 CREATE TABLE IF NOT EXISTS batch_series_status (
     scope_id TEXT NOT NULL,
     batch_version TEXT NOT NULL,
@@ -30,6 +33,41 @@ CREATE TABLE IF NOT EXISTS batch_series_status (
     PRIMARY KEY (scope_id, batch_version, zone_id),
     FOREIGN KEY (scope_id, batch_version) REFERENCES batch_runs ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS batch_daily_work (
+    scope_id TEXT NOT NULL,
+    business_date DATE NOT NULL,
+    requested_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    refreshed_at TIMESTAMPTZ,
+    PRIMARY KEY(scope_id, business_date)
+);
+
+CREATE TABLE IF NOT EXISTS batch_cutoff_work (
+    scope_id TEXT NOT NULL,
+    cutoff TIMESTAMPTZ NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    attempt INTEGER NOT NULL DEFAULT 0,
+    token TEXT,
+    lease_until TIMESTAMPTZ,
+    available_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    error TEXT,
+    PRIMARY KEY (scope_id, cutoff)
+);
+ALTER TABLE batch_cutoff_work ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
+ALTER TABLE batch_cutoff_work ADD COLUMN IF NOT EXISTS staged_at TIMESTAMPTZ;
+ALTER TABLE batch_cutoff_work ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS batch_corrections (
+    scope_id TEXT NOT NULL,
+    cutoff TIMESTAMPTZ NOT NULL,
+    batch_version TEXT NOT NULL,
+    parent_version TEXT NOT NULL,
+    snapshot_uri TEXT NOT NULL,
+    PRIMARY KEY (scope_id, batch_version),
+    FOREIGN KEY (scope_id,batch_version) REFERENCES batch_runs(scope_id,batch_version),
+    FOREIGN KEY (scope_id,parent_version) REFERENCES batch_runs(scope_id,batch_version)
+);
+CREATE INDEX IF NOT EXISTS batch_corrections_window ON batch_corrections(scope_id,cutoff);
 
 -- @shared
 -- PostgreSQL stores retry state and deduplication keys separately from serving tables.

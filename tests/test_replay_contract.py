@@ -56,7 +56,7 @@ def test_final_window_quarantines_only_new_events_and_preserves_retries():
 def test_spike_configuration_is_shared():
     config = load_config(Path(__file__).resolve().parents[1] / "configs" / "replay.example.yaml")
     assert (config["hyperparameters"]["spike_k"], config["hyperparameters"]["spike_m"]) == (2.0, 5)
-    assert config["storage"]["replication"] == 2
+    assert config["storage"]["replication"] == 3
     assert config["kafka"]["topic"] == "taxi-events"
 
 

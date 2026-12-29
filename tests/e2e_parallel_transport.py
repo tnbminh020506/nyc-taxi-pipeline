@@ -14,7 +14,7 @@ from kafka import KafkaProducer
 from nyc_taxi_pipeline.ingestion.config import load_config
 from nyc_taxi_pipeline.ingestion.kafka_publisher import prepare_topics
 from nyc_taxi_pipeline import parallel_cutoff
-from nyc_taxi_pipeline.parallel_cutoff import seal
+from nyc_taxi_pipeline.parallel_cutoff import enqueue_final_correction, publish_ready_stream_windows, seal
 from nyc_taxi_pipeline.pipeline.batch import demo_snapshot as fixture
 from nyc_taxi_pipeline.warehouse.batch_repository import PostgresBatchRepository
 from nyc_taxi_pipeline.warehouse.connection import transaction
@@ -28,9 +28,11 @@ def main():
         path = Path(folder)/"workers.yaml"
         path.write_text(yaml.safe_dump(dict(
             ingestion_config=str(Path("configs/parallel.example.yaml").resolve()),
+            mode="live",
             replay=dict(scope_id=tag,replay_id=tag),spark={"master":"local[2]","conf":{"spark.sql.shuffle.partitions":"2"}},
             storage={"root":"/verify/"+tag},kafka=dict(topic="raw."+tag,accepted_topic="accepted."+tag,
                 state_topic="state."+tag,alerts_topic="alerts."+tag,partitions=2),
+            batch={"separate_reconciliation": True},
             archive=dict(group_id="verify."+tag))), encoding="utf8")
         cfg=load_config(path)
         def command(script,*args):
@@ -59,8 +61,6 @@ def main():
             ends[meta.partition]=meta.offset+1
         producer.close()
         run("run_admission.py", "--available-now")
-        run("run_q1.py", "s2", "--once")
-        run("run_q1.py", "s1", "--once")
         worker=subprocess.Popen(command("run_event_archive.py","events"))
         stack.callback(worker.wait,15)
         stack.callback(worker.terminate)
@@ -79,7 +79,7 @@ def main():
             raise TimeoutError("Archive did not catch up with the Kafka prefix")
         wait_for_raw()
         stale = [dict(s, offset_end=meta.offset) if s["partition"] == meta.partition else s for s in spans]
-        assert seal(cfg,ops,db,start,cutoff,stale,[1,2]) is False
+        assert seal(cfg,ops,db,start,cutoff,stale,[1,2],wait_for_stream=False) is False
         assert not ops.select("admission_final")
         with transaction(db.dsn) as conn:
             assert not rows(conn, "SELECT 1 FROM q1_publication WHERE scope_id=%s", (tag,))
@@ -90,18 +90,25 @@ def main():
             raise InterruptedError("simulated OLAP interruption")
         with patch.object(parallel_cutoff, "_seal_admission", interrupt):
             try:
-                seal(cfg,ops,db,start,cutoff,spans,[1,2])
+                seal(cfg,ops,db,start,cutoff,spans,[1,2],wait_for_stream=False)
             except InterruptedError:
                 pass
             else:
                 raise AssertionError("expected interruption")
         pin = ops.select("admission_final")[0]["payload"]
-        assert seal(cfg,ops,db,start,cutoff,spans,[1,2])
+        assert seal(cfg,ops,db,start,cutoff,spans,[1,2],wait_for_stream=False)
         with transaction(db.dsn) as conn:
             uri=rows(conn,"SELECT snapshot_uri FROM mvp_cutoffs WHERE scope_id=%s",(tag,))[0]["snapshot_uri"]
         assert uri == pin["snapshot_uri"]
         run("run_batch.py","cycle","--snapshot",uri,"--range-start",start.isoformat(),"--zones","1,2")
         repository=StreamRepository(db,PostgresBatchRepository(db,cfg["baseline_scope_id"]))
+        waiting = repository.read_reconciliation(tag, start)
+        assert waiting["batch"]["status"] == "published", waiting
+        assert waiting["stream"]["status"] == "pending", waiting
+        assert not publish_ready_stream_windows(ops, db, [1, 2])
+        run("run_q1.py", "s2", "--once")
+        run("run_q1.py", "s1", "--once")
+        assert publish_ready_stream_windows(ops, db, [1, 2])
         answer = repository.read_reconciliation(tag,start)
         result = answer["rows"]
         assert [(r["zone_id"],r["reconciliation_status"]) for r in result]==[(1,"equal"),(2,"equal")],result
@@ -151,6 +158,16 @@ def main():
             """, (tag,second))
         assert [r["request_count"] for r in counts] == [5,1],counts
         print("PASS P01: pending extended, 08:12 quarantined after final, 08:15 accepted in next window")
+        assert enqueue_final_correction(cfg, ops, db, start, second, spans)["status"] == "queued"
+        run("run_batch.py", "watch", "--once", "--range-start", start.isoformat(), "--zones", "1,2")
+        corrected = repository.read_reconciliation(tag, start)
+        assert corrected["global"]["batch_request_count"] == 5, corrected
+        assert corrected["global"]["reconciliation_status"] == "equal", corrected
+        assert corrected["correction"]["global"]["current_request_count"] == 6, corrected
+        assert corrected["correction"]["global"]["delta_request_count"] == 1, corrected
+        assert db.get("batch_correction_request", "final")["status"] == "published"
+        assert ops.get("admission", late) == decision
+        print("PASS V3: approved late event creates a Batch-only version and preserves original reconciliation")
 
 
 if __name__=="__main__":

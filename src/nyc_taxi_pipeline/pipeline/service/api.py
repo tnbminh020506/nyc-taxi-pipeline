@@ -258,6 +258,10 @@ def _instant(name: str, value: str) -> datetime:
     return parsed
 
 
+def _serving_minute(instant: datetime) -> datetime:
+    return instant.replace(second=0, microsecond=0)
+
+
 def _zone(value: str) -> int:
     if not (value.isascii() and value.isdigit() and 0 < int(value) <= 2147483647):
         raise _invalid(f"zone_id phải là số nguyên dương, nhận {value!r}")
@@ -341,7 +345,7 @@ class ReadService:
 
     def get_traffic(self, replay_id: str, as_of: str) -> Row:
         self._replay(replay_id)
-        at = _instant("as_of", as_of)
+        at = _serving_minute(_instant("as_of", as_of))
         read = self._stream("read_minute_counts")
         try:
             bounded = getattr(self.repository,"read_traffic_minutes",None)
@@ -365,9 +369,12 @@ class ReadService:
         if found is None:
             return {**base, "status": "unavailable", "batch_version": None, "rows": []}
         run, rows = found
+        refreshed = run.get("daily_refreshed_at")
         return {
             **base, "status": "available", "batch_version": run["batch_version"], "cutoff": run["cutoff"],
-            "b3_status": run["b3_status"], "snapshot_coverage": run["coverage"], "rows": rows,
+            "b3_status": "succeeded" if refreshed else run["b3_status"],
+            "refreshed_at": refreshed, "refresh_pending": bool(refreshed and run["daily_requested_at"] > refreshed),
+            "snapshot_coverage": run["coverage"], "rows": rows,
         }
 
     def get_alerts(self, replay_id: str, since: str) -> Row:
@@ -385,7 +392,10 @@ class ReadService:
         if at.timestamp() % WINDOW_SECONDS:
             raise _invalid("window_start phải đúng mốc 15 phút")
         read = self._stream("read_reconciliation")
-        return {"replay_id": replay_id, **read(self._scope(replay_id), at)}
+        result = read(self._scope(replay_id), at)
+        if result.get("outside_replay"):
+            raise M.DispatchError(M.NOT_FOUND, "Cửa sổ nằm ngoài phạm vi replay")
+        return {"replay_id": replay_id, **result}
 
 
 # ---------------------------------------------------------------------------
@@ -617,7 +627,7 @@ def _dashboard_overview(server: Any, reads: Optional[ReadService], query: Mappin
     if reads.live and replay_id:
         try:
             if as_of is not None and hasattr(reads.repository, "read_traffic_minutes"):
-                raw_minutes = list(reads.repository.read_traffic_minutes(replay_id, as_of))
+                raw_minutes = list(reads.repository.read_traffic_minutes(replay_id, _serving_minute(as_of)))
             elif hasattr(reads.repository, "read_minute_counts"):
                 raw_minutes = list(reads.repository.read_minute_counts(replay_id))
         except Exception:
@@ -713,20 +723,23 @@ def _dashboard_overview(server: Any, reads: Optional[ReadService], query: Mappin
     traffic = None
     if reads.live and replay_id:
         try:
-            traffic = reads.get_traffic(replay_id, as_of.isoformat())
+            traffic = reads.get_traffic(replay_id, _serving_minute(as_of).isoformat())
         except Exception:
             traffic = None
 
     # Reconciliation for selected 15m window
     reconciliation = None
+    reconciliation_error = None
     if reads.live and replay_id and selected_ws is not None:
         try:
             reconciliation = reads.get_reconciliation(replay_id, selected_ws.isoformat())
         except Exception:
-            reconciliation = None
+            reconciliation_error = "Unable to load reconciliation for this window."
 
-    # Provisional fallback for open window if reconciliation has no rows yet
-    if (reconciliation is None or not reconciliation.get("rows")) and raw_minutes and selected_ws is not None:
+    # Fill provisional counts without dropping snapshot readiness metadata.
+    if (not reconciliation or (
+        not reconciliation.get("rows") and reconciliation.get("snapshot", {}).get("status") != "committed"
+    )) and raw_minutes and selected_ws is not None:
         selected_we = selected_ws + timedelta(seconds=WINDOW_SECONDS)
         by_zone: Dict[int, Row] = {}
         for row in raw_minutes:
@@ -789,6 +802,7 @@ def _dashboard_overview(server: Any, reads: Optional[ReadService], query: Mappin
                 "reconciliation_reason": "awaiting_global_evidence",
             }
             reconciliation = {
+                **(reconciliation or {}),
                 "replay_id": replay_id,
                 "scope_id": scope_id,
                 "window_start": selected_ws,
@@ -865,6 +879,7 @@ def _dashboard_overview(server: Any, reads: Optional[ReadService], query: Mappin
             "minutes_60m": minutes_series,
             "traffic": traffic,
             "reconciliation": reconciliation,
+            "reconciliation_error": reconciliation_error,
             "baselines": baselines_by_zone,
             "alerts": alerts,
             "daily_pickups": daily_pickups,

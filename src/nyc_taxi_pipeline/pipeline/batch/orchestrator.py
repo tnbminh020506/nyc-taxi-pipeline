@@ -104,6 +104,7 @@ class BatchRunConfig:
     history_weeks: Optional[int] = None
     include_previous_day: bool = True
     incremental_windows: bool = False
+    defer_daily: bool = False
 
     def __post_init__(self) -> None:
         start = self.range_start
@@ -316,7 +317,8 @@ def _run_daily_pickups(
 # Một lượt
 # ---------------------------------------------------------------------------
 def _record_failure(
-    spark: SparkSession, repository: S.BatchStagingRepository, report: RunReport, step: str, error: Exception
+    spark: SparkSession, repository: S.BatchStagingRepository, report: RunReport, step: str, error: Exception,
+    *, shared_cache: bool = False,
 ) -> None:
     """Ghi lỗi vào kho và xóa cache. Không để lỗi phụ che lỗi gốc."""
     message = f"{type(error).__name__}: {error}"[:_MAX_ERROR_CHARS]
@@ -324,11 +326,12 @@ def _record_failure(
         repository.mark_batch_failed(report.scope_id, report.batch_version, step, message)
     except Exception:
         log.exception("Không ghi được trạng thái failed của lượt %s", report.batch_version)
-    try:
-        # Hàm tính bị lỗi giữa chừng có thể để lại bảng trung gian đã cache.
-        spark.catalog.clearCache()
-    except Exception:
-        log.exception("Không xóa được cache sau lỗi")
+    if not shared_cache:
+        try:
+            # Spark sessions from the same worker share the catalog cache.
+            spark.catalog.clearCache()
+        except Exception:
+            log.exception("Không xóa được cache sau lỗi")
 
 
 def run_batch_cycle(
@@ -339,6 +342,7 @@ def run_batch_cycle(
     history: Optional[HB.Manifest] = None,
     *,
     archive_cache: Optional[AI.ArchiveFileCache] = None,
+    offset_index=None,
 ) -> RunReport:
     """Chạy một lượt trên ``snapshot`` và công bố. Xem docstring module.
 
@@ -381,16 +385,25 @@ def run_batch_cycle(
     step = STEP_INPUT
     inputs: Optional[AI.ArchiveInput] = None
     try:
-        archive_snapshot = archive_cache.localize(spark, snapshot) if archive_cache else snapshot
-        inputs = AI.read_archive(spark, archive_snapshot)
+        from zoneinfo import ZoneInfo
+        from .offset_index import UnsupportedManifest
+
+        checker = getattr(repository, "has_published_baseline", None)
+        cached_baseline = callable(checker) and checker(scope_id, cutoff.astimezone(ZoneInfo(P.BUSINESS_TZ)).date())
+        if (offset_index is not None and config.incremental_windows and config.defer_daily and cached_baseline
+                and config.zones is not None):
+            try:
+                inputs = offset_index.read(spark, snapshot, cutoff)
+            except UnsupportedManifest:
+                log.info("Reading full snapshot %s to verify overlapping or unconfirmed input", snapshot.input_snapshot_id)
+        if inputs is None:
+            archive_snapshot = archive_cache.localize(spark, snapshot) if archive_cache else snapshot
+            inputs = AI.read_archive(spark, archive_snapshot, cache=archive_cache)
         report.quality["archive"] = inputs.quality
 
         def baselines():
-            from zoneinfo import ZoneInfo
-
             cutoff_day = cutoff.astimezone(ZoneInfo(P.BUSINESS_TZ)).date()
-            checker = getattr(repository, "has_published_baseline", None)
-            if callable(checker) and checker(scope_id, cutoff_day):
+            if cached_baseline:
                 repository.stage_baselines(scope_id, version, [])
                 report.b1_status = C.STATUS_SUCCEEDED
                 report.quality["B1"] = {"skipped_same_day_cached": True, "applies_on": [cutoff_day.isoformat()]}
@@ -403,6 +416,12 @@ def run_batch_cycle(
             )
 
         def daily():
+            if config.defer_daily:
+                repository.stage_daily_pickups(scope_id, version, [])
+                report.b3_status = C.STATUS_INSUFFICIENT_DATA
+                report.quality["B3"] = {"deferred": True}
+                report.rows[S.TABLE_DAILY] = 0
+                return
             report.b3_status, report.quality["B3"], report.rows[S.TABLE_DAILY] = _run_daily_pickups(
                 spark, inputs, scope_id, version, cutoff, config, repository
             )
@@ -429,15 +448,20 @@ def run_batch_cycle(
         report.rows[S.TABLE_WINDOWS] = len(window_rows)
 
         step = STEP_PUBLISH
+        lease = getattr(repository, "lease", None)
+        if lease is not None:
+            lease.staged()
+        daily_options = {"defer_daily": True} if config.defer_daily else {}
         report.already_published = repository.publish_batch_run(
             scope_id,
             version,
             {"B1": report.b1_status, "B2": report.b2_status, "B3": report.b3_status},
             window_rows,
             global_counts=counts.global_counts,
+            **daily_options,
         )
     except Exception as error:
-        _record_failure(spark, repository, report, step, error)
+        _record_failure(spark, repository, report, step, error, shared_cache=archive_cache is not None)
         raise
     finally:
         if inputs is not None:
@@ -485,9 +509,9 @@ def _demo() -> None:
             print("OK")
     finally:
         try:
-            spark.stop()
-        finally:
             archive_cache.close()
+        finally:
+            spark.stop()
 
 
 if __name__ == "__main__":

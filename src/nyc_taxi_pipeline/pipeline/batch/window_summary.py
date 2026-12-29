@@ -211,8 +211,8 @@ def compute_window_counts(
         first = last_end - P.WINDOW_SECONDS
     starts = list(range(first, last_end, P.WINDOW_SECONDS))
     covered = set(C.covered_epochs(C.window_table(inputs.covered_windows), first, last_end))
-    windows = spark.createDataFrame(
-        [(s, s in covered) for s in starts], "epoch long, covered boolean"
+    windows = spark.range(first, last_end, P.WINDOW_SECONDS, numPartitions=1).select(
+        F.col("id").alias("epoch"), F.col("id").isin(sorted(covered)).alias("covered")
     ).select(
         F.timestamp_seconds("epoch").alias(P.WINDOW_START),
         F.timestamp_seconds(F.col("epoch") + P.WINDOW_SECONDS).alias(P.WINDOW_END),
@@ -282,7 +282,8 @@ def compute_window_counts(
         )
         grid = base_grid.unionByName(extra_grid).distinct()
     else:
-        zone_df = C.zone_table(spark, all_zones) if all_zones else spark.createDataFrame([], "zone_id int")
+        zone_df = (C.zone_table(spark, all_zones) if all_zones
+                   else spark.range(0).select(F.col("id").cast("int").alias("zone_id")))
         grid = windows.crossJoin(zone_df).select(C.ZONE_ID, P.WINDOW_START, P.WINDOW_END, "covered")
     values = {
         "scope_id": F.lit(config.scope_id),

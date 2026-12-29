@@ -16,7 +16,7 @@ from kafka import KafkaConsumer, TopicPartition
 
 from nyc_taxi_pipeline.ingestion.kafka_publisher import prepare_topics, wait_for_topic_partitions
 from nyc_taxi_pipeline.ingestion.hdfs_store.manifest import publish_datasets
-from nyc_taxi_pipeline.parallel_cutoff import seal, writers_ready
+from nyc_taxi_pipeline.parallel_cutoff import enqueue_final_correction, publish_ready_stream_windows, seal, writers_ready
 from nyc_taxi_pipeline.replay_coordinator import WINDOW
 from nyc_taxi_pipeline.shared.clock import SharedClock
 from nyc_taxi_pipeline.warehouse.connection import transaction, read_sql
@@ -105,7 +105,7 @@ def run_logs(replay_id):
             logger.removeHandler(handler)
 
 
-def write_summary(directory, ops, analytics, clock, failures, elapsed):
+def write_summary(directory, ops, analytics, clock, failures, elapsed, *, batch_v3=False):
     from nyc_taxi_pipeline.warehouse.stream_repository import StreamRepository
 
     summary = dict(replay_id=ops.replay_id, scope_id=ops.scope_id, elapsed_seconds=round(elapsed, 3),
@@ -114,6 +114,13 @@ def write_summary(directory, ops, analytics, clock, failures, elapsed):
         q2_drain = ops.get("worker_status", "q2_drain")
         if q2_drain:
             summary["q2_drain"] = q2_drain
+    finished = analytics.get("run", "batch_replay_finished") if batch_v3 else None
+    if finished:
+        summary["draining_seconds"] = round(
+            (datetime.now(timezone.utc) - datetime.fromisoformat(finished["at"])).total_seconds(), 3)
+    correction = analytics.get("batch_correction_request", "final") if batch_v3 else None
+    if correction:
+        summary["batch_correction"] = correction
     with transaction(ops.dsn) as conn:
         summary["admission"] = rows(conn, """
             SELECT payload->>'decision' AS decision,payload->>'reason' AS reason,count(*) AS total
@@ -136,6 +143,24 @@ def write_summary(directory, ops, analytics, clock, failures, elapsed):
             SELECT cutoff, publication_status, extract(epoch FROM published_at-created_at)::float AS seconds
             FROM batch_runs WHERE scope_id=%s AND replay_id=%s ORDER BY cutoff
         """, (ops.scope_id, ops.replay_id))
+        summary["batch_windows"] = rows(conn, """
+            SELECT o.event_at AS cutoff,o.payload->>'observed_at' AS observed_at,
+                   c.snapshot_spec->>'committed_at' AS committed_at,
+                   p.payload->>'reason' AS pending_reason,j.status AS job_status,
+                   j.attempt,j.started_at,j.staged_at,j.published_at,q.frozen_at,m.payload AS archive,
+                   extract(epoch FROM (c.snapshot_spec->>'committed_at')::timestamptz
+                                 - (o.payload->>'observed_at')::timestamptz)::float AS snapshot_wait_seconds,
+                   extract(epoch FROM j.started_at-(c.snapshot_spec->>'committed_at')::timestamptz)::float AS worker_wait_seconds,
+                   extract(epoch FROM j.staged_at-j.started_at)::float AS compute_seconds,
+                   extract(epoch FROM j.published_at-j.staged_at)::float AS publish_seconds,
+                   extract(epoch FROM q.frozen_at-(c.snapshot_spec->>'committed_at')::timestamptz)::float AS stream_wait_seconds
+            FROM mvp_state o LEFT JOIN mvp_cutoffs c ON c.scope_id=o.scope_id AND c.cutoff=o.event_at
+            LEFT JOIN batch_cutoff_work j ON j.scope_id=o.scope_id AND j.cutoff=o.event_at
+            LEFT JOIN q1_publication q ON q.scope_id=o.scope_id AND q.cutoff=o.event_at
+            LEFT JOIN mvp_state p ON p.scope_id=o.scope_id AND p.event_at=o.event_at AND p.kind='batch_snapshot_pending'
+            LEFT JOIN mvp_state m ON m.scope_id=o.scope_id AND m.event_at=o.event_at AND m.kind='batch_archive_metrics'
+            WHERE o.scope_id=%s AND o.kind='batch_window_observed' ORDER BY o.event_at
+        """, (ops.scope_id,)) if batch_v3 else []
     published = [b for b in summary["batches"] if b["publication_status"] == "published"]
     if published:
         repository = StreamRepository(analytics, None)
@@ -180,6 +205,7 @@ def run(config, path, start, manifest, until, *, auto_start=False):
 
     if config["mode"] not in ("demo","live"):
         raise ValueError("parallel mode must be demo or live")
+    separate_reconciliation = config.get("batch", {}).get("separate_reconciliation", False)
     fixture_path = config.get("replay", {}).get("fixture_path")
     fixture = ROOT / fixture_path if fixture_path else None
     operational = ReplayStateStore.from_config(config)
@@ -245,6 +271,9 @@ def run(config, path, start, manifest, until, *, auto_start=False):
         if first_launch:
             operational.put("run",[("launch",launch,None,None)])
         analytical.put("run",[("launch",launch,None,None)])
+        if separate_reconciliation:
+            analytical.put("run", [("batch_bounds", {"first": first.isoformat(),
+                            "end": until.isoformat() if until else None}, first, None)], replace=True)
         zones = replay_zones(analytical.dsn,config)
         workers = {}
         invocations = dict(commands(config,path))
@@ -284,6 +313,9 @@ def run(config, path, start, manifest, until, *, auto_start=False):
         with transaction(analytical.dsn) as conn:
             last = rows(conn,"SELECT max(cutoff) AS cutoff FROM mvp_cutoffs WHERE scope_id=%s",(analytical.scope_id,))[0]
         cutoff = (last["cutoff"] or first) + WINDOW
+        next_pin = cutoff
+        replay_finished_at = None
+        drain_timeout = config.get("batch", {}).get("drain_timeout_seconds")
         late_sent = False
         stable = None
         stopping = False
@@ -350,13 +382,57 @@ def run(config, path, start, manifest, until, *, auto_start=False):
                     through = now if operational.get("run", "replay_done") else min(now, frontier or start)
                     complete = floor_window(through)
                     until = min(until, complete) if until else complete
-                if not replay.done() and (stopping or frontier is None or frontier < cutoff):
-                    time.sleep(0.1)
-                    continue
+                replay_ready = replay.done() or (not stopping and frontier is not None and frontier >= cutoff)
             else:
                 now = datetime.now(timezone.utc)
+                replay_ready = True
+            if separate_reconciliation:
+                if demo and replay.done() and until and now >= until:
+                    if replay_finished_at is None:
+                        recorded = analytical.get("run", "batch_replay_finished")
+                        replay_finished_at = (datetime.fromisoformat(recorded["at"]) if recorded
+                                              else datetime.now(timezone.utc))
+                        analytical.put("run", [("batch_replay_finished", {"at": replay_finished_at.isoformat()},
+                                                  None, None)])
+                    if drain_timeout and (datetime.now(timezone.utc) - replay_finished_at).total_seconds() > drain_timeout:
+                        failures["draining_timeout"] = True
+                        write_summary(directory, operational, analytical, clock, failures, time.monotonic()-started,
+                                      batch_v3=True)
+                        return 1
+                    with transaction(analytical.dsn) as conn:
+                        failed_batches = rows(conn, """
+                            SELECT cutoff,error FROM batch_cutoff_work WHERE scope_id=%s AND status='failed'
+                            ORDER BY cutoff
+                        """, (analytical.scope_id,))
+                    if failed_batches:
+                        failures["batch_failed_cutoffs"] = failed_batches
+                        write_summary(directory, operational, analytical, clock, failures, time.monotonic()-started,
+                                      batch_v3=True)
+                        return 1
+                pin_through = now if not demo or replay.done() else min(now, frontier or first)
+                if until:
+                    pin_through = min(pin_through, until)
+                while next_pin <= pin_through:
+                    key = next_pin.isoformat()
+                    if operational.get("parallel_pin", key) is None:
+                        pin = raw_ranges(consumer, parts, launch["beginnings"])
+                        operational.put("parallel_pin", [(key, pin, next_pin, None)])
+                        analytical.put("batch_window_observed", [(
+                            key, {"observed_at": datetime.now(timezone.utc).isoformat()}, next_pin, None,
+                        )])
+                    if next_pin > cutoff:
+                        analytical.put("batch_snapshot_pending", [(
+                            key, {"reason": "PREVIOUS_SNAPSHOT_PENDING"}, next_pin, None,
+                        )])
+                    next_pin += WINDOW
+            stream_ready = not separate_reconciliation or publish_ready_stream_windows(operational, analytical, zones)
             if until and cutoff > until:
-                if now >= until and not pending_windows(analytical, first, until):
+                if separate_reconciliation and demo and not stream_ready and now >= until and replay.done():
+                    final_ranges = raw_ranges(consumer, parts, launch["beginnings"])
+                    if drained(operational, analytical, final_ranges, config["admission_policy_version"], now,
+                               wait_for_q2="q2" in workers):
+                        stream_ready = publish_ready_stream_windows(operational, analytical, zones, end_of_replay=True)
+                if now >= until and stream_ready and not pending_windows(analytical, first, until):
                     if demo:
                         spans = raw_ranges(consumer, parts, launch["beginnings"])
                         if stable != spans or not drained(
@@ -379,8 +455,24 @@ def run(config, path, start, manifest, until, *, auto_start=False):
                             late_sent = True
                             stable = None
                             continue
+                        if separate_reconciliation:
+                            correction = enqueue_final_correction(config, operational, analytical, first, until, spans)
+                            if correction["status"] == "failed":
+                                raise RuntimeError(f"Final Batch correction failed: {correction.get('error')}")
+                            if correction["status"] != "published":
+                                time.sleep(1)
+                                continue
+                            with transaction(analytical.dsn) as conn:
+                                daily_pending = rows(conn, """
+                                    SELECT 1 FROM batch_daily_work WHERE scope_id=%s AND
+                                      (refreshed_at IS NULL OR refreshed_at<requested_at) LIMIT 1
+                                """, (analytical.scope_id,))
+                            if daily_pending:
+                                time.sleep(1)
+                                continue
                         clock.finish()
-                    write_summary(directory, operational, analytical, clock, failures, time.monotonic()-started)
+                    write_summary(directory, operational, analytical, clock, failures, time.monotonic()-started,
+                                  batch_v3=separate_reconciliation)
                     if demo:
                         from nyc_taxi_pipeline.pipeline.stream.spike_measurement import (
                             collect_spike_measurements, measurement_enabled,
@@ -400,18 +492,20 @@ def run(config, path, start, manifest, until, *, auto_start=False):
                     if auto_start:
                         LOG.info("Finished. Run docker compose run --rm report --replay-id %s", operational.replay_id)
                     return 0
-            elif now >= cutoff:
+            elif now >= cutoff and replay_ready:
                 key = cutoff.isoformat()
                 pin = operational.get("parallel_pin",key)
                 if pin is None:
                     pin = raw_ranges(consumer, parts, launch["beginnings"])
                     operational.put("parallel_pin",[(key,pin,None,None)],replace=True)
-                state = seal(config,operational,analytical,first,cutoff,pin,zones)
+                state = seal(config,operational,analytical,first,cutoff,pin,zones,
+                             wait_for_stream=not separate_reconciliation)
                 if state is not None:
                     if state:
-                        LOG.info("Published Q1 cutoff %s", cutoff)
+                        LOG.info("%s %s", "Committed Batch snapshot for cutoff" if separate_reconciliation
+                                 else "Published Q1 cutoff", cutoff)
                         cutoff += WINDOW
-                        if time.monotonic() >= next_retention:
+                        if stream_ready and time.monotonic() >= next_retention:
                             from datetime import timedelta
                             from nyc_taxi_pipeline.warehouse.retention import cleanup_olap_state, cleanup_operational_data
 
@@ -435,9 +529,9 @@ def run(config, path, start, manifest, until, *, auto_start=False):
                                 LOG.warning("Periodic retention run failed; will retry next interval", exc_info=True)
                             next_retention = time.monotonic() + retention_interval
                     else:
-                        # Include requests accepted while pending, or a pickup resolving an early dropoff.
+                        # Include already accepted events before sealing Admission.
                         previous = tuple((r["partition"],r["offset_end"]) for r in pin)
                         operational.put("parallel_pin_history",[((key,previous),pin,None,None)])
                         extended = raw_ranges(consumer, parts, launch["beginnings"])
                         operational.put("parallel_pin",[(key,extended,None,None)],replace=True)
-            time.sleep(0.5 if demo else 2)
+            time.sleep((0.5 if replay_ready else 0.1) if demo else 2)

@@ -66,7 +66,7 @@ class WebHDFS:
         self.base = self.settings["webhdfs_url"].rstrip("/")
         self.fs_uri = self.settings["fs_uri"].rstrip("/")
         self.authority = urlsplit(self.fs_uri).netloc
-        self.replication = self.settings.get("replication", 2)
+        self.replication = self.settings.get("replication", 3)
         self.session = requests.Session()
 
     def close(self):

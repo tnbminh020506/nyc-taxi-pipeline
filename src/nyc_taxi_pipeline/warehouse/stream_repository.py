@@ -18,16 +18,61 @@ def timed_payload(row, field):
 def _global_reconciliation(run):
     """Compare two independent per-cutoff totals. Never infer a trip total from zones."""
     batch, stream = run.get("batch_global"), run.get("stream_global")
-    if batch is None or stream is None:
-        return {"reconciliation_status": "pending", "reconciliation_reason": "awaiting_global_evidence"}
     result = {}
     for name in traffic_view.MINUTE_COUNTS:
-        left, right = batch.get(name), stream.get(name)
+        left, right = (batch or {}).get(name), (stream or {}).get(name)
         result["batch_" + name], result["stream_" + name] = left, right
         result["delta_" + name] = None if left is None or right is None else right - left
+    if any(result["delta_" + name] is None for name in traffic_view.MINUTE_COUNTS):
+        return {**result, "reconciliation_status": "pending",
+                "reconciliation_reason": "awaiting_global_evidence"}
     equal = all(result["delta_" + name] == 0 for name in traffic_view.MINUTE_COUNTS)
     return {**result, "reconciliation_status": "equal" if equal else "mismatch",
             "reconciliation_reason": "exact_match" if equal else "count_divergence"}
+
+
+def _read_correction(conn, scope, cutoff, start):
+    versions = rows(conn, """
+        SELECT c.batch_version, c.parent_version, c.snapshot_uri, b.input_snapshot_id,
+               b.published_at,b.global_counts AS current_counts,p.global_counts AS parent_counts
+        FROM batch_corrections c JOIN batch_runs b USING(scope_id,batch_version)
+        JOIN batch_runs p ON p.scope_id=c.scope_id AND p.batch_version=c.parent_version
+        WHERE c.scope_id=%s AND c.cutoff=%s AND b.publication_status='published'
+        ORDER BY b.published_at DESC,c.batch_version DESC
+    """, (scope, cutoff))
+    if not versions:
+        return None
+    current = versions[0]
+    records = rows(conn, """
+        SELECT w.*,z.zone_name,z.borough FROM batch_window_counts w LEFT JOIN taxi_zones z USING(zone_id)
+        WHERE w.scope_id=%s AND w.window_start=%s AND w.batch_version IN (%s,%s)
+        ORDER BY w.zone_id
+    """, (scope, start, current["batch_version"], current["parent_version"]))
+    by_side = defaultdict(dict)
+    for record in records:
+        by_side[record["batch_version"]][record["zone_id"]] = record
+
+    def compare(left, right):
+        values = {}
+        for metric in traffic_view.MINUTE_COUNTS:
+            before, after = left.get(metric), right.get(metric)
+            values[f"parent_{metric}"] = before
+            values[f"current_{metric}"] = after
+            values[f"delta_{metric}"] = after - before if before is not None and after is not None else None
+        return values
+
+    old, new = by_side[current["parent_version"]], by_side[current["batch_version"]]
+    metadata = ("batch_version", "parent_version", "snapshot_uri", "input_snapshot_id", "published_at")
+    return {
+        **{key: current[key] for key in metadata},
+        "global": compare(current["parent_counts"] or {}, current["current_counts"] or {}),
+        "rows": [
+            {**{key: (new.get(zone) or old[zone])[key] for key in ("zone_id", "zone_name", "borough")},
+             **compare(old.get(zone, {}), new.get(zone, {}))}
+            for zone in sorted(old.keys() | new.keys())
+        ],
+        "history": [{key: version[key] for key in metadata} for version in versions],
+    }
 
 
 def baseline_snapshot(row):
@@ -267,7 +312,48 @@ class StreamRepository:
         return [r["payload"] for r in self.store.select("alert", " AND event_at >= %s ORDER BY event_at", (since,))]
 
     def read_reconciliation(self, scope, start):
+        cutoff = start + timedelta(minutes=15)
         with transaction(self.store.dsn) as conn:
+            state = rows(conn, """
+                SELECT c.snapshot_uri, c.snapshot_spec->>'input_snapshot_id' AS committed_snapshot_id,
+                       c.snapshot_spec->>'committed_at' AS committed_at, q.snapshot_id AS stream_snapshot_id,
+                       q.frozen_at,
+                       b.input_snapshot_id, b.batch_version, b.publication_status, b.published_at,
+                       problem.payload->>'reason' AS reason, coalesce(work.status,job.payload->>'status') AS job_status,
+                       observed.item_key AS observed, stream_wait.payload->>'reason' AS stream_wait,
+                       stream_gap.payload->>'reason' AS stream_gap
+                FROM (SELECT %s::text AS scope_id, %s::timestamptz AS cutoff) w
+                LEFT JOIN mvp_cutoffs c USING (scope_id, cutoff)
+                LEFT JOIN q1_publication q USING (scope_id, cutoff)
+                LEFT JOIN batch_cutoff_work work USING (scope_id,cutoff)
+                LEFT JOIN LATERAL (
+                    SELECT * FROM batch_runs
+                    WHERE scope_id=w.scope_id AND cutoff=w.cutoff AND NOT EXISTS (
+                        SELECT 1 FROM batch_corrections c WHERE c.scope_id=batch_runs.scope_id
+                          AND c.batch_version=batch_runs.batch_version
+                    )
+                    ORDER BY (publication_status='published') DESC, created_at DESC LIMIT 1
+                ) b ON true
+                LEFT JOIN mvp_state problem ON problem.scope_id=w.scope_id
+                    AND problem.kind='batch_snapshot_pending' AND problem.event_at=w.cutoff
+                LEFT JOIN mvp_state job ON job.scope_id=w.scope_id
+                    AND job.kind='batch_job' AND job.event_at=w.cutoff
+                LEFT JOIN mvp_state observed ON observed.scope_id=w.scope_id
+                    AND observed.kind='batch_window_observed' AND observed.event_at=w.cutoff
+                LEFT JOIN mvp_state stream_wait ON stream_wait.scope_id=w.scope_id
+                    AND stream_wait.kind='batch_stream_pending' AND stream_wait.event_at=w.cutoff
+                LEFT JOIN mvp_state stream_gap ON stream_gap.scope_id=w.scope_id
+                    AND stream_gap.kind='batch_stream_incomparable' AND stream_gap.event_at=w.cutoff
+            """, (scope, cutoff))[0]
+            boundary = rows(conn, """
+                SELECT payload FROM mvp_state WHERE scope_id=%s AND kind='run' AND item_key=%s
+            """, (scope, item_key("batch_bounds")))
+            if boundary:
+                limits = boundary[0]["payload"]
+                if start < parse_iso_timestamp(limits["first"]) or (
+                    limits["end"] and cutoff > parse_iso_timestamp(limits["end"])
+                ):
+                    return {"outside_replay": True}
             runs = rows(conn, """
                 SELECT b.batch_version, b.global_counts AS batch_global, q.global_counts AS stream_global
                 FROM batch_runs b LEFT JOIN q1_publication q
@@ -275,19 +361,55 @@ class StreamRepository:
                    = (b.scope_id,b.cutoff,b.input_snapshot_id,b.admission_policy_version,b.archive_offset_ranges,b.replay_id)
                  AND b.coverage->>'status'='confirmed'
                 WHERE b.scope_id = %s AND b.cutoff = %s AND b.publication_status = 'published'
+                  AND NOT EXISTS (SELECT 1 FROM batch_corrections c
+                                  WHERE c.scope_id=b.scope_id AND c.batch_version=b.batch_version)
                 ORDER BY b.published_at DESC NULLS LAST, b.batch_version DESC LIMIT 1
-            """, (scope, start + timedelta(minutes=15)))
+            """, (scope, cutoff))
             version = runs[0]["batch_version"] if runs else None
             result = rows(conn, read_sql("queries/reconcile_views.sql"), {
                 "scope_id": scope, "batch_version": version, "window_start": start,
             })
+            correction = _read_correction(conn, scope, cutoff, start)
         statuses = {r["reconciliation_status"] for r in result}
         status = ("pending" if not statuses or "pending" in statuses else
                   "mismatch" if "mismatch" in statuses else "equal")
         global_result = _global_reconciliation(runs[0] if runs else {})
         if global_result["reconciliation_status"] == "mismatch":
             status = "mismatch"
+        elif global_result["reconciliation_status"] == "pending" and status == "equal":
+            status = "pending"
+        committed = bool(state["snapshot_uri"])
+        snapshot_id = state["committed_snapshot_id"] or state["input_snapshot_id"] or state["stream_snapshot_id"]
+        if committed and not snapshot_id:
+            snapshot_id = state["snapshot_uri"].rsplit("/", 1)[-1].removesuffix(".json")
+        if state["stream_snapshot_id"] and state["input_snapshot_id"] and (
+            state["stream_snapshot_id"] != state["input_snapshot_id"] or
+            (runs and runs[0]["stream_global"] is None)
+        ):
+            status = "incomparable"
+            global_result["reconciliation_status"] = status
+            global_result["reconciliation_reason"] = "snapshot_or_coverage_mismatch"
+        if state["stream_gap"]:
+            status = "incomparable"
+            global_result["reconciliation_status"] = status
+            global_result["reconciliation_reason"] = state["stream_gap"]
+        batch_status = ("published" if state["publication_status"] == "published" else
+                        state["job_status"] or ("queued" if committed else "waiting_for_snapshot"))
         return {"scope_id": scope, "window_start": start, "batch_version": version,
+                "window_end": cutoff,
+                "snapshot": {"status": "committed" if committed else
+                             "pending" if state["observed"] or state["reason"] else "open",
+                             "input_snapshot_id": snapshot_id, "committed_at": state["committed_at"],
+                             "pending_reasons": [state["reason"]] if state["reason"] and not committed else []},
+                "batch": {"status": batch_status, "batch_version": state["batch_version"],
+                          "input_snapshot_id": state["input_snapshot_id"], "published_at": state["published_at"]},
+                "stream": {"status": "frozen" if state["stream_snapshot_id"] else
+                           "incomparable" if state["stream_gap"] else
+                           "pending" if committed else "waiting_for_snapshot",
+                           "input_snapshot_id": state["stream_snapshot_id"], "frozen_at": state["frozen_at"],
+                           "pending_reason": (state["stream_gap"] or state["stream_wait"])
+                           if not state["stream_snapshot_id"] else None},
+                "correction": correction,
                 "global": global_result,
                 "reconciliation_status": status, "rows": result}
 

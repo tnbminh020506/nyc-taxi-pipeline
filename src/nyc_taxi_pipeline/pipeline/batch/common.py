@@ -197,7 +197,8 @@ def covered_epochs(windows: DataFrame, first: int, end: int) -> List[int]:
 
 def timestamps_table(spark: SparkSession, epochs: Sequence[int], name: str = P.WINDOW_START) -> DataFrame:
     """Bảng một cột timestamp từ danh sách epoch giây."""
-    frame = spark.createDataFrame([(e,) for e in epochs], "epoch long")
+    frame = (spark.range(1).select(F.explode(F.array(*[F.lit(e).cast("long") for e in epochs])).alias("epoch"))
+             if epochs else spark.range(0).select(F.col("id").alias("epoch")))
     return frame.select(F.timestamp_seconds("epoch").alias(name)).coalesce(1)
 
 
@@ -207,7 +208,7 @@ def zone_table(spark: SparkSession, zones: Sequence[int]) -> DataFrame:
         raise ValueError("Danh sách vùng rỗng")
     if any(isinstance(z, bool) or not isinstance(z, int) or not 0 < z <= P.MAX_ZONE_ID for z in ids):
         raise ValueError(f"Mã vùng phải là số nguyên dương: {ids[:10]}")
-    return spark.createDataFrame([(z,) for z in ids], "zone_id int").coalesce(1)
+    return spark.range(1).select(F.explode(F.array(*[F.lit(z) for z in ids])).alias("zone_id")).coalesce(1)
 
 
 def zone_grid(

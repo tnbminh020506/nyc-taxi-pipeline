@@ -624,13 +624,16 @@ def read_latest_trend(
 
 
 class PostgresBatchRepository:
-    def __init__(self, store, history_scope):
+    def __init__(self, store, history_scope, *, lease=None):
         self.store = store
         self.history_scope = history_scope
         self.staged = {}
+        self.lease = lease
 
     def begin_batch_run(self, scope, version, run):
         with self.store.locked("batch") as conn:
+            if self.lease is not None:
+                self.lease.fence(conn)
             result = begin_batch_run(
                 conn, scope_id=scope, batch_version=version, input_snapshot_id=run["input_snapshot_id"],
                 cutoff=run["cutoff"], archive_offset_ranges=run["archive_offset_ranges"],
@@ -659,6 +662,8 @@ class PostgresBatchRepository:
     def mark_batch_failed(self, scope, version, branch, error):
         self.staged.pop((scope, version), None)
         with self.store.locked("batch") as conn:
+            if self.lease is not None:
+                self.lease.fence(conn)
             execute(conn, """
                 UPDATE batch_runs SET publication_status = 'failed', failed_branch = %s, error = %s
                 WHERE scope_id = %s AND batch_version = %s AND publication_status <> 'published'
@@ -673,12 +678,16 @@ class PostgresBatchRepository:
         run["snapshot_cutoff"] = run["snapshot_cutoff"] or run["cutoff"]
         return run
 
-    def publish_batch_run(self, scope, version, statuses, window_counts, *, global_counts=None):
+    def publish_batch_run(self, scope, version, statuses, window_counts, *, global_counts=None, defer_daily=False):
         staged = self.staged.pop((scope, version))
         with self.store.locked("batch") as conn:
+            if self.lease is not None:
+                self.lease.fence(conn)
             run = rows(conn, "SELECT publication_status FROM batch_runs WHERE scope_id = %s AND batch_version = %s",
                        (scope, version))[0]
             if run["publication_status"] == "published":
+                if self.lease is not None:
+                    self.lease.published(conn)
                 return True
             for table in ("historical_baseline", "demand_gradients", "batch_series_status", "daily_pickup_averages"):
                 execute(conn, f"DELETE FROM {table} WHERE scope_id = %s AND batch_version = %s", (scope, version))
@@ -705,6 +714,15 @@ class PostgresBatchRepository:
                                 "coverage_status": r["coverage"], "coverage": {}, "is_final": r["is_final"]}
                                for r in window_counts],
             )
+            if defer_daily:
+                execute(conn, """
+                    INSERT INTO batch_daily_work(scope_id,business_date)
+                    SELECT DISTINCT scope_id, (window_start AT TIME ZONE 'America/New_York')::date
+                    FROM batch_window_counts WHERE scope_id=%s AND batch_version=%s
+                    ON CONFLICT(scope_id,business_date) DO UPDATE SET requested_at=clock_timestamp()
+                """, (scope, version))
+            if self.lease is not None:
+                self.lease.published(conn)
         return False
 
     def has_published_baseline(self, scope: str, day: date) -> bool:
@@ -807,11 +825,14 @@ class PostgresBatchRepository:
     def latest_daily_pickups(self, scope, day: date):
         with transaction(self.store.dsn) as conn:
             runs = rows(conn, """
-                SELECT b.* FROM batch_runs b WHERE b.scope_id = %s AND b.publication_status = 'published'
+                SELECT b.*, work.refreshed_at AS daily_refreshed_at, work.requested_at AS daily_requested_at
+                FROM batch_runs b LEFT JOIN batch_daily_work work
+                  ON work.scope_id=b.scope_id AND work.business_date=%s
+                WHERE b.scope_id = %s AND b.publication_status = 'published'
                 AND EXISTS (SELECT 1 FROM daily_pickup_averages d WHERE d.scope_id = b.scope_id
                             AND d.batch_version = b.batch_version AND d.business_date = %s)
                 ORDER BY b.cutoff DESC, b.published_at DESC NULLS LAST, b.batch_version DESC LIMIT 1
-            """, (scope, day))
+            """, (day, scope, day))
             if not runs:
                 return None
             run = runs[0]

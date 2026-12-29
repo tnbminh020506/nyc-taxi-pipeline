@@ -1,5 +1,6 @@
 import React from 'react';
 import { col, count, date, DataTable, Status } from '../components/DataTable';
+import { timestamp } from '../format';
 
 const status = (label, key) => col(label, key, value => <Status value={value} />);
 
@@ -53,8 +54,12 @@ export function Storage({ live, summary }) {
       columns={[status('Status', 'status'), count('Requests', 'total'), count('Extensions', 'extensions')]} />
     <DataTable title="OLTP · Outbox backlog" rows={backlogRows}
       columns={[col('Queue', 'key'), count('Items', 'value')]} />
-    <DataTable title="OLAP · Daily pickups" subtitle={daily?.business_date} rows={dailyRows}
-      columns={[col('Zone', 'zone_id'), count('Pickups', 'pickup_trip_sum'), count('Active windows', 'active_window_count'), count('Average pickups', 'average_pickup_trips')]} />
+    <DataTable title="OLAP · Daily pickups"
+      subtitle={[daily?.business_date, daily?.refreshed_at && `Updated ${timestamp(daily.refreshed_at)}`,
+        daily?.refresh_pending && 'Refresh pending'].filter(Boolean).join(' · ')} rows={dailyRows}
+      columns={[col('Zone', 'zone_id'), count('Pickups', 'pickup_trip_sum'), count('Active windows', 'active_window_count'),
+        count('Average pickups', 'average_pickup_trips'), count('Covered windows', 'covered_window_count'),
+        count('Expected windows', 'expected_window_count'), status('Coverage', 'coverage_status')]} />
   </div>;
 }
 
