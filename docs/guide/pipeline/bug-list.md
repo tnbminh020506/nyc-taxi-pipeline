@@ -1,6 +1,6 @@
 # Danh sách bug luồng pipeline (bộ test `tests/pipeline/`)
 
-Kiểm trên `main` `1586f5c` (28/12/2026). Chưa bug nào được fix.
+Kiểm trên `main` `1586f5c` (28/12/2026; cập nhật 29/12 sau Task 12b và lượt TLC tháng 4). Chưa bug nào được fix.
 
 ## Cách đọc
 
@@ -53,24 +53,27 @@ Thuật ngữ chuẩn được dùng trong file:
 
 ## Tóm tắt
 
-| ID | Severity | Component | Một câu |
-| --- | --- | --- | --- |
-| BUG-02 | High | q2 `propose_one` | Một request lỗi (API trả 400) làm process q2 exit; restart quá 4 lần thì supervisor dừng cả hệ thống |
-| BUG-04 | High | q2 `propose_one` | Gặp 409 `version_conflict`/`invalid_state` thì retry cùng partner vô hạn, mỗi 0,25 s |
-| BUG-20 | High | q2 loop | Mỗi iteration gọi `propose_one` tuần tự nên bị block 75–90 s, không `poll` kịp state topic |
-| BUG-14 | High | `api` `make_server` | Listen backlog chỉ 5: 100 client concurrent thì 90 request quá 1 s |
-| BUG-15 | High | API read path + `expire_requests` | Thêm thread client thì throughput giảm (100/s xuống 20–35/s) |
-| BUG-16 | High | intake → outbox → q2 | Intake khoảng 35 req/s; throughput sustainable của cả hệ thống khoảng 6 req/s |
-| BUG-18 | High | intake embedded trong API | Intake stall 190 s, cùng lúc kafka-python báo `Invalid frame length` |
-| BUG-19 | High | `publish_replay` (ingestion) | Từ khoảng 50 req/s replay bị lag, không bao giờ ghi `replay_done` |
-| BUG-01 | Medium | `h3` `prune_stale_versions` | Request đã `dispatched` bị resurrect sau khi prune |
-| BUG-03 | Medium | q2 `propose_one` | Một số mã 409/422 làm anchor bị drop khỏi queue vĩnh viễn |
-| BUG-05 | Medium | S1 `process_s1_events` | Hai batch cùng zone chạy concurrent gây lost update |
-| BUG-06 | Medium | `h3` `find_partner` | Hotspot (một H3 cell có 50.000 request): latency p99 344 ms mỗi lần `find_partner` |
-| BUG-11 | Medium | `h3` `_evict` | Event đến out-of-order thì mất rejected pair |
-| BUG-08 / BUG-17 | Low | q2 + `clock_frozen` | Clock chạm `until` thì `clear_work()` xóa queue; 66/100 pair cuối không được match |
-| BUG-12 | Low | `h3` rejected pairs | Orphan record: rejected pair của request đã rời in-memory state không bao giờ được cleanup |
-| BUG-13 | Low | `POST /simulation/speed` | `speed = 1e300` làm hỏng clock của API, không reset được |
+Mỗi dòng: bug ở đâu, chuyện gì xảy ra, và hướng sửa đề xuất. Chi tiết (cách reproduce, test, số đo) ở các mục bên dưới.
+
+| ID | Severity | Ở đâu | Vấn đề | Hướng giải quyết |
+| --- | --- | --- | --- | --- |
+| BUG-02 | High | q2 `propose_one` | Chỉ cần một request lỗi (API trả 400) là process q2 crash. Restart quá 4 lần thì cả hệ thống dừng | Bắt lỗi 4xx: log, drop riêng anchor đó rồi chạy tiếp. Thêm `try/except` trong q2 loop. Validate độ dài ID ở intake |
+| BUG-04 | High | q2 `propose_one` | Gặp 409 `version_conflict`/`invalid_state` thì retry cùng một partner mãi, mỗi 0,25 s. Thực tế 86% `reserve` là 409 (retry storm) | Tạm exclude partner đó, thử candidate khác. Giới hạn số lần retry, dùng exponential backoff |
+| BUG-20 | High | q2 loop | Mỗi iteration gửi proposal tuần tự nên bị block 75–90 s, không kịp `poll` state topic, in-memory state càng stale (head-of-line blocking) | Giới hạn thời gian mỗi iteration (ví dụ 1 s) rồi quay lại `poll`. Hoặc gửi proposal concurrent có giới hạn |
+| BUG-14 | High | `api` `make_server` | Listen backlog chỉ 5: 100 client cùng lúc thì 90 request chờ quá 1 s | Tăng `request_queue_size` (ví dụ 128) |
+| BUG-15 | High | API read path + connection pool | Mỗi GET đều chạy `expire_requests` (một write). Càng nhiều thread, throughput càng giảm (100/s xuống 20–35/s). Request chờ pool mãi, không báo lỗi | Chuyển `expire_requests` sang periodic job riêng. Thêm timeout cho pool, hết slot thì trả 503 |
+| BUG-16 | High | intake → outbox → q2 | Intake chỉ khoảng 35 req/s. Cả hệ thống chịu được khoảng 6 req/s, xa target 1000 req/s | Fix BUG-04/20/15/14 trước, đo lại. Sau đó profile intake, chuyển sang batch insert |
+| BUG-18 | High | intake embedded trong API | Intake đứng 190 s, cùng lúc kafka-python báo `Invalid frame length` | Chưa rõ root cause. Kiểm consumer config (`fetch_max_bytes`), consumer có bị share giữa thread không, và log Kafka broker |
+| BUG-19 | High | `publish_replay` (ingestion) | Từ khoảng 50 req/s, replay publish chậm hơn clock và không bao giờ xong (`replay_done` không được ghi) | Cache clock state in-memory thay vì đọc DB mỗi event. Publish theo batch. Cần chốt ai fix |
+| BUG-21 | High | `spike_finalizer` | Event đến sau khi clock đã seal bucket 15 s bị drop lặng lẽ. TLC 10×: **0 spike alert** cả lượt chạy | Seal theo watermark của S1 (event đã xử lý xong) thay vì session clock, hoặc thêm grace period theo speed. Tối thiểu: đếm và log event bị drop |
+| BUG-01 | Medium | `h3` `prune_stale_versions` | Request đã `dispatched` bị resurrect khi Kafka redeliver event cũ sau prune, nên q2 propose pair không còn hợp lệ | Giữ tombstone cho request ở terminal state |
+| BUG-03 | Medium | q2 `propose_one` | Một số mã 409/422 (`too_far`, `not_eligible`…) làm anchor bị drop khỏi queue, không bao giờ được thử với candidate khác | Lỗi do partner: exclude partner, re-enqueue anchor. Chỉ drop khi chính anchor hết hạn hoặc không hợp lệ |
+| BUG-05 | Medium | S1 `process_s1_events` | Hai batch cùng zone chạy concurrent thì batch sau ghi đè batch trước (lost update), mất event. Chỉ còn ở đường baseline alert | Commit cộng delta (`request_count = request_count + delta`) thay vì ghi đè giá trị tuyệt đối |
+| BUG-06 | Medium | `h3` `find_partner` | Hotspot (một H3 cell có 50.000 request): mỗi lần tìm partner mất tới 344 ms (p99) | Cache `covered_cells`. Prefilter trước khi tính haversine. Giới hạn số candidate mỗi lần |
+| BUG-11 | Medium | `h3` `_evict` | Event đến out-of-order thì quên rejected pair, nên q2 propose lại pair đã bị từ chối | Chỉ cleanup rejected pair khi request ở terminal state, không cleanup ở `reserved` |
+| BUG-08 / BUG-17 | Low | q2 + `clock_frozen` | Clock chạm `until` thì `clear_work()` xóa anchor queue: 66/100 pair cuối không bao giờ được match | Chốt trước: sau `until` có match tiếp không? Nếu có: không clear queue, hoặc re-enqueue khi clock resume |
+| BUG-12 | Low | `h3` rejected pairs | Rejected pair của request không còn in-memory thành orphan record, không bao giờ được cleanup; memory tăng dần | Warmup chỉ load pair của request đang `waiting`. Ignore `pair_rejected` của request không có in-memory |
+| BUG-13 | Low | `POST /simulation/speed` | Set `speed = 1e300` làm clock của API hỏng (500), không reset lại được | Validate `speed` trong một range hợp lý (ví dụ 0 < speed ≤ 1000), vượt thì trả 400 |
 
 Không confirm:
 - BUG-07: không bị treo.
@@ -190,6 +193,24 @@ Không confirm:
 - **Fix đề xuất:** cache clock state in-memory, chỉ refresh từ DB theo chu kỳ; publish theo batch.
 - **Ghi chú:** phần này không thuộc luồng pipeline. Cần thống nhất ai fix.
 
+### BUG-21: event late bị drop khỏi spike bucket, spike gần như tắt khi chạy nhanh
+
+- **Vị trí:** `src/nyc_taxi_pipeline/pipeline/stream/spike_finalizer.py` `record_spike_counts` bỏ mọi delta có `start_at <` cursor `spike_clock`. `finalize_spikes` tiến cursor theo session clock, không theo tiến độ của S1.
+- **Reproduce (level 2):** bucket 4 có 3 request; seal qua bucket 4; 4 request của bucket 4 đến muộn (Admission đã accept).
+- **Expected:** bucket 7 request (> M, > 2 × 1) được alert, hoặc ít nhất có metric báo event bị drop.
+- **Actual:**
+  - Window 15 phút của S1 vẫn đếm đủ 11, nhưng bucket spike giữ 3; spike không bao giờ được alert. Drop không có log hay metric.
+  - **Lượt TLC tháng 4, speed 10×** (data thật trong 3B):
+    - sau 21/04 15:00 có 27.851 request trong `stream_window_counts`, nhưng `q1_spike_bucket` chỉ có 5;
+    - cả lượt chạy có **0 spike alert** (466 alert đều là baseline).
+  - Lý do: ở speed 10×, một bucket 15 s chỉ dài 1,5 s wall clock. S1 micro-batch trễ vài giây là mọi event đều thành late.
+- **Test:** `test_stream_s1_s2_db.py::test_e07a_spike_that_only_exists_with_late_events_is_not_lost`
+- **Fix đề xuất:**
+  - Seal theo watermark của S1 (event time đã xử lý xong) thay vì session clock.
+  - Hoặc thêm grace period tính theo simulation time (tỉ lệ với speed), không chỉ 5 s wall clock như `spike_measurement`.
+  - Tối thiểu: đếm và log số event bị drop.
+- **Ghi chú:** nhóm trưởng đã đo grace 5 s ở `1586f5c` nhưng chưa đổi cách alert. Cần chốt trước khi chạy TLC ở speed 20×: với thiết kế hiện tại, các lượt chạy đó gần như chắc chắn không có spike alert.
+
 ## Nhóm 2: sai hoặc mất data
 
 ### BUG-05: S1 lost update khi hai batch cùng zone chạy concurrent
@@ -208,7 +229,7 @@ Không confirm:
 - **Fix đề xuất:**
   - Phase 3 cộng delta: `request_count = request_count + delta`.
   - Hoặc re-read trong lock rồi tính lại.
-- **Ghi chú:** từ `5f7bc50`, logic spike chuyển sang `spike_finalizer`. Đường lost update vẫn còn ở `1586f5c`; Task 12b sẽ kiểm tra lại.
+- **Ghi chú:** từ `5f7bc50`, spike chuyển sang `spike_finalizer`. Task 12b xác nhận: lost update chỉ còn ở đường baseline alert; ca "4 thread vô tình sinh spike" (240 → 192) không còn xảy ra (480/480).
 
 ### BUG-01: request đã dispatched bị resurrect
 
@@ -302,9 +323,11 @@ Không confirm:
    - Cần chốt: sửa docs theo code, hay sửa code theo docs.
 2. **BUG-08 / BUG-17:** sau `until` có cần match tiếp không?
 3. **BUG-19:** ai fix phần replay?
-4. **Thứ tự fix đề xuất:**
+4. **BUG-21:** spike seal theo session clock hay theo watermark của S1? Có thêm grace period không?
+5. **Thứ tự fix đề xuất:**
    1. BUG-02 (crash).
-   2. BUG-04, BUG-20, BUG-15 và BUG-14 (bottleneck ở q2 và API).
-   3. Chạy lại load test (BUG-16, BUG-18).
-   4. Các bug về data (BUG-05, BUG-01, BUG-03, BUG-11).
-   5. Các bug còn lại.
+   2. BUG-21 (spike tắt ở speed cao), sau khi chốt mục 4.
+   3. BUG-04, BUG-20, BUG-15 và BUG-14 (bottleneck ở q2 và API).
+   4. Chạy lại load test (BUG-16, BUG-18).
+   5. Các bug về data (BUG-05, BUG-01, BUG-03, BUG-11).
+   6. Các bug còn lại.

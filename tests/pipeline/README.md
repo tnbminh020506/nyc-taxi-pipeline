@@ -16,10 +16,10 @@ dấu `xfail`.
 | `test_q2_propose.py` | 1 (`unit`) | `propose_one` với session HTTP giả: phản hồi nào dẫn tới hành vi nào |
 | `test_api_http.py` | 1 (`unit`) | Hợp đồng HTTP của API điều phối qua socket thật: khung thân, trường, ID lạ, tham số đọc, đồng hồ mô phỏng, slowloris, đợt kết nối |
 | `test_api_dispatch_db.py` | 2 (`infra`) | `DispatchService` trên PostgreSQL OLTP thật: luồng đủ, idempotency, tranh chấp đồng thời, bão kết nối, bất biến SQL |
-| `test_stream_s1_s2_db.py` | 2 (`infra`) | `process_s1_events`/`process_s2_events` trên kho analytics thật: chạy lại, thứ tự, đồng thời, biên thời gian, spike |
+| `test_stream_s1_s2_db.py` | 2 (`infra`) | `process_s1_events`/`process_s2_events` trên kho analytics thật: chạy lại, thứ tự, đồng thời, biên thời gian. Spike (từ `1586f5c`): E05 `finalize_spikes` + `publish_pending_spikes` (trung vị 4 bucket, đợt mở/đóng, gửi lại, idempotent, so với mô hình độc lập), E07 bộ chốt trong điều kiện thật (event đến trễ, 4 luồng ghi + luồng chốt, hai tiến trình chốt, nhảy đồng hồ, 200/1000 vùng) |
 | `test_q2_live.py` | 2 (`infra`) | `api` + `outbox` + `q2` chạy thật qua Kafka: cặp chắc chắn, 5.000 request, kill q2, đồng hồ chạm `until`, request hỏng |
 | `load_pipeline.py` (+ `load_report.py`, `synth_data.py`) | 3 | Tải cao và soak trên runtime V2 đầy đủ (không phải pytest); cần thêm `namenode`, `datanode-1`, `datanode-2`, khoảng 5 GB RAM trống cho Spark |
-| `helpers.py`, `infra.py`, `conftest.py` | — | hàm dùng chung, dựng kho/`LiveStack`, marker và ghi kết quả |
+| `helpers.py`, `infra.py`, `spike_tools.py`, `conftest.py` | — | hàm dùng chung, dựng kho/`LiveStack`, mô hình độc lập của quy tắc spike và bộ nạp bucket, marker và ghi kết quả |
 
 Mỗi tệp `.py` có khối `if __name__ == "__main__":` (tệp test chạy `pytest` trên chính nó; `load_pipeline.py` chạy profile `tiny`).
 

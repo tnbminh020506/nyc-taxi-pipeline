@@ -192,6 +192,21 @@ def score_and_write(args, steps, out_dir: Path, tag: str, info, outcome) -> int:
               {"windows": len(cutoffs), "by_status": counts, "not_equal": bad[:5]})
     except Exception as error:  # noqa: BLE001
         check("Đối soát Batch/Stream", "FAIL", repr(error)[:200])
+    # Từ 1586f5c, spike chỉ đếm event đến trước khi đồng hồ chốt bucket của nó (BUG-21): ghi lại độ phủ để thấy khi S1 trễ.
+    try:
+        import psycopg2
+
+        with psycopg2.connect(olap) as conn, conn.cursor() as cur:
+            cur.execute("SELECT COALESCE(sum(requests), 0) FROM q1_spike_bucket WHERE scope_id = %s", (tag,))
+            spike_total = int(cur.fetchone()[0])
+            cur.execute("SELECT COALESCE(sum(request_count), 0) FROM stream_window_counts WHERE scope_id = %s", (tag,))
+            window_total = int(cur.fetchone()[0])
+        coverage = round(spike_total / window_total, 4) if window_total else None
+        check("Bucket spike phủ đủ request của đếm 15 phút (S1 không trễ so với đồng hồ chốt)",
+              "PASS" if coverage is not None and coverage >= 0.99 else "WARN",
+              {"q1_spike_bucket": spike_total, "stream_window_counts": window_total, "coverage": coverage}, kind="throughput")
+    except Exception as error:  # noqa: BLE001
+        check("Bucket spike phủ đủ request của đếm 15 phút", "WARN", repr(error)[:200], kind="throughput")
     five_xx = [r for r in api_rows if r[2] >= 500]
     check("0 HTTP 5xx", "PASS" if not five_xx else "FAIL", {"api_calls": len(api_rows), "5xx": len(five_xx)})
     restarts = dict(summary.get("restarts") or {})
