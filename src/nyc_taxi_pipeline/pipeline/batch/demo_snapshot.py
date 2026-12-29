@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import json
+from hashlib import sha256
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -128,7 +129,8 @@ class SampleArchive:
         path.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in rows), encoding="utf-8")
         self.receipts.append({
             "archive_id": archive_id, "kind": kind, "status": "committed", "hdfs_path": str(path),
-            "sha256": "0" * 64, "row_count": len(rows), **metadata, "receipt_uri": f"{path}.receipt.json",
+            "sha256": sha256(path.read_bytes()).hexdigest(), "row_count": len(rows),
+            **metadata, "receipt_uri": f"{path}.receipt.json",
         })
 
     def events(self, events: Sequence[Dict[str, Any]], start: int = 0) -> None:

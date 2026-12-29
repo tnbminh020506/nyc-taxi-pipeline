@@ -62,7 +62,7 @@ def hdfs_root(config):
     root = settings.get("root", "/nyc-taxi").rstrip("/")
     if not root.startswith("/") or not root or ".." in root.split("/"):
         raise ValueError("storage.root must be a dedicated absolute HDFS path")
-    replication = settings.get("replication", 2)
+    replication = settings.get("replication", 3)
     if type(replication) is not int or not 2 <= replication <= 10:
         raise ValueError("storage.replication must be an integer in 2..10")
     return root

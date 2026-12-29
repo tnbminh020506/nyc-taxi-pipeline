@@ -56,7 +56,12 @@ class ReplayCutoffs:
         with transaction(self.store.dsn) as conn:
             return rows(conn, """
                 SELECT c.cutoff, c.snapshot_uri, c.snapshot_spec FROM mvp_cutoffs c
-                WHERE c.scope_id = %s AND NOT EXISTS (
+                LEFT JOIN batch_cutoff_work j USING(scope_id,cutoff)
+                WHERE c.scope_id = %s
+                  AND (j.status IS NULL OR (
+                    j.status IN ('queued','retry_wait') AND j.available_at<=clock_timestamp()
+                  ) OR (j.status='running' AND j.lease_until<=clock_timestamp()))
+                  AND NOT EXISTS (
                     SELECT 1 FROM batch_runs b WHERE b.scope_id = c.scope_id AND b.cutoff = c.cutoff
                       AND b.publication_status = 'published'
                 ) ORDER BY c.cutoff

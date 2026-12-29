@@ -66,7 +66,7 @@ class FixtureServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.files, self.committed = {}, []
-        self.replicas = 2
+        self.replicas = 3
         self.page_fault = None
         self.rows = {
             "history": [_trip("history-1", "2025-01-06T08:00:00", "2025-01-06T08:05:00")],
@@ -132,7 +132,7 @@ class Handler(BaseHTTPRequestHandler):
             elif args["op"] == "OPEN":
                 self._send(307, redirect=f"{self.server.origin}/data?{urlencode({'path': name})}")
             elif args["op"] == "GETFILESTATUS":
-                self._send(200, {"FileStatus": {"length": len(value), "replication": 2}})
+                self._send(200, {"FileStatus": {"length": len(value), "replication": self.server.replicas}})
             elif args["op"] == "GETFILEBLOCKLOCATIONS":
                 self._send(200, {"BlockLocations": {"BlockLocation": [
                     {"corrupt": False, "names": [f"replica-{i}" for i in range(self.server.replicas)]},

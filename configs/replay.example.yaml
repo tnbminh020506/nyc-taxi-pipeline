@@ -26,8 +26,12 @@ storage:
   data_node_map:
     "datanode-1:9864": http://datanode-1:9864
     "datanode-2:9865": http://datanode-2:9865
+    "datanode-3:9868": http://datanode-3:9868
 warehouse:
   dsn: null # Resolved from POSTGRES_DSN.
+batch:
+  separate_reconciliation: true
+  concurrent_jobs: 2
 api:
   host: 0.0.0.0
   port: 8080

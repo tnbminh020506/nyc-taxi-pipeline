@@ -59,7 +59,10 @@ import argparse
 import json
 import logging
 import sys
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from functools import partial
 import time
+from threading import Event, Thread
 from datetime import date
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -94,7 +97,7 @@ def parse_args(argv=None) -> argparse.Namespace:
         action="append",
         default=[],
         metavar="KEY=VALUE",
-        help="Cấu hình Spark bổ sung, ví dụ spark.hadoop.dfs.replication=2 cho cụm HDFS hai DataNode",
+        help="Cấu hình Spark bổ sung, ví dụ spark.hadoop.dfs.replication=3 cho cụm HDFS ba DataNode",
     )
 
     p = argparse.ArgumentParser(description="Bước 2.2: Spark Batch")
@@ -288,30 +291,110 @@ def bootstrap_baseline(spark, repository, history, start, zones, *, args=None):
     return O.publish_initial_baseline(spark, history, settings, repository, coverage=coverage, zones=zones)
 
 
-def publish_snapshot_batch(spark, uri, settings, repository, history, *, archive_cache=None):
+def publish_snapshot_batch(spark, uri, settings, repository, history, *, archive_cache=None, offset_index=None):
     snapshot = AI.load_snapshot(spark, uri)
     if (snapshot.scope_id, snapshot.replay_id) != (repository.store.scope_id, repository.store.replay_id):
         raise ValueError("Archive snapshot belongs to another scope or replay")
-    return O.run_batch_cycle(spark, snapshot, settings, repository, history=history, archive_cache=archive_cache)
+    return O.run_batch_cycle(spark, snapshot, settings, repository, history=history, archive_cache=archive_cache,
+                             offset_index=offset_index)
 
 
-def publish_pending_cutoffs(spark, cutoffs, settings, repository, history, evidence=None, *, archive_cache=None):
-    failures = {}
-    for row in cutoffs.pending():
+def _renew_batch_lease(lease, stop):
+    while not stop.wait(lease.seconds / 3):
         try:
-            session = spark.newSession()
-            report = publish_snapshot_batch(
-                session, cutoffs.pin_snapshot(row), settings, repository, history, archive_cache=archive_cache
-            )
-            if evidence is not None and report.quality.get("B3"):
-                with evidence.open("a", encoding="utf8") as sink:
-                    print(json.dumps(dict(cutoff=report.cutoff.isoformat(), batch_version=report.batch_version,
-                                          previous_day=report.quality["B3"].get("previous_day"))), file=sink)
-            logging.getLogger("run_batch").info("Published %s at %s", report.batch_version, report.cutoff)
-        except Exception as error:
-            failures[row["cutoff"].isoformat()] = str(error)[:2000]
-            logging.getLogger("run_batch").exception("Batch attempt failed for cutoff %s", row["cutoff"])
-    return failures
+            if not lease.renew():
+                return
+        except Exception:
+            logging.getLogger("run_batch").exception("Unable to renew cutoff lease %s", lease.cutoff)
+
+
+def _publish_cutoff(row, spark, cutoffs, settings, repository, history, evidence=None, *, archive_cache=None,
+                    offset_index=None):
+    cutoff = row["cutoff"]
+    lease = None
+    heartbeat = None
+    stop = Event()
+    if settings.defer_daily:
+        from nyc_taxi_pipeline.warehouse.batch_lease import BatchLease
+        from nyc_taxi_pipeline.warehouse.connection import transaction
+        from nyc_taxi_pipeline.warehouse.replay_state import execute
+
+        with transaction(cutoffs.store.dsn) as conn:
+            execute(conn, "INSERT INTO batch_cutoff_work(scope_id,cutoff) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+                    (cutoffs.store.scope_id, cutoff))
+        lease = BatchLease.claim(cutoffs.store.dsn, cutoffs.store.scope_id, cutoff)
+        if lease is None:
+            return None
+        repository = type(repository)(repository.store, repository.history_scope, lease=lease)
+        heartbeat = Thread(target=_renew_batch_lease, args=(lease, stop), daemon=True)
+        heartbeat.start()
+    cutoffs.store.put("batch_job", [(cutoff.isoformat(), {"status": "running"}, cutoff, None)], replace=True)
+    try:
+        report = publish_snapshot_batch(
+            spark.newSession(), cutoffs.pin_snapshot(row), settings, repository, history, archive_cache=archive_cache,
+            offset_index=offset_index,
+        )
+        if lease is not None and report.already_published:
+            with transaction(cutoffs.store.dsn) as conn:
+                lease.published(conn)
+    except Exception as error:
+        if lease is not None:
+            lease.fail(error)
+        cutoffs.store.put("batch_job", [(cutoff.isoformat(), {"status": "retry_wait"}, cutoff, None)], replace=True)
+        logging.getLogger("run_batch").exception("Batch attempt failed for cutoff %s", cutoff)
+        return str(error)[:2000]
+    finally:
+        stop.set()
+        if heartbeat is not None:
+            heartbeat.join()
+    if evidence is not None and report.quality.get("B3"):
+        with evidence.open("a", encoding="utf8") as sink:
+            sink.write(json.dumps(dict(cutoff=report.cutoff.isoformat(), batch_version=report.batch_version,
+                                       previous_day=report.quality["B3"].get("previous_day"))) + "\n")
+    if report.quality.get("archive"):
+        cutoffs.store.put("batch_archive_metrics", [(cutoff.isoformat(), report.quality["archive"], cutoff, None)],
+                          replace=True)
+    logging.getLogger("run_batch").info("Published %s at %s", report.batch_version, report.cutoff)
+    return None
+
+
+def _schedule_cutoffs(cutoffs, publish, workers, interval, once, report):
+    failures, retry_at, running = {}, {}, {}
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        initial = cutoffs.pending() if once else None
+        while True:
+            for cutoff, future in list(running.items()):
+                if not future.done():
+                    continue
+                error = future.result()
+                del running[cutoff]
+                if error:
+                    failures[cutoff.isoformat()] = error
+                    retry_at[cutoff] = time.monotonic() + interval
+                else:
+                    failures.pop(cutoff.isoformat(), None)
+                    retry_at.pop(cutoff, None)
+            available = workers - len(running)
+            if available:
+                pending = initial if once else cutoffs.pending()
+                for row in pending:
+                    cutoff = row["cutoff"]
+                    if cutoff in running or time.monotonic() < retry_at.get(cutoff, 0):
+                        continue
+                    running[cutoff] = executor.submit(publish, row)
+                    available -= 1
+                    if not available:
+                        break
+                if once:
+                    initial = [row for row in initial if row["cutoff"] not in running]
+            if once and not running and not initial:
+                _emit({"failures": failures}, report)
+                return int(bool(failures))
+            if running:
+                wait(running.values(), timeout=interval, return_when=FIRST_COMPLETED)
+            else:
+                _emit({"failures": failures}, report)
+                time.sleep(interval)
 
 
 def run_postgres(args):
@@ -337,6 +420,8 @@ def run_postgres(args):
     spark = build_spark("nyc-taxi-postgres-batch", master=args.master or spark_settings.get("master"),
                         conf={**spark_settings.get("conf", {}), **parse_conf(args.conf)})
     archive_cache = None
+    daily_stop = Event()
+    daily_thread = None
     try:
         if args.command == "baseline":
             history = HB.load_manifest(spark, baseline_manifest)
@@ -344,12 +429,15 @@ def run_postgres(args):
             return 0
         if args.range_start:
             start = HB.parse_timestamp(args.range_start, "--range-start")
+        batch_config = config.get("batch", {})
+        v3 = batch_config.get("separate_reconciliation", False) and args.command != "cycle"
         settings = O.BatchRunConfig(
             start, batch_version=getattr(args, "batch_version", None), zones=zones,
             K=config["hyperparameters"]["gradient_windows"] if args.k is None else args.k,
             history_days=args.history_days, history_weeks=args.history_weeks,
             include_previous_day=not args.no_previous_day,
             incremental_windows=True,
+            defer_daily=v3,
         )
         manifest_uri = args.history_manifest or launch.get("manifest")
         history = HB.load_manifest(spark, manifest_uri) if manifest_uri else None
@@ -359,32 +447,70 @@ def run_postgres(args):
             return 0
         if args.interval_seconds <= 0:
             raise SystemExit("--interval-seconds phải dương")
+        offset_index = None
         master = spark.sparkContext.master
         if master == "local" or master.startswith("local["):
-            archive_cache = AI.ArchiveFileCache()
+            archive_cache = AI.ArchiveFileCache(
+                incremental=batch_config.get("incremental_archive", batch_config.get("separate_reconciliation", False))
+            )
+            if v3 and archive_cache.incremental:
+                from nyc_taxi_pipeline.pipeline.batch.offset_index import OffsetIndex
+                offset_index = OffsetIndex(Path(args.config).parent / "batch-index", archive_cache)
+        if v3 and offset_index is None:
+            raise ValueError("Batch V3 requires a local Spark master and batch.incremental_archive")
         cutoffs = ReplayCutoffs(config, store, start)
+        workers = config.get("batch", {}).get("concurrent_jobs", 1)
+        if type(workers) is not int or not 1 <= workers <= 2:
+            raise ValueError("batch.concurrent_jobs must be 1 or 2")
         from nyc_taxi_pipeline.shared.clock import worker_ready
         if not args.once:
             spark.range(1).count()
             worker_ready()
-        while True:
-            fixture = config.get("replay", {}).get("fixture_path")
-            evidence = Path(args.config).parent / "batch-quality.jsonl" if fixture else None
-            failures = publish_pending_cutoffs(
-                spark, cutoffs, settings, repository, history, evidence, archive_cache=archive_cache
-            )
-            _emit({"failures": failures}, args.report)
-            if args.once:
-                return int(bool(failures))
-            time.sleep(args.interval_seconds)
+        fixture = config.get("replay", {}).get("fixture_path")
+        evidence = Path(args.config).parent / "batch-quality.jsonl" if fixture else None
+        publish = partial(_publish_cutoff, spark=spark, cutoffs=cutoffs, settings=settings,
+                          repository=repository, history=history, evidence=evidence, archive_cache=archive_cache,
+                          offset_index=offset_index)
+        if v3 and not args.once:
+            daily_thread = Thread(target=_refresh_daily, args=(store, zones, daily_stop),
+                                  kwargs=dict(spark=spark, config=config, index=offset_index), daemon=True)
+            daily_thread.start()
+        result = _schedule_cutoffs(cutoffs, publish, workers, args.interval_seconds, args.once, args.report)
+        if v3 and args.once:
+            _refresh_daily(store, zones, spark=spark, config=config, index=offset_index)
+        return result
     except KeyboardInterrupt:
         return 0
     finally:
+        daily_stop.set()
+        if daily_thread is not None:
+            daily_thread.join()
         try:
-            spark.stop()
-        finally:
             if archive_cache is not None:
                 archive_cache.close()
+        finally:
+            spark.stop()
+
+
+def _refresh_daily(store, zones, stop=None, *, spark=None, config=None, index=None):
+    from nyc_taxi_pipeline.warehouse.batch_daily_work import refresh_one
+
+    while stop is None or not stop.is_set():
+        try:
+            if refresh_one(store.dsn, store.scope_id, zones):
+                continue
+            if index is not None:
+                request = store.get("batch_correction_request", "final")
+                if request and request["status"] in ("queued", "retry_wait"):
+                    from nyc_taxi_pipeline.pipeline.batch.corrections import process
+                    process(spark.newSession(), config, store, index, zones, "final", request)
+                    continue
+        except Exception:
+            logging.getLogger("run_batch").exception("Daily pickup refresh failed")
+            if stop is None:
+                raise
+        if stop is None or stop.wait(2):
+            return
 
 
 def main(argv=None) -> int:

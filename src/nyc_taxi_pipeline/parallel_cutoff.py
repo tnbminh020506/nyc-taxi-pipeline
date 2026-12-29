@@ -1,5 +1,5 @@
-"""Prove raw-prefix coverage before freezing the two Q1 writers for Batch."""
-from datetime import datetime, timedelta
+"""Commit immutable Batch input and publish the matching Stream projection."""
+from datetime import datetime, timedelta, timezone
 
 from .ingestion.config import hdfs_root
 from .ingestion.event_archive import publish_snapshot
@@ -49,7 +49,7 @@ class _ExtendPin(Exception):
 
 
 def _seal_admission(store, cutoff, snapshot):
-    """Seal the accepted input only after both writers and the snapshot are ready."""
+    """Seal the accepted input once Archive and Admission have covered the pin."""
     policy = snapshot["admission_policy_version"]
     ranges = snapshot["archive_offset_ranges"]
     end = int(cutoff.timestamp())
@@ -82,8 +82,8 @@ def _seal_admission(store, cutoff, snapshot):
         store.put("admission_final", [(key, pin, cutoff, None)], conn=conn)
 
 
-def writer_evidence(operations, analytics, ranges, policy):
-    """Check exact source offsets; gaps and entirely rejected partitions are explicit."""
+def writer_evidence(operations, analytics, ranges, policy, *, require_stream=True):
+    """Check exact archived decisions and optionally their receipts from both writers."""
     watermark = None
     with transaction(operations.dsn) as source, transaction(analytics.dsn) as target:
         for span in ranges:
@@ -103,6 +103,8 @@ def writer_evidence(operations, analytics, ranges, policy):
                 for row in decisions:
                     if row["watermark"] and (watermark is None or row["watermark"] > watermark):
                         watermark = row["watermark"]
+                if not require_stream:
+                    continue
                 expected = {d["pos"] for d in decisions if d["decision"] == "accepted"}
                 delivered = rows(target, """
                     SELECT branch,raw_offset FROM q1_receipt WHERE scope_id=%s AND raw_topic=%s
@@ -274,16 +276,20 @@ def freeze_projection(conn, store, cutoff, snapshot, zones):
     return True
 
 
-def _prepare_snapshot(config, operational, analytical, start, cutoff, ranges):
+def _prepare_snapshot(config, operational, analytical, start, cutoff, ranges, *, wait_for_stream,
+                      record_pending=True):
     policy = config["admission_policy_version"]
     with transaction(analytical.dsn) as conn:
         prior = rows(conn, """
-            SELECT q.raw_ranges,c.snapshot_spec FROM q1_publication q JOIN mvp_cutoffs c
-              ON (q.scope_id,q.cutoff)=(c.scope_id,c.cutoff)
-            WHERE q.scope_id=%s AND q.replay_id=%s AND q.policy_version=%s AND q.cutoff < %s
-            ORDER BY q.cutoff DESC LIMIT 1
-        """,(operational.scope_id,operational.replay_id,policy,cutoff))
-    prior_ranges = {(r["topic"],r["partition"]): r for r in prior[0]["raw_ranges"]} if prior else {}
+            SELECT snapshot_spec FROM mvp_cutoffs
+            WHERE scope_id=%s AND snapshot_spec->>'replay_id'=%s
+              AND snapshot_spec->>'admission_policy_version'=%s AND cutoff < %s
+              AND (NOT %s OR EXISTS (SELECT 1 FROM q1_publication q
+                   WHERE q.scope_id=mvp_cutoffs.scope_id AND q.cutoff=mvp_cutoffs.cutoff))
+            ORDER BY cutoff DESC LIMIT 1
+        """,(operational.scope_id,operational.replay_id,policy,cutoff,wait_for_stream))
+    prior_ranges = {(r["topic"],r["partition"]): r
+                    for r in prior[0]["snapshot_spec"]["archive_offset_ranges"]} if prior else {}
     remaining = []
     for span in ranges:
         before = prior_ranges.get((span["topic"],span["partition"]))
@@ -292,12 +298,6 @@ def _prepare_snapshot(config, operational, analytical, start, cutoff, ranges):
             first = max(first,before["offset_end"])
         if first < span["offset_end"]:
             remaining.append(dict(span,offset_start=first))
-    ready, watermark = writer_evidence(operational, analytical, remaining, policy)
-    if prior and prior[0]["snapshot_spec"].get("lifecycle_watermark"):
-        previous = datetime.fromisoformat(prior[0]["snapshot_spec"]["lifecycle_watermark"])
-        watermark = max(previous,watermark) if watermark else previous
-    if not ready:
-        return None
     receipts = PostgresArchiveRepository(operational).receipts()
     for span in ranges:
         cursor = span["offset_start"]
@@ -306,7 +306,19 @@ def _prepare_snapshot(config, operational, analytical, start, cutoff, ranges):
                     and receipt["partition_id"] == span["partition"] and receipt["offset_start"] <= cursor):
                 cursor = max(cursor,receipt["offset_end"])
         if cursor < span["offset_end"]:
+            if record_pending:
+                analytical.put("batch_snapshot_pending", [(cutoff.isoformat(), {"reason": "ARCHIVE_GAP"}, cutoff, None)],
+                               replace=True)
             return None  # Archive still behind. Keep the current pin.
+    ready, watermark = writer_evidence(operational, analytical, remaining, policy, require_stream=wait_for_stream)
+    if not ready:
+        if not wait_for_stream and record_pending:
+            analytical.put("batch_snapshot_pending", [(cutoff.isoformat(), {"reason": "LEDGER_GAP"}, cutoff, None)],
+                           replace=True)
+        return None
+    if prior and prior[0]["snapshot_spec"].get("lifecycle_watermark"):
+        previous = datetime.fromisoformat(prior[0]["snapshot_spec"]["lifecycle_watermark"])
+        watermark = max(previous,watermark) if watermark else previous
     uris = [r["receipt_uri"] for r in receipts if r["kind"] == "admission" or
             (r["kind"] == "events" and any(r["topic"] == s["topic"] and r["partition_id"] == s["partition"]
              and r["offset_start"] < s["offset_end"] and r["offset_end"] > s["offset_start"] for s in ranges))]
@@ -318,7 +330,24 @@ def _prepare_snapshot(config, operational, analytical, start, cutoff, ranges):
         return publish_snapshot(hdfs,hdfs_root(config),spec)
 
 
-def seal(config, operational, analytical, start, cutoff, ranges, zones):
+def enqueue_final_correction(config, operational, analytical, start, cutoff, ranges):
+    key = "final"
+    request = analytical.get("batch_correction_request", key)
+    if request:
+        return request
+    if cutoff <= start:
+        return {"status": "published", "versions": []}
+    snapshot = _prepare_snapshot(config, operational, analytical, start, cutoff, ranges,
+                                 wait_for_stream=False, record_pending=False)
+    if snapshot is None:
+        return {"status": "waiting_for_archive"}
+    request = {"status": "queued", "snapshot_uri": snapshot["snapshot_uri"],
+               "first": start.isoformat(), "end": cutoff.isoformat()}
+    analytical.put("batch_correction_request", [(key, request, cutoff, None)])
+    return request
+
+
+def seal(config, operational, analytical, start, cutoff, ranges, zones, *, wait_for_stream=True):
     policy = config["admission_policy_version"]
     key = (operational.replay_id, policy, int(cutoff.timestamp()))
     pin = operational.get("admission_final", key)
@@ -335,26 +364,90 @@ def seal(config, operational, analytical, start, cutoff, ranges, zones):
             raise ValueError("Admission cutoff refers to a different snapshot")
         snapshot["snapshot_uri"] = pin["snapshot_uri"]
     else:
-        snapshot = _prepare_snapshot(config, operational, analytical, start, cutoff, ranges)
+        snapshot = _prepare_snapshot(config, operational, analytical, start, cutoff, ranges,
+                                     wait_for_stream=wait_for_stream)
         if snapshot is None:
             return None
     spec = {k: snapshot[k] for k in ("scope_id", "replay_id", "cutoff", "coverage", "archive_offset_ranges",
-                                     "admission_policy_version", "lifecycle_watermark")}
+                                     "admission_policy_version", "lifecycle_watermark", "input_snapshot_id")}
+    spec["committed_at"] = datetime.now(timezone.utc).isoformat()
     spec["receipt_uris"] = [r["receipt_uri"] for r in snapshot["receipts"]]
-    watermark = spec["lifecycle_watermark"]
     try:
         with analytical.locked("cutoff") as conn:
             if rows(conn,"SELECT 1 FROM mvp_cutoffs WHERE scope_id=%s AND cutoff=%s",(analytical.scope_id,cutoff)):
                 return True
-            if watermark:
-                from .pipeline.stream.q1_worker import expire_pending
-                expire_pending(conn, analytical.scope_id, analytical.replay_id, datetime.fromisoformat(watermark))
-            if not freeze_projection(conn,analytical,cutoff,snapshot,zones):
+            if wait_for_stream and not _freeze_stream(conn, analytical, cutoff, snapshot, zones):
                 return False
-            execute(conn,"INSERT INTO mvp_cutoffs(scope_id,cutoff,snapshot_spec,snapshot_uri) VALUES (%s,%s,%s,%s)",
-                    (analytical.scope_id,cutoff,json_value(spec),snapshot["snapshot_uri"]))
             if not pin:
                 _seal_admission(operational, cutoff, snapshot)
+            execute(conn,"INSERT INTO mvp_cutoffs(scope_id,cutoff,snapshot_spec,snapshot_uri) VALUES (%s,%s,%s,%s)",
+                    (analytical.scope_id,cutoff,json_value(spec),snapshot["snapshot_uri"]))
+            if not wait_for_stream:
+                execute(conn, "INSERT INTO batch_cutoff_work(scope_id,cutoff) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+                        (analytical.scope_id, cutoff))
     except _ExtendPin:
         return False
+    return True
+
+
+def _freeze_stream(conn, analytical, cutoff, snapshot, zones):
+    if snapshot.get("lifecycle_watermark"):
+        from .pipeline.stream.q1_worker import expire_pending
+        expire_pending(conn, analytical.scope_id, analytical.replay_id,
+                       datetime.fromisoformat(snapshot["lifecycle_watermark"]))
+    return freeze_projection(conn, analytical, cutoff, snapshot, zones)
+
+
+def publish_ready_stream_windows(operational, analytical, zones, *, end_of_replay=False):
+    """Freeze committed windows after both writers cover their immutable input."""
+    with transaction(analytical.dsn) as conn:
+        pending = rows(conn, """
+            SELECT c.cutoff, c.snapshot_spec, c.snapshot_uri
+            FROM mvp_cutoffs c LEFT JOIN q1_publication q USING (scope_id, cutoff)
+            WHERE c.scope_id=%s AND q.cutoff IS NULL AND NOT EXISTS (
+                SELECT 1 FROM mvp_state s WHERE s.scope_id=c.scope_id AND s.event_at=c.cutoff
+                  AND s.kind='batch_stream_incomparable'
+            ) ORDER BY c.cutoff
+        """, (analytical.scope_id,))
+    for row in pending:
+        cutoff, spec = row["cutoff"], row["snapshot_spec"]
+        with transaction(analytical.dsn) as conn:
+            previous = rows(conn, """
+                SELECT raw_ranges FROM q1_publication
+                WHERE scope_id=%s AND cutoff<%s ORDER BY cutoff DESC LIMIT 1
+            """, (analytical.scope_id, cutoff))
+        previous_ranges = {(r["topic"], r["partition"], r["offset_start"]): r["offset_end"]
+                           for r in previous[0]["raw_ranges"]} if previous else {}
+        remaining = []
+        for span in spec["archive_offset_ranges"]:
+            key = span["topic"], span["partition"], span["offset_start"]
+            first = max(span["offset_start"], previous_ranges.get(key, span["offset_start"]))
+            if first < span["offset_end"]:
+                remaining.append(dict(span, offset_start=first))
+        if not writers_ready(operational, analytical, remaining, spec["admission_policy_version"]):
+            analytical.put("batch_stream_pending", [(cutoff.isoformat(), {"reason": "WRITER_PENDING"}, cutoff, None)],
+                           replace=True)
+            return False
+        with analytical.locked("cutoff") as conn:
+            if rows(conn, "SELECT 1 FROM q1_publication WHERE scope_id=%s AND cutoff=%s",
+                    (analytical.scope_id, cutoff)):
+                continue
+            snapshot = dict(spec)
+            if not snapshot.get("input_snapshot_id"):
+                pin = operational.get("admission_final", (
+                    operational.replay_id, spec["admission_policy_version"], int(cutoff.timestamp()),
+                ))
+                if not pin or pin["snapshot_uri"] != row["snapshot_uri"]:
+                    return False
+                snapshot["input_snapshot_id"] = pin["input_snapshot_id"]
+            if not _freeze_stream(conn, analytical, cutoff, snapshot, zones):
+                if end_of_replay:
+                    analytical.put("batch_stream_incomparable", [(
+                        cutoff.isoformat(), {"reason": "TRIP_UNRESOLVED_IN_PINNED_SNAPSHOT",
+                                             "reported_at": datetime.now(timezone.utc).isoformat()}, cutoff, None,
+                    )], conn=conn, replace=True)
+                    continue
+                analytical.put("batch_stream_pending", [(cutoff.isoformat(), {"reason": "TRIP_UNRESOLVED"}, cutoff, None)],
+                               conn=conn, replace=True)
+                return False
     return True

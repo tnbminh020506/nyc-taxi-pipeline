@@ -29,12 +29,13 @@ storage:
   webhdfs_url: http://127.0.0.1:9870
   root: /nyc-taxi
   user: root
-  replication: 2
+  replication: 3
   timeout_seconds: 60
   replication_wait_seconds: 60
   data_node_map:
     "datanode-1:9864": http://127.0.0.1:9864
     "datanode-2:9865": http://127.0.0.1:9865
+    "datanode-3:9868": http://127.0.0.1:9868
 kafka:
   bootstrap_servers: ["127.0.0.1:9092"]
   topic: taxi-events

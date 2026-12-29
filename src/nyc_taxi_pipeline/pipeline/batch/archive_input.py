@@ -28,6 +28,7 @@ from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 from typing import Any, Dict, List, Sequence, Tuple
 
 from pyspark import StorageLevel
@@ -279,13 +280,23 @@ def _read_lines(spark: SparkSession, paths: Sequence[str], schema: T.StructType)
 class ArchiveFileCache:
     """Keep immutable archive files locally for the lifetime of a local Spark worker."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, incremental: bool = False) -> None:
         self._directory = TemporaryDirectory(prefix="taxi-batch-archive-")
+        self.incremental = incremental
+        self._segments: Dict[Tuple[str, ...], int] = {}
+        self._bundles: List[DataFrame] = []
+        self._event_spans: Dict[Tuple[str, ...], Tuple[str, int, int, int] | None] = {}
+        self._verified_files: set[Path] = set()
+        self._segment_lock = Lock()
 
     def close(self) -> None:
-        self._directory.cleanup()
+        try:
+            for bundle in self._bundles:
+                bundle.unpersist()
+        finally:
+            self._directory.cleanup()
 
-    def localize(self, spark: SparkSession, snapshot: Snapshot) -> Snapshot:
+    def localize(self, spark: SparkSession, snapshot: Snapshot, *, verify: bool = False) -> Snapshot:
         context = spark.sparkContext
         hadoop_path = context._jvm.org.apache.hadoop.fs.Path
         conf = context._jsc.hadoopConfiguration()
@@ -313,9 +324,142 @@ class ArchiveFileCache:
                             output.close()
                     finally:
                         stream.close()
+                    if verify:
+                        self._verify_file(downloaded, receipt)
                     downloaded.replace(destination)
+                    if verify:
+                        self._verified_files.add(destination)
+            if verify and destination not in self._verified_files:
+                self._verify_file(destination, receipt)
+                self._verified_files.add(destination)
             receipts.append({**receipt, "hdfs_path": destination.as_uri()})
         return replace(snapshot, receipts=tuple(receipts))
+
+    @staticmethod
+    def _verify_file(path: Path, receipt: Dict[str, Any]) -> None:
+        from nyc_taxi_pipeline.ingestion.common import file_sha256
+
+        if file_sha256(path) != receipt.get("sha256"):
+            raise ValueError(f"Archive checksum mismatch: {receipt['hdfs_path']}")
+
+    def read_segments(self, spark: SparkSession, snapshot: Snapshot, kind: str) -> Tuple[DataFrame, int]:
+        """Materialize newly seen files once and reuse their normalized rows on disk."""
+        schema = RAW_SCHEMA if kind == KIND_EVENTS else ADMISSION_SCHEMA
+        keys = [(kind, snapshot.replay_id if kind == KIND_EVENTS else "", path) for path in snapshot.paths(kind)]
+        prepared = kind == KIND_EVENTS
+
+        def convert(lines: DataFrame) -> DataFrame:
+            if not prepared:
+                return lines
+            return R.prepare_events(
+                lines.withColumn("value", F.unbase64("value_base64").cast("string"))
+                .withColumn("timestamp", F.expr("timestamp_millis(kafka_timestamp_ms)")),
+                snapshot.replay_id, passthrough=("_segment", "_payload_digest"),
+            ).drop("raw_value")
+
+        with self._segment_lock:
+            missing = [key for key in keys if key not in self._segments]
+            if missing:
+                paths = [key[-1] for key in missing]
+                # The localized filename is the hash of receipt URI and checksum.
+                lines = _read_lines(spark, paths, schema).withColumn(
+                    "_segment", F.regexp_extract(F.input_file_name(), r"/([a-f0-9]{64})\.json(?:\.gz)?$", 1)
+                )
+                if prepared:
+                    lines = _with_payload_digest(lines)
+                bundle = convert(lines).persist(StorageLevel.DISK_ONLY)
+                try:
+                    spans = _event_segment_spans(bundle) if prepared else {}
+                    if not prepared:
+                        bundle.count()
+                except Exception:
+                    bundle.unpersist()
+                    raise
+                index = len(self._bundles)
+                self._bundles.append(bundle)
+                for key in missing:
+                    self._segments[key] = index
+                    if prepared:
+                        self._event_spans[key] = spans.get(_segment_name(key[-1]))
+            selected: Dict[int, List[str]] = {}
+            for key in keys:
+                name = _segment_name(key[-1])
+                selected.setdefault(self._segments[key], []).append(name)
+            tables = [self._bundles[index].filter(F.col("_segment").isin(names)).drop("_segment")
+                      for index, names in selected.items()]
+        if not tables:
+            empty = spark.createDataFrame([], schema).withColumn("_segment", F.lit("").cast("string"))
+            tables = [convert(_with_payload_digest(empty) if prepared else empty).drop("_segment")]
+        result = tables[0]
+        for table in tables[1:]:
+            result = result.unionByName(table)
+        return result, len(missing)
+
+    def event_quality(self, snapshot: Snapshot) -> Dict[str, int] | None:
+        with self._segment_lock:
+            spans = [self._event_spans.get((KIND_EVENTS, snapshot.replay_id, path))
+                     for path in snapshot.paths(KIND_EVENTS)]
+        if any(span is None for span in spans):
+            return None
+        return _contiguous_offset_quality(spans, snapshot.archive_offset_ranges)
+
+
+def _segment_name(path: str) -> str:
+    return path.rsplit("/", 1)[-1].split(".", 1)[0]
+
+
+def _event_segment_spans(bundle: DataFrame) -> Dict[str, Tuple[str, int, int, int]]:
+    """Prove each segment has exactly one row per offset in its observed span."""
+    rows = bundle.groupBy("_segment").agg(
+        F.count(F.lit(1)).alias("size"),
+        F.countDistinct(F.struct(*_KAFKA_KEY)).alias("distinct_offsets"),
+        F.min("kafka_topic").alias("topic"), F.max("kafka_topic").alias("last_topic"),
+        F.min("kafka_partition").alias("partition"), F.max("kafka_partition").alias("last_partition"),
+        F.min("kafka_offset").alias("first"), F.max("kafka_offset").alias("last"),
+        C.count_if(F.col("kafka_topic").isNull() | F.col("kafka_partition").isNull()
+                   | F.col("kafka_offset").isNull()).alias("missing_key"),
+    ).collect()
+    return {
+        row["_segment"]: (row["topic"], row["partition"], row["first"], row["last"] + 1)
+        for row in rows
+        if not row["missing_key"] and row["topic"] == row["last_topic"]
+        and row["partition"] == row["last_partition"]
+        and row["distinct_offsets"] == row["size"] == row["last"] - row["first"] + 1
+    }
+
+
+def _contiguous_offset_quality(
+    spans: Sequence[Tuple[str, int, int, int]], ranges: Sequence[Dict[str, Any]],
+) -> Dict[str, int] | None:
+    """Infer the same quality from disjoint validated intervals, without scanning prior rows."""
+    intersections = []
+    total = 0
+    previous: Dict[Tuple[str, int], int] = {}
+    for topic, partition, start, end in sorted(spans):
+        key = (topic, partition)
+        if key in previous and start < previous[key]:
+            return None  # Use the exact row comparison for overlapping archive receipts.
+        previous[key] = end
+        total += end - start
+        for requested in ranges:
+            if key != (requested["topic"], requested["partition"]):
+                continue
+            begin, limit = max(start, requested["offset_start"]), min(end, requested["offset_end"])
+            if begin < limit:
+                intersections.append(dict(topic=topic, partition=partition, offset_start=begin, offset_end=limit))
+    found = _expected_offsets(intersections)
+    missing = {key: count - found.get(key, 0) for key, count in _expected_offsets(ranges).items()
+               if count != found.get(key, 0)}
+    if missing:
+        raise ValueError(f"Archive thiếu offset so với archive_offset_ranges: {missing}")
+    inside = sum(found.values())
+    return {"raw_rows": total, "rows_outside_ranges": total - inside, "duplicate_offset_rows": 0,
+            "offsets": inside}
+
+
+def _with_payload_digest(lines: DataFrame) -> DataFrame:
+    payload = F.struct("kafka_timestamp_ms", "value_base64")
+    return lines.withColumn("_payload_digest", F.sha2(F.to_json(payload), 256))
 
 
 def _in_ranges(ranges: Sequence[Dict[str, Any]]) -> Column:
@@ -360,6 +504,16 @@ def _unique_offsets(
         .persist(StorageLevel.DISK_ONLY)
     )
     temporary.append(offsets)
+    quality = _offset_quality(offsets, snapshot)
+    records = offsets.filter("in_range").select(
+        F.unbase64(F.col("copy.value_base64")).cast("string").alias("value"),
+        *_OFFSET_KEY,
+        F.expr("timestamp_millis(copy.kafka_timestamp_ms)").alias("timestamp"),
+    )
+    return records, quality
+
+
+def _offset_quality(offsets: DataFrame, snapshot: Snapshot) -> Dict[str, int]:
     stats = (
         offsets.groupBy("topic", "partition", "in_range")
         .agg(
@@ -380,27 +534,35 @@ def _unique_offsets(
     }
     if missing:
         raise ValueError(f"Archive thiếu offset so với archive_offset_ranges: {missing}")
-    quality = {
+    return {
         "raw_rows": sum(s["rows"] for s in stats),
         "rows_outside_ranges": sum(s["rows"] for s in stats if not s["in_range"]),
         "duplicate_offset_rows": sum(s["rows"] - s["offsets"] for s in inside),
         "offsets": sum(s["offsets"] for s in inside),
     }
-    records = offsets.filter("in_range").select(
-        F.unbase64(F.col("copy.value_base64")).cast("string").alias("value"),
-        *_OFFSET_KEY,
-        F.expr("timestamp_millis(copy.kafka_timestamp_ms)").alias("timestamp"),
-    )
-    return records, quality
 
 
-def _read_ledger(spark: SparkSession, snapshot: Snapshot, temporary: List[DataFrame]) -> DataFrame:
+def _cached_records(prepared: DataFrame, snapshot: Snapshot) -> Tuple[DataFrame, Dict[str, int]]:
+    keyed = prepared.withColumns({old: F.col(new) for old, new in zip(_OFFSET_KEY, _KAFKA_KEY)})
+    digest = F.col("_payload_digest")
+    offsets = keyed.groupBy(*_OFFSET_KEY).agg(
+        F.count(F.lit(1)).alias("copies"), F.min(digest).alias("copy"), F.max(digest).alias("last"),
+    ).withColumn("in_range", _in_ranges(snapshot.archive_offset_ranges))
+    quality = _offset_quality(offsets, snapshot)
+    # Matching digests prove duplicate envelopes have identical contents and normalize identically.
+    return (keyed.filter(_in_ranges(snapshot.archive_offset_ranges))
+            .dropDuplicates(list(_KAFKA_KEY)).drop(*_OFFSET_KEY, "_payload_digest")), quality
+
+
+def _read_ledger(spark: SparkSession, snapshot: Snapshot, temporary: List[DataFrame],
+                 lines: DataFrame | None = None) -> DataFrame:
     """Một quyết định mỗi offset trong khoảng yêu cầu: các cột Kafka và ``decision``.
 
     Báo lỗi nếu ledger lẫn policy khác, có quyết định lạ, hoặc hai quyết định khác nhau cho một offset
     (cùng cách xử lý với ``publish_snapshot`` của ingestion).
     """
-    lines = _read_lines(spark, snapshot.paths(KIND_ADMISSION), ADMISSION_SCHEMA)
+    if lines is None:
+        lines = _read_lines(spark, snapshot.paths(KIND_ADMISSION), ADMISSION_SCHEMA)
     detail = F.struct(*[F.col(n) for n in ADMISSION_SCHEMA.fieldNames() if n not in _OFFSET_KEY])
     ledger = (
         lines.filter(_in_ranges(snapshot.archive_offset_ranges))
@@ -479,7 +641,7 @@ def _classify(parsed: DataFrame, snapshot: Snapshot, confirmed: bool) -> DataFra
     )
 
 
-def read_archive(spark: SparkSession, snapshot: Snapshot) -> ArchiveInput:
+def read_archive(spark: SparkSession, snapshot: Snapshot, *, cache: ArchiveFileCache | None = None) -> ArchiveInput:
     """Đọc raw của snapshot, áp admission ledger và chia nhánh. Xem docstring module.
 
     Khi ``coverage.status = confirmed``: chỉ giữ offset có quyết định ``accepted``; offset thuộc phiên
@@ -492,11 +654,27 @@ def read_archive(spark: SparkSession, snapshot: Snapshot) -> ArchiveInput:
     temporary: List[DataFrame] = []  # Bảng trung gian đã cache, bỏ cache khi xong hoặc khi lỗi.
     checkpoints: List[DataFrame] = []
     try:
-        raw = _read_lines(spark, snapshot.paths(KIND_EVENTS), RAW_SCHEMA)
-        records, quality = _unique_offsets(raw, snapshot, temporary)
-        parsed = R.prepare_events(records, snapshot.replay_id)
+        ledger_lines = None
+        if cache is not None and cache.incremental:
+            prepared, decoded = cache.read_segments(spark, snapshot, KIND_EVENTS)
+            quality = cache.event_quality(snapshot)
+            if quality is None:
+                parsed, quality = _cached_records(prepared, snapshot)
+            else:
+                keyed = prepared.withColumns({old: F.col(new) for old, new in zip(_OFFSET_KEY, _KAFKA_KEY)})
+                parsed = keyed.filter(_in_ranges(snapshot.archive_offset_ranges)).drop(*_OFFSET_KEY, "_payload_digest")
+            quality["event_files_decoded"] = decoded
+            quality["event_files_reused"] = len(snapshot.paths(KIND_EVENTS)) - decoded
+            if confirmed:
+                ledger_lines, decoded = cache.read_segments(spark, snapshot, KIND_ADMISSION)
+                quality["admission_files_decoded"] = decoded
+                quality["admission_files_reused"] = len(snapshot.paths(KIND_ADMISSION)) - decoded
+        else:
+            raw = _read_lines(spark, snapshot.paths(KIND_EVENTS), RAW_SCHEMA)
+            records, quality = _unique_offsets(raw, snapshot, temporary)
+            parsed = R.prepare_events(records, snapshot.replay_id)
         if confirmed:
-            parsed = parsed.join(_read_ledger(spark, snapshot, temporary), list(_KAFKA_KEY), "left")
+            parsed = parsed.join(_read_ledger(spark, snapshot, temporary, ledger_lines), list(_KAFKA_KEY), "left")
         else:
             parsed = parsed.withColumn("decision", F.lit(None).cast("string"))
         classified = _classify(parsed, snapshot, confirmed).persist(StorageLevel.DISK_ONLY)
@@ -535,18 +713,25 @@ def read_archive(spark: SparkSession, snapshot: Snapshot) -> ArchiveInput:
                 routed[s["event_type"]] = routed.get(s["event_type"], 0) + s["rows"]
                 conflicts += s["conflicts"]
 
-        accepted = (
-            classified.filter(F.col("bucket") == _ROUTED)
-            .select(
+        accepted = classified.filter(F.col("bucket") == _ROUTED)
+        if cache is not None and cache.incremental:
+            # Classification already normalized these rows and chose a single survivor per key.
+            branches = (
+                accepted.filter((F.col("event_type") == E.RIDE_REQUESTED) & F.col(P.DEMAND_VALID))
+                .select(*R.REQUEST_COLUMNS),
+                accepted.filter(F.col("event_type") == E.PICKUP_COMPLETED).select(*R.PICKUP_COLUMNS),
+                accepted.filter(F.col("event_type") == E.DROPOFF_COMPLETED).select(*R.DROPOFF_COLUMNS),
+            )
+        else:
+            accepted = accepted.select(
                 F.col("raw_value").alias("value"),
                 *[F.col(out).alias(source) for source, out in zip(_OFFSET_KEY, _KAFKA_KEY)],
                 F.col("kafka_timestamp").alias("timestamp"),
-            )
-            .persist(StorageLevel.DISK_ONLY)
-        )
-        temporary.append(accepted)
-        branches = R.route_events(accepted, snapshot.replay_id)
-        for df in (branches.requests, branches.pickups, branches.dropoffs):
+            ).persist(StorageLevel.DISK_ONLY)
+            temporary.append(accepted)
+            routed_streams = R.route_events(accepted, snapshot.replay_id)
+            branches = routed_streams.requests, routed_streams.pickups, routed_streams.dropoffs
+        for df in branches:
             checkpoints.append(df.localCheckpoint(eager=True))
         requests, pickups, dropoffs = checkpoints
     except Exception:

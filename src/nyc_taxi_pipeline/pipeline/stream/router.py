@@ -129,7 +129,7 @@ class RoutedStreams:
 # ---------------------------------------------------------------------------
 # Đọc và kiểm tra sự kiện
 # ---------------------------------------------------------------------------
-def parse_events(raw: DataFrame, value_col: str = "value") -> DataFrame:
+def parse_events(raw: DataFrame, value_col: str = "value", *, passthrough: Sequence[str] = ()) -> DataFrame:
     """Tách JSON theo ``EVENT_SCHEMA``. Giữ ``raw_value`` và metadata Kafka (NULL nếu nguồn không có)."""
     text = F.col(value_col).cast("string")
     meta = []
@@ -138,20 +138,23 @@ def parse_events(raw: DataFrame, value_col: str = "value") -> DataFrame:
         if out in raw.columns:
             col = F.col(out)
         meta.append(col.alias(out))
-    parsed = raw.select(text.alias("raw_value"), F.from_json(text, EVENT_SCHEMA).alias("event"), *meta)
+    parsed = raw.select(text.alias("raw_value"), F.from_json(text, EVENT_SCHEMA).alias("event"),
+                        *meta, *passthrough)
     return parsed.select(
         "raw_value",
         *[F.col(f"event.{f.name}").alias(f.name) for f in EVENT_SCHEMA],
         *KAFKA_COLUMNS,
+        *passthrough,
     )
 
 
-def prepare_events(raw: DataFrame, replay_id: str, value_col: str = "value") -> DataFrame:
+def prepare_events(raw: DataFrame, replay_id: str, value_col: str = "value", *,
+                   passthrough: Sequence[str] = ()) -> DataFrame:
     """Sự kiện đã chuẩn hóa (:func:`normalization.normalize_events`), kèm cờ ``is_other_replay``.
 
     ``is_other_replay`` đúng khi ``replay_id`` của sự kiện có giá trị và khác ``replay_id`` của phiên.
     """
-    normalized = P.normalize_events(parse_events(raw, value_col))
+    normalized = P.normalize_events(parse_events(raw, value_col, passthrough=passthrough))
     other = F.coalesce((F.col("replay_id") != "") & (F.col("replay_id") != replay_id), F.lit(False))
     return normalized.withColumn("is_other_replay", other)
 
