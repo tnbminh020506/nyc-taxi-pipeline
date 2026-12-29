@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Sequence, Tuple
 
+from pyspark import StorageLevel
 from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
@@ -311,7 +312,7 @@ def _unique_offsets(
         raw.groupBy(*_OFFSET_KEY)
         .agg(F.count(F.lit(1)).alias("copies"), F.min(copy).alias("copy"), F.max(copy).alias("last"))
         .withColumn("in_range", _in_ranges(snapshot.archive_offset_ranges))
-        .cache()
+        .persist(StorageLevel.DISK_ONLY)
     )
     temporary.append(offsets)
     stats = (
@@ -360,7 +361,7 @@ def _read_ledger(spark: SparkSession, snapshot: Snapshot, temporary: List[DataFr
         lines.filter(_in_ranges(snapshot.archive_offset_ranges))
         .groupBy(*_OFFSET_KEY)
         .agg(F.min(detail).alias("entry"), F.max(detail).alias("last"))
-        .cache()
+        .persist(StorageLevel.DISK_ONLY)
     )
     temporary.append(ledger)
     policy = F.col("entry.policy_version")
@@ -444,6 +445,7 @@ def read_archive(spark: SparkSession, snapshot: Snapshot) -> ArchiveInput:
     covered = covered_window_epochs(snapshot.coverage, snapshot.cutoff)  # Kiểm coverage trước khi đọc.
     confirmed = snapshot.coverage["status"] == COVERAGE_CONFIRMED
     temporary: List[DataFrame] = []  # Bảng trung gian đã cache, bỏ cache khi xong hoặc khi lỗi.
+    checkpoints: List[DataFrame] = []
     try:
         raw = _read_lines(spark, snapshot.paths(KIND_EVENTS), RAW_SCHEMA)
         records, quality = _unique_offsets(raw, snapshot, temporary)
@@ -452,7 +454,7 @@ def read_archive(spark: SparkSession, snapshot: Snapshot) -> ArchiveInput:
             parsed = parsed.join(_read_ledger(spark, snapshot, temporary), list(_KAFKA_KEY), "left")
         else:
             parsed = parsed.withColumn("decision", F.lit(None).cast("string"))
-        classified = _classify(parsed, snapshot, confirmed).cache()
+        classified = _classify(parsed, snapshot, confirmed).persist(StorageLevel.DISK_ONLY)
         temporary.append(classified)
 
         stats = (
@@ -460,6 +462,10 @@ def read_archive(spark: SparkSession, snapshot: Snapshot) -> ArchiveInput:
             .agg(F.count(F.lit(1)).alias("rows"), C.count_if(F.col("conflict")).alias("conflicts"))
             .collect()
         )
+        # Thống kê đã đọc hết classified. Bỏ các bảng nguồn đã materialize.
+        for df in temporary[:-1]:
+            df.unpersist(blocking=True)
+        temporary[:] = [classified]
         counts: Dict[str, int] = {}
         for s in stats:
             counts[s["bucket"]] = counts.get(s["bucket"], 0) + s["rows"]
@@ -491,13 +497,17 @@ def read_archive(spark: SparkSession, snapshot: Snapshot) -> ArchiveInput:
                 *[F.col(out).alias(source) for source, out in zip(_OFFSET_KEY, _KAFKA_KEY)],
                 F.col("kafka_timestamp").alias("timestamp"),
             )
-            .cache()
+            .persist(StorageLevel.DISK_ONLY)
         )
         temporary.append(accepted)
         branches = R.route_events(accepted, snapshot.replay_id)
-        requests, pickups, dropoffs = (
-            df.localCheckpoint(eager=True) for df in (branches.requests, branches.pickups, branches.dropoffs)
-        )
+        for df in (branches.requests, branches.pickups, branches.dropoffs):
+            checkpoints.append(df.localCheckpoint(eager=True))
+        requests, pickups, dropoffs = checkpoints
+    except Exception:
+        for df in checkpoints:
+            _checkpoint_rdd(df).unpersist(False)
+        raise
     finally:
         for df in temporary:
             df.unpersist()
