@@ -23,10 +23,14 @@ kiểm mọi offset trong ``archive_offset_ranges`` đều đọc được và c
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Dict, List, Sequence, Tuple
 
+from pyspark import StorageLevel
 from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
@@ -272,6 +276,48 @@ def _read_lines(spark: SparkSession, paths: Sequence[str], schema: T.StructType)
     return spark.read.schema(schema).option("mode", "FAILFAST").json(list(paths))
 
 
+class ArchiveFileCache:
+    """Keep immutable archive files locally for the lifetime of a local Spark worker."""
+
+    def __init__(self) -> None:
+        self._directory = TemporaryDirectory(prefix="taxi-batch-archive-")
+
+    def close(self) -> None:
+        self._directory.cleanup()
+
+    def localize(self, spark: SparkSession, snapshot: Snapshot) -> Snapshot:
+        context = spark.sparkContext
+        hadoop_path = context._jvm.org.apache.hadoop.fs.Path
+        conf = context._jsc.hadoopConfiguration()
+        directory = Path(self._directory.name).resolve()
+        receipts = []
+        for receipt in snapshot.receipts:
+            if receipt["kind"] not in (KIND_EVENTS, KIND_ADMISSION):
+                receipts.append(receipt)
+                continue
+            uri = receipt["hdfs_path"]
+            identity = json.dumps([uri, receipt.get("sha256")])
+            suffix = ".json.gz" if uri.endswith(".gz") else ".json"
+            destination = directory / (sha256(identity.encode()).hexdigest() + suffix)
+            if not destination.is_file():
+                source = hadoop_path(uri)
+                with TemporaryDirectory(dir=directory) as staging:
+                    downloaded = Path(staging) / "archive.json"
+                    fs = source.getFileSystem(conf)
+                    stream = fs.open(source)
+                    try:
+                        output = context._jvm.java.io.FileOutputStream(str(downloaded))
+                        try:
+                            context._jvm.org.apache.hadoop.io.IOUtils.copyBytes(stream, output, conf, False)
+                        finally:
+                            output.close()
+                    finally:
+                        stream.close()
+                    downloaded.replace(destination)
+            receipts.append({**receipt, "hdfs_path": destination.as_uri()})
+        return replace(snapshot, receipts=tuple(receipts))
+
+
 def _in_ranges(ranges: Sequence[Dict[str, Any]]) -> Column:
     cond = F.lit(False)
     for r in ranges:
@@ -311,7 +357,7 @@ def _unique_offsets(
         raw.groupBy(*_OFFSET_KEY)
         .agg(F.count(F.lit(1)).alias("copies"), F.min(copy).alias("copy"), F.max(copy).alias("last"))
         .withColumn("in_range", _in_ranges(snapshot.archive_offset_ranges))
-        .cache()
+        .persist(StorageLevel.DISK_ONLY)
     )
     temporary.append(offsets)
     stats = (
@@ -360,7 +406,7 @@ def _read_ledger(spark: SparkSession, snapshot: Snapshot, temporary: List[DataFr
         lines.filter(_in_ranges(snapshot.archive_offset_ranges))
         .groupBy(*_OFFSET_KEY)
         .agg(F.min(detail).alias("entry"), F.max(detail).alias("last"))
-        .cache()
+        .persist(StorageLevel.DISK_ONLY)
     )
     temporary.append(ledger)
     policy = F.col("entry.policy_version")
@@ -444,6 +490,7 @@ def read_archive(spark: SparkSession, snapshot: Snapshot) -> ArchiveInput:
     covered = covered_window_epochs(snapshot.coverage, snapshot.cutoff)  # Kiểm coverage trước khi đọc.
     confirmed = snapshot.coverage["status"] == COVERAGE_CONFIRMED
     temporary: List[DataFrame] = []  # Bảng trung gian đã cache, bỏ cache khi xong hoặc khi lỗi.
+    checkpoints: List[DataFrame] = []
     try:
         raw = _read_lines(spark, snapshot.paths(KIND_EVENTS), RAW_SCHEMA)
         records, quality = _unique_offsets(raw, snapshot, temporary)
@@ -452,7 +499,7 @@ def read_archive(spark: SparkSession, snapshot: Snapshot) -> ArchiveInput:
             parsed = parsed.join(_read_ledger(spark, snapshot, temporary), list(_KAFKA_KEY), "left")
         else:
             parsed = parsed.withColumn("decision", F.lit(None).cast("string"))
-        classified = _classify(parsed, snapshot, confirmed).cache()
+        classified = _classify(parsed, snapshot, confirmed).persist(StorageLevel.DISK_ONLY)
         temporary.append(classified)
 
         stats = (
@@ -460,6 +507,10 @@ def read_archive(spark: SparkSession, snapshot: Snapshot) -> ArchiveInput:
             .agg(F.count(F.lit(1)).alias("rows"), C.count_if(F.col("conflict")).alias("conflicts"))
             .collect()
         )
+        # Thống kê đã đọc hết classified. Bỏ các bảng nguồn đã materialize.
+        for df in temporary[:-1]:
+            df.unpersist(blocking=True)
+        temporary[:] = [classified]
         counts: Dict[str, int] = {}
         for s in stats:
             counts[s["bucket"]] = counts.get(s["bucket"], 0) + s["rows"]
@@ -491,13 +542,17 @@ def read_archive(spark: SparkSession, snapshot: Snapshot) -> ArchiveInput:
                 *[F.col(out).alias(source) for source, out in zip(_OFFSET_KEY, _KAFKA_KEY)],
                 F.col("kafka_timestamp").alias("timestamp"),
             )
-            .cache()
+            .persist(StorageLevel.DISK_ONLY)
         )
         temporary.append(accepted)
         branches = R.route_events(accepted, snapshot.replay_id)
-        requests, pickups, dropoffs = (
-            df.localCheckpoint(eager=True) for df in (branches.requests, branches.pickups, branches.dropoffs)
-        )
+        for df in (branches.requests, branches.pickups, branches.dropoffs):
+            checkpoints.append(df.localCheckpoint(eager=True))
+        requests, pickups, dropoffs = checkpoints
+    except Exception:
+        for df in checkpoints:
+            _checkpoint_rdd(df).unpersist(False)
+        raise
     finally:
         for df in temporary:
             df.unpersist()

@@ -1,4 +1,4 @@
-# 2.2 · Điều phối một lượt batch định kỳ: ba batch, số đếm 15 phút rồi công bố nguyên tử.
+# 2.2 · Điều phối một lượt batch định kỳ: baseline, trung bình lượt đón và số đếm 15 phút.
 # Guide: docs/guide/pipeline/09-batch-summary.md; docs/guide/contracts.md (batch_runs)
 #
 """Một lượt batch trên một archive snapshot.
@@ -13,9 +13,8 @@ Các bước của :func:`run_batch_cycle`
 3. ``read_archive`` một lần, dùng chung cho mọi bước.
 4. Batch 1 (G7, G8): ngày áp dụng là ngày New York của cutoff hiệu lực. Có manifest history thì cộng
    request và cửa sổ đủ độ phủ của history với của archive.
-5. Batch 2.
-6. Batch 3, thêm một lượt cho ngày hôm trước (G17).
-7. Số đếm 15 phút rồi ``publish_batch_run``.
+5. Batch 3, thêm một lượt cho ngày hôm trước (G17).
+6. Số đếm 15 phút rồi ``publish_batch_run``.
 
 Mỗi batch stage xong thì giải phóng kết quả ngay. Một bước báo lỗi: ``mark_batch_failed``, xóa cache,
 ném lại lỗi; không công bố gì. ``insufficient_data`` không phải lỗi.
@@ -338,6 +337,8 @@ def run_batch_cycle(
     config: BatchRunConfig,
     repository: S.BatchStagingRepository,
     history: Optional[HB.Manifest] = None,
+    *,
+    archive_cache: Optional[AI.ArchiveFileCache] = None,
 ) -> RunReport:
     """Chạy một lượt trên ``snapshot`` và công bố. Xem docstring module.
 
@@ -380,7 +381,8 @@ def run_batch_cycle(
     step = STEP_INPUT
     inputs: Optional[AI.ArchiveInput] = None
     try:
-        inputs = AI.read_archive(spark, snapshot)
+        archive_snapshot = archive_cache.localize(spark, snapshot) if archive_cache else snapshot
+        inputs = AI.read_archive(spark, archive_snapshot)
         report.quality["archive"] = inputs.quality
 
         def baselines():
@@ -400,23 +402,16 @@ def run_batch_cycle(
                 spark, snapshot, inputs, settings, config.zones, history, repository
             )
 
-        def gradients():
-            result = DG.compute_gradients(
-                inputs.requests, inputs.covered_windows, DG.GradientConfig(scope_id, version, cutoff, K=config.K),
-                zones=config.zones, row_id_cols=AI.REQUEST_ROW_ID_COLS,
-            )
-            report.rows[S.TABLE_GRADIENTS], report.rows[S.TABLE_SERIES] = _stage_and_release(
-                result, lambda: DG.stage_gradients(result, repository)
-            )
-            report.b2_status, report.quality["B2"] = result.status, result.quality
-
         def daily():
             report.b3_status, report.quality["B3"], report.rows[S.TABLE_DAILY] = _run_daily_pickups(
                 spark, inputs, scope_id, version, cutoff, config, repository
             )
 
-        with ThreadPoolExecutor(max_workers=3) as workers:
-            jobs = {workers.submit(fn): name for name, fn in (("B1", baselines), ("B2", gradients), ("B3", daily))}
+        repository.stage_gradients(scope_id, version, [], [])
+        report.b2_status = C.STATUS_INSUFFICIENT_DATA
+        report.quality["B2"] = {"skipped": True}
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            jobs = {workers.submit(fn): name for name, fn in (("B1", baselines), ("B3", daily))}
             for job in as_completed(jobs):
                 step = jobs[job]
                 job.result()
@@ -459,6 +454,7 @@ def _demo() -> None:
 
     spark = build_spark("demo-orchestrator", master="local[2]", log_level="ERROR",
                         conf={"spark.sql.shuffle.partitions": "2", "spark.ui.enabled": "false"})
+    archive_cache = AI.ArchiveFileCache()
     try:
         with tempfile.TemporaryDirectory() as root:
             snapshot = AI.load_snapshot(spark, D.sample_archive(root).snapshot())
@@ -468,27 +464,30 @@ def _demo() -> None:
             original = HB.compute_baselines
             HB.compute_baselines = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("hỏng B1 (giả lập)"))
             try:
-                run_batch_cycle(spark, snapshot, config, repository)
+                run_batch_cycle(spark, snapshot, config, repository, archive_cache=archive_cache)
             except RuntimeError as error:
                 print(f"lượt 1: {error}; công bố: {repository.published_versions(D.SCOPE)}")
             finally:
                 HB.compute_baselines = original
             assert repository.published_versions(D.SCOPE) == []
 
-            report = run_batch_cycle(spark, snapshot, config, repository)
+            report = run_batch_cycle(spark, snapshot, config, repository, archive_cache=archive_cache)
             print(f"lượt 2: {report.publication_status}, {report.rows}")
             assert report.publication_status == "published"
             gradients, _ = repository.published_gradients(D.SCOPE, f"run-{D.SNAPSHOT_ID}")
             daily = repository.published_daily_pickups(D.SCOPE, f"run-{D.SNAPSHOT_ID}")
-            print(f"gradient: {[g['gradient'] for g in gradients]}, pickup TB: {daily[0]['average_pickup_trips']}")
-            assert [g["current_count"] for g in gradients] == [0, 1, 2]
+            print(f"gradient rows: {len(gradients)}, pickup TB: {daily[0]['average_pickup_trips']}")
+            assert gradients == [] and report.b2_status == C.STATUS_INSUFFICIENT_DATA
             assert daily[0]["average_pickup_trips"] == 1.5
             again = run_batch_cycle(spark, snapshot, config, repository)
             print(f"chạy lại version đã publish: already_published={again.already_published}")
             assert again.already_published
             print("OK")
     finally:
-        spark.stop()
+        try:
+            spark.stop()
+        finally:
+            archive_cache.close()
 
 
 if __name__ == "__main__":

@@ -67,8 +67,10 @@ def raw_ranges(consumer, parts, beginnings):
                  offset_end=end) for p, end in ends.items() if end > beginnings[str(p.partition)]]
 
 
-def drained(ops, analytics, spans, policy, now):
+def drained(ops, analytics, spans, policy, now, *, wait_for_q2=False):
     """Stop at the current instant, drain received events, leave future schedules durable."""
+    if wait_for_q2 and not (ops.get("worker_status", "q2_drain") or {}).get("finished"):
+        return False
     with transaction(ops.dsn) as conn:
         busy = rows(conn, """
             SELECT EXISTS (SELECT FROM dispatch_state_outbox WHERE scope_id=%s)
@@ -108,6 +110,10 @@ def write_summary(directory, ops, analytics, clock, failures, elapsed):
 
     summary = dict(replay_id=ops.replay_id, scope_id=ops.scope_id, elapsed_seconds=round(elapsed, 3),
                    clock=clock.status() if clock else None, restarts=failures)
+    if clock is not None:
+        q2_drain = ops.get("worker_status", "q2_drain")
+        if q2_drain:
+            summary["q2_drain"] = q2_drain
     with transaction(ops.dsn) as conn:
         summary["admission"] = rows(conn, """
             SELECT payload->>'decision' AS decision,payload->>'reason' AS reason,count(*) AS total
@@ -353,7 +359,10 @@ def run(config, path, start, manifest, until, *, auto_start=False):
                 if now >= until and not pending_windows(analytical, first, until):
                     if demo:
                         spans = raw_ranges(consumer, parts, launch["beginnings"])
-                        if stable != spans or not drained(operational, analytical, spans, config["admission_policy_version"], now):
+                        if stable != spans or not drained(
+                            operational, analytical, spans, config["admission_policy_version"], now,
+                            wait_for_q2="q2" in workers,
+                        ):
                             stable = spans
                             time.sleep(1)
                             continue

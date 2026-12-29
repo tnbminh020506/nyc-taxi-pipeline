@@ -288,19 +288,21 @@ def bootstrap_baseline(spark, repository, history, start, zones, *, args=None):
     return O.publish_initial_baseline(spark, history, settings, repository, coverage=coverage, zones=zones)
 
 
-def publish_snapshot_batch(spark, uri, settings, repository, history):
+def publish_snapshot_batch(spark, uri, settings, repository, history, *, archive_cache=None):
     snapshot = AI.load_snapshot(spark, uri)
     if (snapshot.scope_id, snapshot.replay_id) != (repository.store.scope_id, repository.store.replay_id):
         raise ValueError("Archive snapshot belongs to another scope or replay")
-    return O.run_batch_cycle(spark, snapshot, settings, repository, history=history)
+    return O.run_batch_cycle(spark, snapshot, settings, repository, history=history, archive_cache=archive_cache)
 
 
-def publish_pending_cutoffs(spark, cutoffs, settings, repository, history, evidence=None):
+def publish_pending_cutoffs(spark, cutoffs, settings, repository, history, evidence=None, *, archive_cache=None):
     failures = {}
     for row in cutoffs.pending():
         try:
             session = spark.newSession()
-            report = publish_snapshot_batch(session, cutoffs.pin_snapshot(row), settings, repository, history)
+            report = publish_snapshot_batch(
+                session, cutoffs.pin_snapshot(row), settings, repository, history, archive_cache=archive_cache
+            )
             if evidence is not None and report.quality.get("B3"):
                 with evidence.open("a", encoding="utf8") as sink:
                     print(json.dumps(dict(cutoff=report.cutoff.isoformat(), batch_version=report.batch_version,
@@ -334,6 +336,7 @@ def run_postgres(args):
     zones = _zones(args.zones) or replay_zones(store.dsn, config)
     spark = build_spark("nyc-taxi-postgres-batch", master=args.master or spark_settings.get("master"),
                         conf={**spark_settings.get("conf", {}), **parse_conf(args.conf)})
+    archive_cache = None
     try:
         if args.command == "baseline":
             history = HB.load_manifest(spark, baseline_manifest)
@@ -356,6 +359,9 @@ def run_postgres(args):
             return 0
         if args.interval_seconds <= 0:
             raise SystemExit("--interval-seconds phải dương")
+        master = spark.sparkContext.master
+        if master == "local" or master.startswith("local["):
+            archive_cache = AI.ArchiveFileCache()
         cutoffs = ReplayCutoffs(config, store, start)
         from nyc_taxi_pipeline.shared.clock import worker_ready
         if not args.once:
@@ -364,7 +370,9 @@ def run_postgres(args):
         while True:
             fixture = config.get("replay", {}).get("fixture_path")
             evidence = Path(args.config).parent / "batch-quality.jsonl" if fixture else None
-            failures = publish_pending_cutoffs(spark, cutoffs, settings, repository, history, evidence)
+            failures = publish_pending_cutoffs(
+                spark, cutoffs, settings, repository, history, evidence, archive_cache=archive_cache
+            )
             _emit({"failures": failures}, args.report)
             if args.once:
                 return int(bool(failures))
@@ -372,7 +380,11 @@ def run_postgres(args):
     except KeyboardInterrupt:
         return 0
     finally:
-        spark.stop()
+        try:
+            spark.stop()
+        finally:
+            if archive_cache is not None:
+                archive_cache.close()
 
 
 def main(argv=None) -> int:
