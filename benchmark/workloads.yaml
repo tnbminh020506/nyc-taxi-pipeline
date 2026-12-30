@@ -65,6 +65,14 @@ workloads:
     speed: 1
     dimensions: [accuracy, reliability]
 
+  W7:
+    name: Sustained High-Volume Multi-Window Stress (24k events, 4x15m)
+    fixture: data/fixtures/case-09
+    start: "2025-01-20T08:00:00-05:00"
+    duration_minutes: 60
+    speed: 10
+    dimensions: [throughput, scalability, stress, performance, resource, accuracy, reliability]
+
   multiday:
     name: Multi-Day Midnight Rollover (23:30 -> 00:30)
     fixture: data/fixtures/case-08

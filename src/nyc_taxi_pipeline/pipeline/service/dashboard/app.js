@@ -1502,7 +1502,7 @@
     const st = String(d.clock.status || "").toUpperCase();
     const delay = (st === "RUNNING" || st === "WARMING_UP" || st === "STOPPING")
       ? 3000
-      : (st === "READY" || st === "PAUSED" || st === "LIVE")
+      : (st === "READY" || st === "LIVE")
         ? 10000
         : 0;
     if (delay > 0) {

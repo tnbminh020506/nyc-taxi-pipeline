@@ -5,10 +5,26 @@ async function request(path, options = {}) {
   return data;
 }
 
-export function overview(windowStart, signal) {
+export async function overview(windowStart, options = {}) {
+  const opts = options instanceof AbortSignal ? { signal: options } : (options ?? {});
+  const { signal, etag = '', force = false } = opts;
   const query = new URLSearchParams();
   if (windowStart) query.set('window_start', windowStart);
-  return request(`/api/dashboard/overview?${query}`, { signal });
+  if (force) query.set('refresh', '1');
+  const headers = { Accept: 'application/json' };
+  if (etag && !force) headers['If-None-Match'] = etag;
+  const qs = query.toString();
+  const response = await fetch(`/api/dashboard/overview${qs ? `?${qs}` : ''}`, {
+    cache: 'no-cache',
+    headers,
+    signal,
+  });
+  if (response.status === 304) {
+    return { notModified: true, etag: response.headers.get('ETag') || etag };
+  }
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error?.message || `HTTP ${response.status}`);
+  return { notModified: false, data, etag: response.headers.get('ETag') || '' };
 }
 
 export function sendCommand(action, speed) {

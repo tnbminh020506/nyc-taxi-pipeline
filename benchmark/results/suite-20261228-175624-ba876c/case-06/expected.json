@@ -1,0 +1,18 @@
+{
+  "case": "case-06",
+  "workload": "W5-Skewed-HotZone-85pct",
+  "recommended_speed": 1,
+  "windows_count": 2,
+  "total_events": 601,
+  "hot_zone_161_per_window": {
+    "request_count": 85,
+    "pickup_trip_count": 85,
+    "completed_trip_count": 85
+  },
+  "cold_zones_162_176_per_window_each": {
+    "request_count": 1,
+    "pickup_trip_count": 1,
+    "completed_trip_count": 1
+  },
+  "reconciliation_status_all_windows": "equal"
+}

@@ -1,0 +1,143 @@
+{
+  "1_performance": {
+    "api_latency_ms": {
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "requests": 0
+    },
+    "spark_avg_trigger_ms": {
+      "admission": 2967.7,
+      "stream_s1": 2310.7,
+      "stream_s2": 2083.9
+    },
+    "batch_seconds_per_window": [
+      46.69
+    ],
+    "batch_avg_seconds": 46.69
+  },
+  "2_throughput": {
+    "spark_rows_per_sec": {
+      "admission": 57.81,
+      "stream_s1": 74.25,
+      "stream_s2": 82.33
+    },
+    "spark_total_rows": {
+      "admission": 1201,
+      "stream_s1": 1201,
+      "stream_s2": 1201
+    }
+  },
+  "3_scalability": {
+    "windows_published": 1,
+    "first_vs_last_batch_sec": [
+      46.69
+    ],
+    "batch_time_stable": null
+  },
+  "4_stress": {
+    "max_kafka_lag": {
+      "admission": 0,
+      "stream_s1": 0,
+      "stream_s2": 0
+    },
+    "last_kafka_lag": {
+      "admission": 0,
+      "stream_s1": 0,
+      "stream_s2": 0
+    },
+    "http_5xx": 0
+  },
+  "5_resource": {
+    "samples": 86,
+    "services": {
+      "nyc-taxi-pipeline-analytics-1": {
+        "peak_mem_mb": 146.4,
+        "avg_cpu_pct": 4.2,
+        "rss_growth_pct": 6.1
+      },
+      "nyc-taxi-pipeline-datanode-1-1": {
+        "peak_mem_mb": 254.0,
+        "avg_cpu_pct": 1.3,
+        "rss_growth_pct": 8.5
+      },
+      "nyc-taxi-pipeline-datanode-2-1": {
+        "peak_mem_mb": 247.1,
+        "avg_cpu_pct": 1.0,
+        "rss_growth_pct": 12.7
+      },
+      "nyc-taxi-pipeline-kafka-1": {
+        "peak_mem_mb": 897.9,
+        "avg_cpu_pct": 43.4,
+        "rss_growth_pct": 2.1
+      },
+      "nyc-taxi-pipeline-namenode-1": {
+        "peak_mem_mb": 341.5,
+        "avg_cpu_pct": 100.0,
+        "rss_growth_pct": 2.4
+      },
+      "nyc-taxi-pipeline-postgres-1": {
+        "peak_mem_mb": 211.5,
+        "avg_cpu_pct": 11.0,
+        "rss_growth_pct": 12.6
+      },
+      "taxi-benchmark-de480eeb59e3": {
+        "peak_mem_mb": 4127.7,
+        "avg_cpu_pct": 116.4,
+        "rss_growth_pct": 17.0
+      }
+    }
+  },
+  "6_accuracy": {
+    "reconciliation_status": "equal",
+    "ground_truth_match": true,
+    "ground_truth_mismatches": [],
+    "last_window_global": {
+      "batch_request_count": 400,
+      "stream_request_count": 400,
+      "delta_request_count": 0,
+      "batch_pickup_trip_count": 400,
+      "stream_pickup_trip_count": 400,
+      "delta_pickup_trip_count": 0,
+      "batch_dropoff_request_count": 400,
+      "stream_dropoff_request_count": 400,
+      "delta_dropoff_request_count": 0,
+      "batch_completed_trip_count": 400,
+      "stream_completed_trip_count": 400,
+      "delta_completed_trip_count": 0,
+      "batch_shared_trip_count": 0,
+      "stream_shared_trip_count": 0,
+      "delta_shared_trip_count": 0,
+      "reconciliation_status": "equal",
+      "reconciliation_reason": "exact_match"
+    },
+    "admission_breakdown": [
+      {
+        "decision": "accepted",
+        "reason": "on_time",
+        "total": 1201
+      }
+    ],
+    "expected_file": "C:\\Users\\Admin\\Truong-Nguyen-Binh-Minh\\School\\Bigdata\\nyc-taxi-pipeline\\output\\runs\\tlc-20261228-114939-14d33f91\\inputs\\case-04\\expected.json"
+  },
+  "7_reliability": {
+    "worker_restarts": 0,
+    "final_backlog": {
+      "state_outbox": 0,
+      "pickups": 0
+    },
+    "requests_summary": [
+      {
+        "status": "awaiting_extension",
+        "total": 320,
+        "extensions": 0
+      },
+      {
+        "status": "waiting",
+        "total": 81,
+        "extensions": 0
+      }
+    ],
+    "trips_summary": []
+  }
+}

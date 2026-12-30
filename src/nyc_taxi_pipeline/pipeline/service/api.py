@@ -60,6 +60,7 @@ Lỗi trả ``{"error": {"code", "message"}}`` với mã HTTP theo :data:`HTTP_S
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from decimal import Decimal
 import logging
@@ -493,6 +494,76 @@ def _as_datetime(value: Any) -> Optional[datetime]:
         return None
 
 
+_ZONE_META_LOCK = threading.Lock()
+_ZONE_META_CACHE: Dict[str, Tuple[float, Dict[int, Row]]] = {}
+_ZONE_META_EMPTY_TTL_SECONDS = 30.0
+_OVERVIEW_ALERTS_LIMIT = 500
+_SINGLEFLIGHT_INIT_LOCK = threading.Lock()
+
+
+class _OverviewSingleflight:
+    """Coalesce concurrent identical /api/dashboard/overview computations."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._inflight: Dict[Tuple[Optional[str], Optional[str], Optional[str]], Dict[str, Any]] = {}
+
+    def run(self, key: Tuple[Optional[str], Optional[str], Optional[str]], fn: Callable[[], Row]) -> Row:
+        with self._lock:
+            entry = self._inflight.get(key)
+            if entry is None:
+                entry = {"event": threading.Event(), "result": None, "error": None}
+                self._inflight[key] = entry
+                owner = True
+            else:
+                owner = False
+        if not owner:
+            entry["event"].wait()
+            if entry["error"] is not None:
+                raise entry["error"]
+            return entry["result"]
+        try:
+            result = fn()
+            entry["result"] = result
+            return result
+        except BaseException as exc:
+            entry["error"] = exc
+            raise
+        finally:
+            with self._lock:
+                if self._inflight.get(key) is entry:
+                    self._inflight.pop(key, None)
+            entry["event"].set()
+
+
+def _get_overview_singleflight(server: Any) -> _OverviewSingleflight:
+    sf = getattr(server, "_overview_singleflight", None)
+    if sf is None:
+        with _SINGLEFLIGHT_INIT_LOCK:
+            sf = getattr(server, "_overview_singleflight", None)
+            if sf is None:
+                sf = _OverviewSingleflight()
+                server._overview_singleflight = sf
+    return sf
+
+
+def _etag_matches(header_value: Optional[str], etag: str) -> bool:
+    if not header_value or not etag:
+        return False
+    target = etag.strip()
+    if target.startswith("W/"):
+        target = target[2:].strip()
+    for candidate in header_value.split(","):
+        token = candidate.strip()
+        if token == "*":
+            return True
+        if token.startswith("W/"):
+            token = token[2:].strip()
+        if token == target:
+            return True
+    return False
+
+
 def _zone_metadata(reads: ReadService, zone_ids: Sequence[int]) -> Dict[int, Row]:
     if not zone_ids:
         return {}
@@ -500,6 +571,13 @@ def _zone_metadata(reads: ReadService, zone_ids: Sequence[int]) -> Dict[int, Row
     dsn = getattr(store, "dsn", None)
     if not dsn:
         return {}
+    wanted = {int(z) for z in zone_ids}
+    with _ZONE_META_LOCK:
+        entry = _ZONE_META_CACHE.get(dsn)
+        if entry is not None:
+            loaded_at, cached = entry
+            if cached or (time.monotonic() - loaded_at) < _ZONE_META_EMPTY_TTL_SECONDS:
+                return {z: cached[z] for z in wanted if z in cached}
     try:
         from nyc_taxi_pipeline.warehouse.connection import transaction
         from nyc_taxi_pipeline.warehouse.replay_state import rows as query_rows
@@ -512,11 +590,12 @@ def _zone_metadata(reads: ReadService, zone_ids: Sequence[int]) -> Dict[int, Row
                        COALESCE(NULLIF(btrim(zone_name), ''), zone_id::TEXT) AS zone_name,
                        COALESCE(NULLIF(btrim(borough), ''), 'Unknown') AS borough
                 FROM taxi_zones
-                WHERE zone_id = ANY(%s)
                 """,
-                (sorted({int(z) for z in zone_ids}),),
             )
-        return {int(r["zone_id"]): {"zone_name": r["zone_name"], "borough": r["borough"]} for r in found}
+        all_zones = {int(r["zone_id"]): {"zone_name": r["zone_name"], "borough": r["borough"]} for r in found}
+        with _ZONE_META_LOCK:
+            _ZONE_META_CACHE[dsn] = (time.monotonic(), all_zones)
+        return {z: all_zones[z] for z in wanted if z in all_zones}
     except Exception:
         return {}
 
@@ -620,6 +699,7 @@ def _dashboard_overview(server: Any, reads: Optional[ReadService], query: Mappin
             batch_runs = []
 
     raw_minutes: List[Row] = []
+    raw_minutes_loaded = False
     as_of = _as_datetime((query.get("as_of") or [None])[0])
     if as_of is None and simulation:
         as_of = _as_datetime(simulation.get("now") or simulation.get("simulation_at"))
@@ -628,8 +708,10 @@ def _dashboard_overview(server: Any, reads: Optional[ReadService], query: Mappin
         try:
             if as_of is not None and hasattr(reads.repository, "read_traffic_minutes"):
                 raw_minutes = list(reads.repository.read_traffic_minutes(replay_id, _serving_minute(as_of)))
+                raw_minutes_loaded = True
             elif hasattr(reads.repository, "read_minute_counts"):
                 raw_minutes = list(reads.repository.read_minute_counts(replay_id))
+                raw_minutes_loaded = True
         except Exception:
             raw_minutes = []
 
@@ -719,11 +801,16 @@ def _dashboard_overview(server: Any, reads: Optional[ReadService], query: Mappin
     else:
         selected_ws = active_ws
 
-    # Serving View 60m
+    # Serving View 60m (reused from raw_minutes to avoid duplicate DB queries)
     traffic = None
-    if reads.live and replay_id:
+    if reads.live and replay_id and raw_minutes_loaded:
         try:
-            traffic = reads.get_traffic(replay_id, _serving_minute(as_of).isoformat())
+            reads._replay(replay_id)
+            at = _serving_minute(as_of)
+            view = TV.serving_view(raw_minutes, at, zones=reads.zones or None)
+            zones = [{k: v for k, v in row.items() if k not in ("as_of", "window_start")} for row in view]
+            start = view[0]["window_start"] if view else None
+            traffic = {"replay_id": replay_id, "as_of": at, "window_start": start, "zones": zones}
         except Exception:
             traffic = None
 
@@ -845,12 +932,14 @@ def _dashboard_overview(server: Any, reads: Optional[ReadService], query: Mappin
         except Exception:
             baselines_by_zone = {}
 
-    # Alerts (last 24h up to as_of)
+    # Alerts (last 24h up to as_of, capped to most recent rows)
     alerts: List[Row] = []
     if reads.live and replay_id:
         try:
             since = as_of - timedelta(hours=24)
             alerts = list(reads.get_alerts(replay_id, since.isoformat()).get("alerts") or [])
+            if len(alerts) > _OVERVIEW_ALERTS_LIMIT:
+                alerts = alerts[-_OVERVIEW_ALERTS_LIMIT:]
         except Exception:
             alerts = []
 
@@ -947,6 +1036,22 @@ def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -
                 log.exception("Lỗi xử lý %s %s", self.command, self.path)
                 status, body = 500, {"error": {"code": "internal_error", "message": "lỗi máy chủ"}}
             data = json.dumps(body, ensure_ascii=False, default=serialize).encode("utf-8")
+            is_overview = self.command == "GET" and urlsplit(self.path).path == "/api/dashboard/overview"
+            if is_overview and status == 200:
+                etag = f'"{hashlib.sha256(data).hexdigest()[:24]}"'
+                if _etag_matches(self.headers.get("If-None-Match"), etag):
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("ETag", etag)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
@@ -979,7 +1084,14 @@ def _handler(service: Optional[DispatchService], reads: Optional[ReadService]) -
             path = split.path
             if path == "/api/dashboard/overview":
                 query = parse_qs(split.query, keep_blank_values=True)
-                return _dashboard_overview(self.server, reads, query)
+                sf_key = (
+                    (query.get("replay_id") or [None])[0],
+                    (query.get("window_start") or [None])[0],
+                    (query.get("as_of") or [None])[0],
+                )
+                return _get_overview_singleflight(self.server).run(
+                    sf_key, lambda: _dashboard_overview(self.server, reads, query)
+                )
             if path == "/simulation/status" and getattr(self.server, "simulation", None):
                 return self.server.simulation.status()
             route = _read_route(path.split("/")[1:])
@@ -1061,6 +1173,7 @@ def make_server(
     """
     server = ThreadingHTTPServer((host, port), _handler(service, reads))
     server.daemon_threads = True
+    server._overview_singleflight = _OverviewSingleflight()
     return server
 
 

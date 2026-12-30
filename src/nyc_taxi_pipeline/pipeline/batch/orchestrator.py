@@ -384,6 +384,7 @@ def run_batch_cycle(
 
     step = STEP_INPUT
     inputs: Optional[AI.ArchiveInput] = None
+    local_inputs = None
     try:
         from zoneinfo import ZoneInfo
         from .offset_index import UnsupportedManifest
@@ -393,13 +394,15 @@ def run_batch_cycle(
         if (offset_index is not None and config.incremental_windows and config.defer_daily and cached_baseline
                 and config.zones is not None):
             try:
-                inputs = offset_index.read(spark, snapshot, cutoff)
+                local_inputs = offset_index.read_window_events(spark, snapshot, cutoff)
             except UnsupportedManifest:
                 log.info("Reading full snapshot %s to verify overlapping or unconfirmed input", snapshot.input_snapshot_id)
-        if inputs is None:
+        if local_inputs is None:
             archive_snapshot = archive_cache.localize(spark, snapshot) if archive_cache else snapshot
             inputs = AI.read_archive(spark, archive_snapshot, cache=archive_cache)
-        report.quality["archive"] = inputs.quality
+            report.quality["archive"] = inputs.quality
+        else:
+            report.quality["archive"] = local_inputs.quality
 
         def baselines():
             cutoff_day = cutoff.astimezone(ZoneInfo(P.BUSINESS_TZ)).date()
@@ -436,13 +439,20 @@ def run_batch_cycle(
                 job.result()
 
         step = STEP_WINDOW_COUNTS
-        counts = WS.compute_window_counts(
-            inputs,
-            WS.WindowCountConfig(
-                scope_id, version, cutoff, config.range_start, only_latest=config.incremental_windows
-            ),
-            zones=config.zones,
+        window_config = WS.WindowCountConfig(
+            scope_id, version, cutoff, config.range_start, only_latest=config.incremental_windows
         )
+        if local_inputs is not None:
+            counts = WS.compute_window_counts_local(
+                local_inputs.events,
+                local_inputs.covered_window_epochs,
+                scope_id=local_inputs.scope_id,
+                replay_id=local_inputs.replay_id,
+                config=window_config,
+                zones=config.zones,
+            )
+        else:
+            counts = WS.compute_window_counts(inputs, window_config, zones=config.zones)
         window_rows = _stage_and_release(counts, lambda: WS.staging_rows(counts))
         report.window_counts_status, report.quality["window_counts"] = counts.status, counts.quality
         report.rows[S.TABLE_WINDOWS] = len(window_rows)

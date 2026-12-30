@@ -1,0 +1,173 @@
+{
+  "1_performance": {
+    "api_latency_ms": {
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "requests": 0
+    },
+    "spark_avg_trigger_ms": {
+      "admission": 3124.6,
+      "stream_s1": 2757.4,
+      "stream_s2": 2342.3
+    },
+    "batch_seconds_per_window": [
+      49.99
+    ],
+    "batch_avg_seconds": 49.99
+  },
+  "2_throughput": {
+    "spark_rows_per_sec": {
+      "admission": 0.53,
+      "stream_s1": 0.47,
+      "stream_s2": 0.55
+    },
+    "spark_total_rows": {
+      "admission": 15,
+      "stream_s1": 9,
+      "stream_s2": 9
+    }
+  },
+  "3_scalability": {
+    "windows_published": 1,
+    "first_vs_last_batch_sec": [
+      49.99
+    ],
+    "batch_time_stable": null
+  },
+  "4_stress": {
+    "max_kafka_lag": {
+      "admission": 0,
+      "stream_s1": 0,
+      "stream_s2": 0
+    },
+    "last_kafka_lag": {
+      "admission": 0,
+      "stream_s1": 0,
+      "stream_s2": 0
+    },
+    "http_5xx": 0
+  },
+  "5_resource": {
+    "samples": 90,
+    "services": {
+      "nyc-taxi-pipeline-analytics-1": {
+        "peak_mem_mb": 115.0,
+        "avg_cpu_pct": 6.1,
+        "rss_growth_pct": -1.0
+      },
+      "nyc-taxi-pipeline-datanode-1-1": {
+        "peak_mem_mb": 211.1,
+        "avg_cpu_pct": 0.9,
+        "rss_growth_pct": 0.3
+      },
+      "nyc-taxi-pipeline-datanode-2-1": {
+        "peak_mem_mb": 228.5,
+        "avg_cpu_pct": 0.5,
+        "rss_growth_pct": -0.3
+      },
+      "nyc-taxi-pipeline-kafka-1": {
+        "peak_mem_mb": 873.0,
+        "avg_cpu_pct": 50.9,
+        "rss_growth_pct": 0.4
+      },
+      "nyc-taxi-pipeline-namenode-1": {
+        "peak_mem_mb": 319.4,
+        "avg_cpu_pct": 104.0,
+        "rss_growth_pct": -1.0
+      },
+      "nyc-taxi-pipeline-postgres-1": {
+        "peak_mem_mb": 189.3,
+        "avg_cpu_pct": 10.3,
+        "rss_growth_pct": 0.4
+      },
+      "taxi-benchmark-c1bae89d6611": {
+        "peak_mem_mb": 4371.5,
+        "avg_cpu_pct": 116.9,
+        "rss_growth_pct": 14.9
+      }
+    }
+  },
+  "6_accuracy": {
+    "reconciliation_status": "equal",
+    "ground_truth_match": true,
+    "ground_truth_mismatches": [],
+    "last_window_global": {
+      "batch_request_count": 3,
+      "stream_request_count": 3,
+      "delta_request_count": 0,
+      "batch_pickup_trip_count": 2,
+      "stream_pickup_trip_count": 2,
+      "delta_pickup_trip_count": 0,
+      "batch_dropoff_request_count": 2,
+      "stream_dropoff_request_count": 2,
+      "delta_dropoff_request_count": 0,
+      "batch_completed_trip_count": 2,
+      "stream_completed_trip_count": 2,
+      "delta_completed_trip_count": 0,
+      "batch_shared_trip_count": 0,
+      "stream_shared_trip_count": 0,
+      "delta_shared_trip_count": 0,
+      "reconciliation_status": "equal",
+      "reconciliation_reason": "exact_match"
+    },
+    "admission_breakdown": [
+      {
+        "decision": "accepted",
+        "reason": "on_time",
+        "total": 9
+      },
+      {
+        "decision": "duplicate",
+        "reason": "duplicate_business_key",
+        "total": 1
+      },
+      {
+        "decision": "duplicate",
+        "reason": "duplicate_event_id",
+        "total": 1
+      },
+      {
+        "decision": "quarantined",
+        "reason": "foreign_scope",
+        "total": 1
+      },
+      {
+        "decision": "quarantined",
+        "reason": "future_timestamp",
+        "total": 1
+      },
+      {
+        "decision": "quarantined",
+        "reason": "malformed_event",
+        "total": 1
+      },
+      {
+        "decision": "quarantined",
+        "reason": "missing_timezone_offset",
+        "total": 1
+      }
+    ],
+    "expected_file": "C:\\Users\\Admin\\Truong-Nguyen-Binh-Minh\\School\\Bigdata\\nyc-taxi-pipeline\\output\\runs\\tlc-20261228-141211-cde5fbd9\\inputs\\case-07\\expected.json"
+  },
+  "7_reliability": {
+    "worker_restarts": 0,
+    "final_backlog": {
+      "state_outbox": 0,
+      "pickups": 0
+    },
+    "requests_summary": [
+      {
+        "status": "awaiting_extension",
+        "total": 3,
+        "extensions": 0
+      },
+      {
+        "status": "waiting",
+        "total": 1,
+        "extensions": 0
+      }
+    ],
+    "trips_summary": []
+  }
+}

@@ -33,10 +33,14 @@ def _stage(spark, index, snapshot, approved, windows, first, zones, store):
         }
         identifier = stable_id(manifest)
         version = f"correction-{identifier}"
-        sources = index.read(spark, snapshot, cutoff, approved=approved)
+        sources = index.read_window_events(spark, snapshot, cutoff, approved=approved)
         try:
-            result = window_summary.compute_window_counts(
-                sources, window_summary.WindowCountConfig(store.scope_id, version, cutoff, first, only_latest=True),
+            result = window_summary.compute_window_counts_local(
+                sources.events,
+                sources.covered_window_epochs,
+                scope_id=sources.scope_id,
+                replay_id=sources.replay_id,
+                config=window_summary.WindowCountConfig(store.scope_id, version, cutoff, first, only_latest=True),
                 zones=zones,
             )
             try:

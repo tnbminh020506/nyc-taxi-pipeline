@@ -1,0 +1,219 @@
+{
+  "suite": "overnight",
+  "jobs": {
+    "case-01": {
+      "name": "Spike Burst",
+      "fixture": "data/fixtures/case-01",
+      "start": "2025-01-20T08:00:00-05:00",
+      "duration_minutes": 15,
+      "speed": 1.0,
+      "dimensions": [
+        "performance",
+        "accuracy",
+        "reliability"
+      ]
+    },
+    "case-02": {
+      "name": "Admission, dirty input and late after final",
+      "fixture": "data/fixtures/case-02",
+      "start": "2025-01-20T08:00:00-05:00",
+      "duration_minutes": 15,
+      "speed": 1.0,
+      "dimensions": [
+        "accuracy",
+        "reliability"
+      ]
+    },
+    "case-03": {
+      "name": "Normal + Velocity Edge Cases",
+      "fixture": "data/fixtures/case-03",
+      "start": "2025-01-20T08:00:00-05:00",
+      "duration_minutes": 15,
+      "speed": 1.0,
+      "dimensions": [
+        "performance",
+        "accuracy",
+        "reliability"
+      ]
+    },
+    "case-04": {
+      "name": "High Volume (1s Velocity Bursts)",
+      "fixture": "data/fixtures/case-04",
+      "start": "2025-01-20T08:00:00-05:00",
+      "duration_minutes": 15,
+      "speed": 1.0,
+      "dimensions": [
+        "throughput",
+        "performance",
+        "stress",
+        "resource"
+      ]
+    },
+    "case-05": {
+      "name": "Sparse Multi-Zone + 90m Serving View",
+      "fixture": "data/fixtures/case-05",
+      "start": "2025-01-20T08:00:00-05:00",
+      "duration_minutes": 90,
+      "speed": 1.0,
+      "dimensions": [
+        "scalability",
+        "resource",
+        "accuracy",
+        "reliability"
+      ]
+    },
+    "case-06": {
+      "name": "Skewed Hot-Zone (85% in Zone 161)",
+      "fixture": "data/fixtures/case-06",
+      "start": "2025-01-20T08:00:00-05:00",
+      "duration_minutes": 30,
+      "speed": 1.0,
+      "dimensions": [
+        "performance",
+        "stress",
+        "resource",
+        "accuracy"
+      ]
+    },
+    "case-07": {
+      "name": "Late Events, Out-of-Order & Dirty Data (P04)",
+      "fixture": "data/fixtures/case-07",
+      "start": "2025-01-20T08:00:00-05:00",
+      "duration_minutes": 15,
+      "speed": 1.0,
+      "dimensions": [
+        "accuracy",
+        "reliability"
+      ]
+    },
+    "case-08": {
+      "name": "Multi-Day Midnight Rollover (23:30 -> 00:30)",
+      "fixture": "data/fixtures/case-08",
+      "start": "2025-01-20T23:30:00-05:00",
+      "duration_minutes": 60,
+      "speed": 1.0,
+      "dimensions": [
+        "scalability",
+        "accuracy",
+        "reliability"
+      ]
+    },
+    "tlc-soak": {
+      "name": "Real HDFS TLC Replay (6 Windows = 90m)",
+      "fixture": null,
+      "start": "2025-01-20T08:00:00-05:00",
+      "duration_minutes": 300,
+      "speed": 1.0,
+      "dimensions": [
+        "performance",
+        "throughput",
+        "scalability",
+        "stress",
+        "resource",
+        "accuracy",
+        "reliability"
+      ]
+    }
+  },
+  "results": {
+    "case-01": {
+      "status": "FAIL",
+      "replay_id": "tlc-20261228-105631-505eebca",
+      "coverage": "92.86%",
+      "execution": "PASS",
+      "input_integrity": "PASS",
+      "correctness": "FAIL",
+      "performance": "N/A",
+      "reliability": "PASS",
+      "consistency": "PASS"
+    },
+    "case-02": {
+      "status": "PASS",
+      "replay_id": "tlc-20261228-111428-1a1bd2ed",
+      "coverage": "100.0%",
+      "execution": "PASS",
+      "input_integrity": "PASS",
+      "correctness": "PASS",
+      "performance": "N/A",
+      "reliability": "PASS",
+      "consistency": "PASS"
+    },
+    "case-03": {
+      "status": "PASS",
+      "replay_id": "tlc-20261228-113206-a55f552b",
+      "coverage": "100.0%",
+      "execution": "PASS",
+      "input_integrity": "PASS",
+      "correctness": "PASS",
+      "performance": "N/A",
+      "reliability": "PASS",
+      "consistency": "PASS"
+    },
+    "case-04": {
+      "status": "PASS",
+      "replay_id": "tlc-20261228-114939-14d33f91",
+      "coverage": "100.0%",
+      "execution": "PASS",
+      "input_integrity": "PASS",
+      "correctness": "PASS",
+      "performance": "N/A",
+      "reliability": "PASS",
+      "consistency": "PASS"
+    },
+    "case-05": {
+      "status": "FAIL",
+      "replay_id": "tlc-20261228-120705-64a7d134",
+      "coverage": "100.0%",
+      "execution": "PASS",
+      "input_integrity": "PASS",
+      "correctness": "FAIL",
+      "performance": "PASS",
+      "reliability": "PASS",
+      "consistency": "PASS"
+    },
+    "case-06": {
+      "status": "PASS",
+      "replay_id": "tlc-20261228-133936-5faa9eb7",
+      "coverage": "100.0%",
+      "execution": "PASS",
+      "input_integrity": "PASS",
+      "correctness": "PASS",
+      "performance": "N/A",
+      "reliability": "PASS",
+      "consistency": "PASS"
+    },
+    "case-07": {
+      "status": "PASS",
+      "replay_id": "tlc-20261228-141211-cde5fbd9",
+      "coverage": "100.0%",
+      "execution": "PASS",
+      "input_integrity": "PASS",
+      "correctness": "PASS",
+      "performance": "N/A",
+      "reliability": "PASS",
+      "consistency": "PASS"
+    },
+    "case-08": {
+      "status": "PASS",
+      "replay_id": "tlc-20261228-143000-22666e11",
+      "coverage": "100.0%",
+      "execution": "PASS",
+      "input_integrity": "PASS",
+      "correctness": "PASS",
+      "performance": "PASS",
+      "reliability": "PASS",
+      "consistency": "PASS"
+    },
+    "tlc-soak": {
+      "status": "ERROR",
+      "replay_id": "tlc-20261228-153221-e96e70c6",
+      "coverage": "N/A",
+      "execution": "ERROR",
+      "input_integrity": "N/A",
+      "correctness": "N/A",
+      "performance": "PASS",
+      "reliability": "INCOMPLETE",
+      "consistency": "FAIL"
+    }
+  }
+}

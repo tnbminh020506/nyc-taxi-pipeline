@@ -1,0 +1,492 @@
+{
+  "replay_id": "tlc-20261228-105631-505eebca",
+  "analyzed_at": "2026-12-28T11:14:23.535439+00:00",
+  "overall_status": "FAIL",
+  "groups": {
+    "execution": "PASS",
+    "input_integrity": "PASS",
+    "correctness": "FAIL",
+    "performance": "N/A",
+    "reliability": "PASS",
+    "consistency": "PASS"
+  },
+  "validation": {
+    "correctness": "FAIL",
+    "input_integrity": "PASS",
+    "checks": [
+      {
+        "field": "alerts_from_s1.spike_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "S1 alerts",
+        "status": "PASS"
+      },
+      {
+        "field": "alerts_from_s1.spike_bucket_start",
+        "expected": "2025-01-20T08:01:15-05:00",
+        "actual": "2025-01-20T08:01:15-05:00",
+        "source": "S1 alerts",
+        "status": "PASS"
+      },
+      {
+        "field": "alerts_from_s1.spike_previous_count",
+        "expected": 2,
+        "actual": 2,
+        "source": "S1 alerts",
+        "status": "PASS"
+      },
+      {
+        "field": "alerts_from_s1.spike_reference_count",
+        "expected": 0,
+        "actual": 0.0,
+        "source": "S1 alerts",
+        "status": "PASS"
+      },
+      {
+        "field": "alerts_from_s1.spike_current_count",
+        "expected": 6,
+        "actual": 6,
+        "source": "S1 alerts",
+        "status": "PASS"
+      },
+      {
+        "field": "alerts_from_s1.spike_ratio",
+        "expected": null,
+        "actual": null,
+        "source": "S1 alerts",
+        "status": "PASS"
+      },
+      {
+        "field": "alerts_from_s1.spike_reason",
+        "expected": "increase_from_zero",
+        "actual": "increase_from_zero",
+        "source": "S1 alerts",
+        "status": "PASS"
+      },
+      {
+        "field": "alerts_from_s1.spike_opening_ewma",
+        "expected": 3.0,
+        "actual": 3.0,
+        "source": "S1 alerts",
+        "status": "PASS"
+      },
+      {
+        "field": "case",
+        "expected": "case-01",
+        "actual": "case-01",
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "reconciliation_status",
+        "expected": "equal",
+        "actual": "equal",
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "window.start",
+        "expected": "2025-01-20T08:00:00-05:00",
+        "actual": "2025-01-20T08:00:00-05:00",
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "window.end",
+        "expected": "2025-01-20T08:15:00-05:00",
+        "actual": "2025-01-20T08:15:00-05:00",
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_zone_161.request_count",
+        "expected": 9,
+        "actual": 9,
+        "source": "161/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_zone_161.request_count",
+        "expected": 9,
+        "actual": 9,
+        "source": "161/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_zone_161.pickup_trip_count",
+        "expected": 2,
+        "actual": 2,
+        "source": "161/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_zone_161.pickup_trip_count",
+        "expected": 2,
+        "actual": 2,
+        "source": "161/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_zone_161.dropoff_request_count",
+        "expected": 3,
+        "actual": 3,
+        "source": "161/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_zone_161.dropoff_request_count",
+        "expected": 3,
+        "actual": 3,
+        "source": "161/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_zone_161.completed_trip_count",
+        "expected": 2,
+        "actual": 2,
+        "source": "161/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_zone_161.completed_trip_count",
+        "expected": 2,
+        "actual": 2,
+        "source": "161/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_zone_161.shared_trip_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "161/batch",
+        "status": "PASS"
+      },
+      {
+        "field": "window_counts_zone_161.shared_trip_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "161/stream",
+        "status": "PASS"
+      },
+      {
+        "field": "baseline.zone_id",
+        "expected": 161,
+        "actual": 161,
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "baseline.slot_15m",
+        "expected": 32,
+        "actual": 32,
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "baseline.reference_windows",
+        "expected": 2,
+        "actual": 2,
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "baseline.all_days_value",
+        "expected": 3.0,
+        "actual": "3.0",
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "baseline.same_weekday_value",
+        "expected": 3.0,
+        "actual": "3.0",
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "alerts_from_s1.baseline_crossing_count",
+        "expected": 1,
+        "actual": 1,
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "alerts_from_s1.baseline_triggered_at_request_count",
+        "expected": 4,
+        "actual": 5,
+        "source": "actual.json",
+        "status": "FAIL"
+      },
+      {
+        "field": "h3_matching.matched_pairs",
+        "expected": [
+          [
+            "r1",
+            "r2"
+          ]
+        ],
+        "actual": null,
+        "source": "H3 isolated replay",
+        "status": "INCOMPLETE"
+      },
+      {
+        "field": "h3_matching.unmatched_due_to_radius_gt_500m",
+        "expected": [
+          "r3"
+        ],
+        "actual": null,
+        "source": "H3 isolated replay",
+        "status": "INCOMPLETE"
+      },
+      {
+        "field": "serving_60m_zone_161_pickups",
+        "expected": 2,
+        "actual": "2",
+        "source": "actual.json",
+        "status": "FAIL"
+      },
+      {
+        "field": "next_window_0815_zone_161_requests",
+        "expected": 1,
+        "actual": 1,
+        "source": "actual.json",
+        "status": "PASS"
+      }
+    ],
+    "inputs": [
+      {
+        "field": "fixture",
+        "expected": "case-01",
+        "actual": "case-01",
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "replay_id",
+        "expected": "tlc-20261228-105631-505eebca",
+        "actual": "tlc-20261228-105631-505eebca",
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "events.jsonl",
+        "expected": "e43de98ae8f4726f94b14059e5311f654f606980a24d55a3582c4ebb86bbb59d",
+        "actual": "e43de98ae8f4726f94b14059e5311f654f606980a24d55a3582c4ebb86bbb59d",
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "events.jsonl.acks",
+        "expected": 15,
+        "actual": 15,
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "history.json",
+        "expected": "301f6c0636fa774af187b622e33d4fd97481164bdbb71f19dd8cfab2bebbef24",
+        "actual": "301f6c0636fa774af187b622e33d4fd97481164bdbb71f19dd8cfab2bebbef24",
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "taxi_zone_lookup.csv",
+        "expected": "51d17f84001ddb650c77c418410965293affe4bf65cc2595d5e54ff81886f33e",
+        "actual": "51d17f84001ddb650c77c418410965293affe4bf65cc2595d5e54ff81886f33e",
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "window_starts",
+        "expected": [
+          "2025-01-20T08:00:00-05:00"
+        ],
+        "actual": [
+          "2025-01-20T08:00:00-05:00"
+        ],
+        "source": "fixture inputs",
+        "status": "PASS"
+      }
+    ],
+    "coverage": {
+      "required": 28,
+      "checked": 26,
+      "missing": [
+        "h3_matching.matched_pairs",
+        "h3_matching.unmatched_due_to_radius_gt_500m"
+      ],
+      "skipped": [],
+      "percent": 92.86
+    }
+  },
+  "slo": {
+    "reconciliation_equal": true,
+    "zero_restarts": true,
+    "zero_backlog": true,
+    "zero_http_5xx": true,
+    "api_p95_ms_max": 200.0,
+    "batch_time_growth_ratio_max": 1.5,
+    "exclude_spike_accuracy": false
+  },
+  "elapsed_seconds": 1066.827,
+  "dimensions": {
+    "1_performance": {
+      "api_latency_ms": {
+        "p50_ms": null,
+        "p95_ms": null,
+        "p99_ms": null,
+        "requests": 0
+      },
+      "spark_avg_trigger_ms": {
+        "admission": 2488.4,
+        "stream_s1": 1844.5,
+        "stream_s2": 1648.8
+      },
+      "batch_seconds_per_window": [
+        55.69
+      ],
+      "batch_avg_seconds": 55.69
+    },
+    "2_throughput": {
+      "spark_rows_per_sec": {
+        "admission": 0.38,
+        "stream_s1": 0.54,
+        "stream_s2": 0.61
+      },
+      "spark_total_rows": {
+        "admission": 15,
+        "stream_s1": 15,
+        "stream_s2": 15
+      }
+    },
+    "3_scalability": {
+      "windows_published": 1,
+      "first_vs_last_batch_sec": [
+        55.69
+      ],
+      "batch_time_stable": null
+    },
+    "4_stress": {
+      "max_kafka_lag": {
+        "admission": 0,
+        "stream_s1": 0,
+        "stream_s2": 0
+      },
+      "last_kafka_lag": {
+        "admission": 0,
+        "stream_s1": 0,
+        "stream_s2": 0
+      },
+      "http_5xx": 0
+    },
+    "5_resource": {
+      "samples": 89,
+      "services": {
+        "nyc-taxi-pipeline-analytics-1": {
+          "peak_mem_mb": 174.3,
+          "avg_cpu_pct": 4.9,
+          "rss_growth_pct": -1.8
+        },
+        "nyc-taxi-pipeline-datanode-1-1": {
+          "peak_mem_mb": 265.0,
+          "avg_cpu_pct": 0.6,
+          "rss_growth_pct": -0.8
+        },
+        "nyc-taxi-pipeline-datanode-2-1": {
+          "peak_mem_mb": 273.9,
+          "avg_cpu_pct": 1.2,
+          "rss_growth_pct": -1.1
+        },
+        "nyc-taxi-pipeline-kafka-1": {
+          "peak_mem_mb": 922.9,
+          "avg_cpu_pct": 36.6,
+          "rss_growth_pct": -0.4
+        },
+        "nyc-taxi-pipeline-namenode-1": {
+          "peak_mem_mb": 385.2,
+          "avg_cpu_pct": 103.1,
+          "rss_growth_pct": -5.4
+        },
+        "nyc-taxi-pipeline-postgres-1": {
+          "peak_mem_mb": 180.0,
+          "avg_cpu_pct": 11.0,
+          "rss_growth_pct": 0.1
+        },
+        "taxi-benchmark-f2dd9806c0cf": {
+          "peak_mem_mb": 4076.5,
+          "avg_cpu_pct": 141.2,
+          "rss_growth_pct": 12.4
+        }
+      }
+    },
+    "6_accuracy": {
+      "reconciliation_status": "equal",
+      "ground_truth_match": false,
+      "ground_truth_mismatches": [
+        "alerts_from_s1.baseline_triggered_at_request_count: FAIL",
+        "h3_matching.matched_pairs: INCOMPLETE",
+        "h3_matching.unmatched_due_to_radius_gt_500m: INCOMPLETE",
+        "serving_60m_zone_161_pickups: FAIL"
+      ],
+      "last_window_global": {
+        "batch_request_count": 9,
+        "stream_request_count": 9,
+        "delta_request_count": 0,
+        "batch_pickup_trip_count": 2,
+        "stream_pickup_trip_count": 2,
+        "delta_pickup_trip_count": 0,
+        "batch_dropoff_request_count": 3,
+        "stream_dropoff_request_count": 3,
+        "delta_dropoff_request_count": 0,
+        "batch_completed_trip_count": 2,
+        "stream_completed_trip_count": 2,
+        "delta_completed_trip_count": 0,
+        "batch_shared_trip_count": 1,
+        "stream_shared_trip_count": 1,
+        "delta_shared_trip_count": 0,
+        "reconciliation_status": "equal",
+        "reconciliation_reason": "exact_match"
+      },
+      "admission_breakdown": [
+        {
+          "decision": "accepted",
+          "reason": "on_time",
+          "total": 15
+        }
+      ],
+      "expected_file": "C:\\Users\\Admin\\Truong-Nguyen-Binh-Minh\\School\\Bigdata\\nyc-taxi-pipeline\\output\\runs\\tlc-20261228-105631-505eebca\\inputs\\case-01\\expected.json"
+    },
+    "7_reliability": {
+      "worker_restarts": 0,
+      "final_backlog": {
+        "state_outbox": 0,
+        "pickups": 0
+      },
+      "requests_summary": [
+        {
+          "status": "awaiting_extension",
+          "total": 9,
+          "extensions": 0
+        },
+        {
+          "status": "waiting",
+          "total": 1,
+          "extensions": 0
+        }
+      ],
+      "trips_summary": []
+    }
+  },
+  "slo_checks": {
+    "summary_exists": true,
+    "e2e_exit_ok": true,
+    "reconciliation_equal": true,
+    "ground_truth_match": false,
+    "zero_restarts": true,
+    "zero_backlog": true,
+    "zero_http_5xx": null,
+    "api_p95_under_200ms": null,
+    "batch_time_stable": null,
+    "fixture_inputs": true
+  }
+}

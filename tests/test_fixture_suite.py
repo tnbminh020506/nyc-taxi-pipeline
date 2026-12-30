@@ -19,7 +19,7 @@ def check(case, actual, key):
     return [r for r in validate(expected(case), actual) if r["field"] == key]
 
 
-@pytest.mark.parametrize("num", range(1,9))
+@pytest.mark.parametrize("num", range(1,10))
 def test_no_silent_skips(num):
     case = f"case-{num:02}"
     definition = expected(case)
@@ -144,13 +144,13 @@ def test_suite_recovery(tmp_path,monkeypatch):
         return dict(overall_status="PASS",replay_id="mock",groups={})
     monkeypatch.setattr(run,"execute",execute)
     assert run.main(["--suite","overnight"]) == 1
-    assert calls == [f"case-{n:02}" for n in range(1,9)] + ["tlc-soak"]
+    assert calls == [f"case-{n:02}" for n in range(1,10)] + ["tlc-soak"]
     folder = next(tmp_path.iterdir())
     state = run.read(folder/"suite_summary.json")
     assert state["jobs"]["tlc-soak"]["duration_minutes"] == 300
     del state["results"]["tlc-soak"]
     run.save(folder/"suite_summary.json",state)
     assert run.main(["--resume",folder.name]) == 1
-    assert calls[9:] == ["tlc-soak"]
+    assert calls[10:] == ["tlc-soak"]
     assert run.main(["--suite","overnight","--failed-only"]) == 0
-    assert calls[10:] == ["case-01"]
+    assert calls[11:] == ["case-01"]

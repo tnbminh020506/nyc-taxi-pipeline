@@ -462,16 +462,59 @@ def _with_payload_digest(lines: DataFrame) -> DataFrame:
     return lines.withColumn("_payload_digest", F.sha2(F.to_json(payload), 256))
 
 
-def _in_ranges(ranges: Sequence[Dict[str, Any]]) -> Column:
-    cond = F.lit(False)
+def _merged_ranges(ranges: Sequence[Dict[str, Any]]) -> List[Tuple[str, int, int, int]]:
+    grouped: Dict[Tuple[str, int], List[Tuple[int, int]]] = {}
     for r in ranges:
-        cond = cond | (
-            (F.col("topic") == r["topic"])
-            & (F.col("partition") == r["partition"])
-            & (F.col("offset") >= r["offset_start"])
-            & (F.col("offset") < r["offset_end"])
+        grouped.setdefault((r["topic"], r["partition"]), []).append(
+            (r["offset_start"], r["offset_end"])
         )
-    return F.coalesce(cond, F.lit(False))
+    result = []
+    for (topic, partition), intervals in grouped.items():
+        merged = []
+        for start, end in sorted(intervals):
+            if merged and start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+            else:
+                merged.append((start, end))
+        result.extend((topic, partition, start, end) for start, end in merged)
+    return result
+
+
+def _in_ranges(ranges: Sequence[Dict[str, Any]]) -> Column:
+    grouped: Dict[Tuple[str, int], List[Tuple[int, int]]] = {}
+    for topic, partition, start, end in _merged_ranges(ranges):
+        grouped.setdefault((topic, partition), []).append((start, end))
+
+    def combine(conditions: List[Column]) -> Column:
+        if not conditions:
+            return F.lit(False)
+        while len(conditions) > 1:
+            conditions = [conditions[i] | conditions[i + 1] if i + 1 < len(conditions)
+                          else conditions[i] for i in range(0, len(conditions), 2)]
+        return conditions[0]
+
+    partitions = []
+    for (topic, partition), intervals in grouped.items():
+        offsets = combine([(F.col("offset") >= start) & (F.col("offset") < end)
+                           for start, end in intervals])
+        partitions.append((F.col("topic") == topic) & (F.col("partition") == partition) & offsets)
+    return F.coalesce(combine(partitions), F.lit(False))
+
+
+def _filter_ranges(frame: DataFrame, ranges: Sequence[Dict[str, Any]]) -> DataFrame:
+    """Use a small range table instead of a Spark expression per archive segment."""
+    merged = _merged_ranges(ranges)
+    if not merged:
+        return frame.filter(F.lit(False))
+    bounds = frame.sparkSession.createDataFrame(
+        merged,
+        "range_topic string, range_partition int, range_start long, range_end long",
+    )
+    return frame.join(F.broadcast(bounds),
+                      (frame["topic"] == bounds["range_topic"])
+                      & (frame["partition"] == bounds["range_partition"])
+                      & (frame["offset"] >= bounds["range_start"])
+                      & (frame["offset"] < bounds["range_end"]), "left_semi")
 
 
 def _expected_offsets(ranges: Sequence[Dict[str, Any]]) -> Dict[Tuple[str, int], int]:
@@ -490,7 +533,7 @@ def _expected_offsets(ranges: Sequence[Dict[str, Any]]) -> Dict[Tuple[str, int],
 
 
 def _unique_offsets(
-    raw: DataFrame, snapshot: Snapshot, temporary: List[DataFrame]
+    raw: DataFrame, snapshot: Snapshot, temporary: List[DataFrame], *, prefiltered: bool = False
 ) -> Tuple[DataFrame, Dict[str, int]]:
     """Một dòng mỗi offset trong khoảng yêu cầu, kèm số liệu raw. Bảng cache được ghi vào ``temporary``.
 
@@ -500,7 +543,7 @@ def _unique_offsets(
     offsets = (
         raw.groupBy(*_OFFSET_KEY)
         .agg(F.count(F.lit(1)).alias("copies"), F.min(copy).alias("copy"), F.max(copy).alias("last"))
-        .withColumn("in_range", _in_ranges(snapshot.archive_offset_ranges))
+        .withColumn("in_range", F.lit(True) if prefiltered else _in_ranges(snapshot.archive_offset_ranges))
         .persist(StorageLevel.DISK_ONLY)
     )
     temporary.append(offsets)

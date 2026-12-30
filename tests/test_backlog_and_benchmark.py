@@ -62,7 +62,7 @@ def test_required_global_counts(score, change):
     assert report["overall_status"] == ("INCOMPLETE" if change == "correct" else "FAIL")
 
 
-@pytest.mark.parametrize("case,n", [("case-05", 6), ("case-06", 2), ("case-08", 4)])
+@pytest.mark.parametrize("case,n", [("case-05", 6), ("case-06", 2), ("case-08", 4), ("case-09", 4)])
 @pytest.mark.parametrize("change", ["complete", "one", "duplicate", "mismatch", "missing", "staging"])
 def test_all_published_windows(score, case, n, change):
     batches = [dict(cutoff=f"t{i}", publication_status="published", reconciliation_status="equal")

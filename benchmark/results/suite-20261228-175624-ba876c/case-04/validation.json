@@ -1,0 +1,887 @@
+{
+  "correctness": "PASS",
+  "input_integrity": "PASS",
+  "checks": [
+    {
+      "field": "case",
+      "expected": "case-04",
+      "actual": "case-04",
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "total_events",
+      "expected": 1201,
+      "actual": 1201,
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "reconciliation_status",
+      "expected": "equal",
+      "actual": "equal",
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "window.start",
+      "expected": "2025-01-20T08:00:00-05:00",
+      "actual": "2025-01-20T08:00:00-05:00",
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "window.end",
+      "expected": "2025-01-20T08:15:00-05:00",
+      "actual": "2025-01-20T08:15:00-05:00",
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "global_window_counts.request_count",
+      "expected": 400,
+      "actual": 400,
+      "source": "global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_window_counts.request_count",
+      "expected": 400,
+      "actual": 400,
+      "source": "global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_window_counts.pickup_trip_count",
+      "expected": 400,
+      "actual": 400,
+      "source": "global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_window_counts.pickup_trip_count",
+      "expected": 400,
+      "actual": 400,
+      "source": "global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_window_counts.dropoff_request_count",
+      "expected": 400,
+      "actual": 400,
+      "source": "global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_window_counts.dropoff_request_count",
+      "expected": 400,
+      "actual": 400,
+      "source": "global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_window_counts.completed_trip_count",
+      "expected": 400,
+      "actual": 400,
+      "source": "global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_window_counts.completed_trip_count",
+      "expected": 400,
+      "actual": 400,
+      "source": "global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_window_counts.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_window_counts.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "162/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "162/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "162/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "162/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "162/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "162/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "162/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "162/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "162/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "162/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "163/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "163/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "163/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "163/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "163/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "163/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "163/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "163/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "163/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "163/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "164/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "164/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "164/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "164/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "164/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "164/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "164/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "164/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "164/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "164/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "165/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "165/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "165/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "165/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "165/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "165/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "165/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "165/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "165/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "165/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "166/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "166/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "166/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "166/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "166/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "166/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "166/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "166/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "166/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "166/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "167/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "167/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "167/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "167/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "167/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "167/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "167/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "167/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "167/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "167/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "168/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "168/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "168/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "168/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "168/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "168/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "168/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "168/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "168/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "168/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "169/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "169/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "169/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "169/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "169/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "169/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "169/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "169/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "169/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "169/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "170/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "170/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "170/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.pickup_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "170/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "170/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.dropoff_request_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "170/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "170/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.completed_trip_count",
+      "expected": 40,
+      "actual": 40,
+      "source": "170/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "170/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "per_zone_counts_161_to_170.shared_trip_count",
+      "expected": 0,
+      "actual": 0,
+      "source": "170/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "recommended_speed",
+      "expected": 1,
+      "actual": null,
+      "status": "METADATA",
+      "source": "expected.json"
+    },
+    {
+      "field": "workload",
+      "expected": "W2-High-Volume-1s-Bursts",
+      "actual": null,
+      "status": "METADATA",
+      "source": "expected.json"
+    }
+  ],
+  "inputs": [
+    {
+      "field": "fixture",
+      "expected": "case-04",
+      "actual": "case-04",
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "replay_id",
+      "expected": "tlc-20261228-114939-14d33f91",
+      "actual": "tlc-20261228-114939-14d33f91",
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "events.jsonl",
+      "expected": "2e1dfedc0b2cd0dae9082e43cba5809b509a2dc4e416f232fb1126d9d1d3ad53",
+      "actual": "2e1dfedc0b2cd0dae9082e43cba5809b509a2dc4e416f232fb1126d9d1d3ad53",
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "events.jsonl.acks",
+      "expected": 1201,
+      "actual": 1201,
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "history.json",
+      "expected": "765eb4c3d8d3dfd55c7ecd655521b3e011ce416b1f2b8112caa0b33112837020",
+      "actual": "765eb4c3d8d3dfd55c7ecd655521b3e011ce416b1f2b8112caa0b33112837020",
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "taxi_zone_lookup.csv",
+      "expected": "1ce4107814388e6b61250bdd624a3828fb9e476b8f2c4bcf62c6fbd8f187211f",
+      "actual": "1ce4107814388e6b61250bdd624a3828fb9e476b8f2c4bcf62c6fbd8f187211f",
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "window_starts",
+      "expected": [
+        "2025-01-20T08:00:00-05:00"
+      ],
+      "actual": [
+        "2025-01-20T08:00:00-05:00"
+      ],
+      "source": "fixture inputs",
+      "status": "PASS"
+    }
+  ],
+  "coverage": {
+    "required": 15,
+    "checked": 15,
+    "missing": [],
+    "skipped": [],
+    "percent": 100.0
+  }
+}

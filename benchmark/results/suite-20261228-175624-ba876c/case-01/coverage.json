@@ -1,0 +1,10 @@
+{
+  "required": 28,
+  "checked": 26,
+  "missing": [
+    "h3_matching.matched_pairs",
+    "h3_matching.unmatched_due_to_radius_gt_500m"
+  ],
+  "skipped": [],
+  "percent": 92.86
+}

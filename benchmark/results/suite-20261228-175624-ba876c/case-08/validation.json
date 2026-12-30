@@ -1,0 +1,193 @@
+{
+  "correctness": "PASS",
+  "input_integrity": "PASS",
+  "checks": [
+    {
+      "field": "case",
+      "expected": "case-08",
+      "actual": "case-08",
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "total_events",
+      "expected": 64,
+      "actual": 64,
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "windows_count",
+      "expected": 4,
+      "actual": 4,
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "reconciliation_status_all_windows",
+      "expected": "equal",
+      "actual": "equal",
+      "source": "windows[0]",
+      "status": "PASS"
+    },
+    {
+      "field": "reconciliation_status_all_windows",
+      "expected": "equal",
+      "actual": "equal",
+      "source": "windows[1]",
+      "status": "PASS"
+    },
+    {
+      "field": "reconciliation_status_all_windows",
+      "expected": "equal",
+      "actual": "equal",
+      "source": "windows[2]",
+      "status": "PASS"
+    },
+    {
+      "field": "reconciliation_status_all_windows",
+      "expected": "equal",
+      "actual": "equal",
+      "source": "windows[3]",
+      "status": "PASS"
+    },
+    {
+      "field": "range.start",
+      "expected": "2025-01-20T23:30:00-05:00",
+      "actual": "2025-01-20T23:30:00-05:00",
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "range.end",
+      "expected": "2025-01-21T00:30:00-05:00",
+      "actual": "2025-01-21T00:30:00-05:00",
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "cross_midnight_trip.trip_id",
+      "expected": "t-cross-mid",
+      "actual": "t-cross-mid",
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "cross_midnight_trip.pickup_window",
+      "expected": "2025-01-20T23:45:00-05:00",
+      "actual": "2025-01-20T23:45:00-05:00",
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "cross_midnight_trip.completed_window",
+      "expected": "2025-01-21T00:00:00-05:00",
+      "actual": "2025-01-21T00:00:00-05:00",
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "cross_midnight_trip.completed_zone_id",
+      "expected": 162,
+      "actual": 162,
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "batch3_previous_day_expected.at_0000",
+      "expected": "skipped_midnight_run",
+      "actual": "skipped_midnight_run",
+      "source": "Batch 3 quality",
+      "status": "PASS"
+    },
+    {
+      "field": "batch3_previous_day_expected.at_0015",
+      "expected": "included",
+      "actual": "included",
+      "source": "Batch 3 quality",
+      "status": "PASS"
+    },
+    {
+      "field": "recommended_speed",
+      "expected": 1,
+      "actual": null,
+      "status": "METADATA",
+      "source": "expected.json"
+    },
+    {
+      "field": "workload",
+      "expected": "MultiDay-Midnight-Rollover",
+      "actual": null,
+      "status": "METADATA",
+      "source": "expected.json"
+    }
+  ],
+  "inputs": [
+    {
+      "field": "fixture",
+      "expected": "case-08",
+      "actual": "case-08",
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "replay_id",
+      "expected": "tlc-20261228-143000-22666e11",
+      "actual": "tlc-20261228-143000-22666e11",
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "events.jsonl",
+      "expected": "4bd84a16e53e6bba8f0572c0f3c95e2be8b7a1615f50b27941a4797d48feffcb",
+      "actual": "4bd84a16e53e6bba8f0572c0f3c95e2be8b7a1615f50b27941a4797d48feffcb",
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "events.jsonl.acks",
+      "expected": 64,
+      "actual": 64,
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "history.json",
+      "expected": "a352c616a38007fdc433cd5d78100203da9906407fdce4b752add3928f853712",
+      "actual": "a352c616a38007fdc433cd5d78100203da9906407fdce4b752add3928f853712",
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "taxi_zone_lookup.csv",
+      "expected": "3bafbc391eb9806cbcb2c2779d2220d7dce66e301d5aa0174a5d18d1cee0ddc9",
+      "actual": "3bafbc391eb9806cbcb2c2779d2220d7dce66e301d5aa0174a5d18d1cee0ddc9",
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "window_starts",
+      "expected": [
+        "2025-01-20T23:30:00-05:00",
+        "2025-01-20T23:45:00-05:00",
+        "2025-01-21T00:00:00-05:00",
+        "2025-01-21T00:15:00-05:00"
+      ],
+      "actual": [
+        "2025-01-20T23:30:00-05:00",
+        "2025-01-20T23:45:00-05:00",
+        "2025-01-21T00:00:00-05:00",
+        "2025-01-21T00:15:00-05:00"
+      ],
+      "source": "fixture inputs",
+      "status": "PASS"
+    }
+  ],
+  "coverage": {
+    "required": 12,
+    "checked": 12,
+    "missing": [],
+    "skipped": [],
+    "percent": 100.0
+  }
+}

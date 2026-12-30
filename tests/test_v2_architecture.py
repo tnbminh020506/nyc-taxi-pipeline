@@ -430,3 +430,105 @@ def test_dashboard_overview_wires_live_read_service_and_clock():
         server.server_close()
         thread.join(timeout=5)
 
+
+def test_overview_avoids_duplicate_minute_read_and_supports_etag():
+    from urllib.error import HTTPError
+    from urllib.request import ProxyHandler, Request, build_opener
+
+    from nyc_taxi_pipeline.pipeline.service.api import ReadService, start_server
+
+    ws = datetime(2025, 1, 20, 13, 0, tzinfo=timezone.utc)
+    calls = {"minutes": 0}
+
+    class CountingRepo:
+        def replay_scopes(self, replay_id):
+            return ["scope-1"]
+
+        def published_scopes(self):
+            return ["scope-1"]
+
+        def published_batch_runs(self, scope_id):
+            return []
+
+        def read_traffic_minutes(self, replay_id, as_of):
+            calls["minutes"] += 1
+            return [{
+                "zone_id": 161,
+                "minute_start": ws,
+                "request_count": 4,
+                "pickup_trip_count": 2,
+                "dropoff_request_count": 1,
+                "completed_trip_count": 1,
+                "shared_trip_count": 0,
+                "coverage": "provisional",
+                "is_final": False,
+            }]
+
+        def read_reconciliation(self, scope_id, start):
+            return {"scope_id": scope_id, "window_start": start, "reconciliation_status": "pending", "rows": []}
+
+        def read_alerts(self, replay_id, since):
+            return []
+
+        def latest_daily_pickups(self, scope_id, day):
+            return None
+
+    reads = ReadService(CountingRepo(), replay_id="replay-1", scope_id="scope-1", live=True)
+    server, thread = start_server(None, host="127.0.0.1", port=0, reads=reads)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    opener = build_opener(ProxyHandler({}))
+    url = f"{base}/api/dashboard/overview?as_of=2025-01-20T13:05:00%2B00:00&window_start=2025-01-20T13:00:00%2B00:00"
+    try:
+        with opener.open(url, timeout=5) as resp:
+            assert resp.status == 200
+            etag = resp.headers.get("ETag")
+            assert etag
+            resp.read()
+        # Must read traffic minutes once (reused for both series and serving view)
+        assert calls["minutes"] == 1
+
+        req = Request(url, headers={"If-None-Match": etag})
+        try:
+            opener.open(req, timeout=5)
+            raise AssertionError("Expected HTTP 304 Not Modified")
+        except HTTPError as err:
+            assert err.code == 304
+            assert err.headers.get("ETag") == etag
+            assert err.read() == b""
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_read_baseline_pair_filters_slot_15m_in_sql(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from nyc_taxi_pipeline.warehouse import batch_repository
+
+    captured = {}
+    monkeypatch.setattr(batch_repository, "transaction", lambda dsn: nullcontext())
+
+    def fake_rows(conn, sql, params):
+        captured["sql"] = sql
+        captured["params"] = params
+        return []
+
+    monkeypatch.setattr(batch_repository, "rows", fake_rows)
+    repo = batch_repository.PostgresBatchRepository(
+        SimpleNamespace(dsn="db", scope_id="scope-1"), history_scope="hist-1"
+    )
+    t1 = datetime(2025, 1, 20, 8, 15, tzinfo=timezone.utc)
+    t2 = datetime(2025, 1, 20, 9, 0, tzinfo=timezone.utc)
+    repo.read_baseline_pair("scope-1", [(161, t1), (230, t2)])
+
+    assert "h.slot_15m = ANY(%s)" in captured["sql"]
+    assert "b.cutoff <= %s" in captured["sql"]
+    scopes, zones, dates, slots, max_start = captured["params"]
+    assert scopes == ["scope-1", "hist-1"]
+    assert zones == [161, 230]
+    assert dates == [t1.date()]
+    assert slots == [33, 36]
+    assert max_start == t2
+

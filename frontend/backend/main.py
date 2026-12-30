@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .routes import router
+from .routes import OverviewCache, router
 
 DIST = Path(__file__).resolve().parents[1] / "dist"
 
@@ -15,6 +15,7 @@ DIST = Path(__file__).resolve().parents[1] / "dist"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     upstream = os.environ.get("TAXIFLOW_UPSTREAM_URL", "http://127.0.0.1:8080")
+    app.state.overview_cache = OverviewCache()
     async with httpx.AsyncClient(base_url=upstream, timeout=30, trust_env=False) as client:
         app.state.pipeline = client
         yield

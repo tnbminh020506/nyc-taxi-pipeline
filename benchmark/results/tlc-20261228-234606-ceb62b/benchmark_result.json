@@ -1,0 +1,242 @@
+{
+  "replay_id": "tlc-20261228-164611-c9b1826e",
+  "analyzed_at": "2026-12-28T16:56:50.898608+00:00",
+  "overall_status": "PASS",
+  "groups": {
+    "execution": "PASS",
+    "input_integrity": "N/A",
+    "correctness": "N/A",
+    "performance": "PASS",
+    "reliability": "PASS",
+    "consistency": "PASS"
+  },
+  "validation": {
+    "correctness": "N/A",
+    "input_integrity": "N/A",
+    "checks": [],
+    "inputs": []
+  },
+  "slo": {
+    "reconciliation_equal": true,
+    "zero_restarts": true,
+    "zero_backlog": true,
+    "zero_http_5xx": true,
+    "api_p95_ms_max": 200.0,
+    "batch_time_growth_ratio_max": 1.5,
+    "exclude_spike_accuracy": false
+  },
+  "elapsed_seconds": 632.503,
+  "dimensions": {
+    "1_performance": {
+      "api_latency_ms": {
+        "p50_ms": 41.7,
+        "p95_ms": 146.7,
+        "p99_ms": 232.91,
+        "requests": 1435
+      },
+      "spark_avg_trigger_ms": {
+        "admission": 1586.1,
+        "stream_s1": 948.5,
+        "stream_s2": 934.2
+      },
+      "batch_seconds_per_window": [
+        73.8,
+        47.27
+      ],
+      "batch_avg_seconds": 60.53
+    },
+    "2_throughput": {
+      "spark_rows_per_sec": {
+        "admission": 6.88,
+        "stream_s1": 11.83,
+        "stream_s2": 12.06
+      },
+      "spark_total_rows": {
+        "admission": 2434,
+        "stream_s1": 2434,
+        "stream_s2": 2434
+      }
+    },
+    "3_scalability": {
+      "windows_published": 2,
+      "first_vs_last_batch_sec": [
+        73.8,
+        47.27
+      ],
+      "batch_time_stable": null
+    },
+    "4_stress": {
+      "max_kafka_lag": {
+        "admission": 0,
+        "stream_s1": 0,
+        "stream_s2": 0
+      },
+      "last_kafka_lag": {
+        "admission": 0,
+        "stream_s1": 0,
+        "stream_s2": 0
+      },
+      "http_5xx": 0
+    },
+    "5_resource": {
+      "samples": 53,
+      "services": {
+        "nyc-taxi-pipeline-analytics-1": {
+          "peak_mem_mb": 239.4,
+          "avg_cpu_pct": 8.3,
+          "rss_growth_pct": -16.4
+        },
+        "nyc-taxi-pipeline-datanode-1-1": {
+          "peak_mem_mb": 323.5,
+          "avg_cpu_pct": 10.7,
+          "rss_growth_pct": -21.5
+        },
+        "nyc-taxi-pipeline-datanode-2-1": {
+          "peak_mem_mb": 296.1,
+          "avg_cpu_pct": 11.5,
+          "rss_growth_pct": -17.7
+        },
+        "nyc-taxi-pipeline-kafka-1": {
+          "peak_mem_mb": 841.7,
+          "avg_cpu_pct": 52.4,
+          "rss_growth_pct": 0.4
+        },
+        "nyc-taxi-pipeline-namenode-1": {
+          "peak_mem_mb": 369.1,
+          "avg_cpu_pct": 96.1,
+          "rss_growth_pct": 16.8
+        },
+        "nyc-taxi-pipeline-postgres-1": {
+          "peak_mem_mb": 237.5,
+          "avg_cpu_pct": 56.4,
+          "rss_growth_pct": 8.1
+        },
+        "taxi-benchmark-fe3df3cb5d66": {
+          "peak_mem_mb": 4685.8,
+          "avg_cpu_pct": 403.1,
+          "rss_growth_pct": 54.7
+        }
+      }
+    },
+    "6_accuracy": {
+      "reconciliation_status": "equal",
+      "ground_truth_match": null,
+      "ground_truth_mismatches": [],
+      "last_window_global": {
+        "batch_request_count": 571,
+        "stream_request_count": 571,
+        "delta_request_count": 0,
+        "batch_pickup_trip_count": 524,
+        "stream_pickup_trip_count": 524,
+        "delta_pickup_trip_count": 0,
+        "batch_dropoff_request_count": 410,
+        "stream_dropoff_request_count": 410,
+        "delta_dropoff_request_count": 0,
+        "batch_completed_trip_count": 392,
+        "stream_completed_trip_count": 392,
+        "delta_completed_trip_count": 0,
+        "batch_shared_trip_count": 18,
+        "stream_shared_trip_count": 18,
+        "delta_shared_trip_count": 0,
+        "reconciliation_status": "equal",
+        "reconciliation_reason": "exact_match"
+      },
+      "admission_breakdown": [
+        {
+          "decision": "accepted",
+          "reason": "on_time",
+          "total": 2434
+        }
+      ],
+      "expected_file": null
+    },
+    "7_reliability": {
+      "worker_restarts": 0,
+      "final_backlog": {
+        "state_outbox": 0,
+        "pickups": 0
+      },
+      "requests_summary": [
+        {
+          "status": "awaiting_extension",
+          "total": 21,
+          "extensions": 14
+        },
+        {
+          "status": "completed",
+          "total": 493,
+          "extensions": 167
+        },
+        {
+          "status": "matched",
+          "total": 19,
+          "extensions": 4
+        },
+        {
+          "status": "solo",
+          "total": 405,
+          "extensions": 172
+        },
+        {
+          "status": "waiting",
+          "total": 117,
+          "extensions": 48
+        }
+      ],
+      "trips_summary": [
+        {
+          "trip_mode": "shared",
+          "status": "active",
+          "total": 12
+        },
+        {
+          "trip_mode": "shared",
+          "status": "completed",
+          "total": 19
+        },
+        {
+          "trip_mode": "solo",
+          "status": "active",
+          "total": 405
+        },
+        {
+          "trip_mode": "solo",
+          "status": "completed",
+          "total": 450
+        }
+      ]
+    }
+  },
+  "slo_checks": {
+    "summary_exists": true,
+    "e2e_exit_ok": true,
+    "reconciliation_equal": true,
+    "ground_truth_match": null,
+    "zero_restarts": true,
+    "zero_backlog": true,
+    "zero_http_5xx": true,
+    "api_p95_under_200ms": true,
+    "batch_time_stable": null,
+    "published_cutoffs": true
+  },
+  "spike_measurement": {
+    "grace_wall_seconds": 5,
+    "observed_buckets": 935,
+    "requests": {
+      "before_boundary": 83,
+      "within_2s": 489,
+      "within_5s": 455,
+      "after_5s": 28,
+      "unknown_boundary": 0
+    },
+    "decisions": {
+      "compared": 906,
+      "changed_to_spike": 0,
+      "unchanged": 906,
+      "unknown_boundary": 0,
+      "evaluated_after_deadline": 0,
+      "already_in_episode": 0,
+      "insufficient_reference": 29
+    }
+  }
+}

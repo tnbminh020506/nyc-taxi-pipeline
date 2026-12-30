@@ -417,8 +417,13 @@ def run_postgres(args):
     if baseline_manifest and baseline_manifest.startswith("hdfs://"):
         load_manifest_zones(store.dsn, config, baseline_manifest)
     zones = _zones(args.zones) or replay_zones(store.dsn, config)
+    batch_config = config.get("batch", {})
+    v3 = batch_config.get("separate_reconciliation", False) and args.command not in ("cycle", "baseline")
+    spark_conf = {**spark_settings.get("conf", {}), **parse_conf(args.conf)}
+    if v3:
+        spark_conf.setdefault("spark.sql.shuffle.partitions", "1")
     spark = build_spark("nyc-taxi-postgres-batch", master=args.master or spark_settings.get("master"),
-                        conf={**spark_settings.get("conf", {}), **parse_conf(args.conf)})
+                        conf=spark_conf)
     archive_cache = None
     daily_stop = Event()
     daily_thread = None
@@ -429,8 +434,6 @@ def run_postgres(args):
             return 0
         if args.range_start:
             start = HB.parse_timestamp(args.range_start, "--range-start")
-        batch_config = config.get("batch", {})
-        v3 = batch_config.get("separate_reconciliation", False) and args.command != "cycle"
         settings = O.BatchRunConfig(
             start, batch_version=getattr(args, "batch_version", None), zones=zones,
             K=config["hyperparameters"]["gradient_windows"] if args.k is None else args.k,

@@ -1,0 +1,711 @@
+{
+  "correctness": "PASS",
+  "input_integrity": "PASS",
+  "checks": [
+    {
+      "field": "case",
+      "expected": "case-09",
+      "actual": "case-09",
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "total_events",
+      "expected": 23937,
+      "actual": 23937,
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "windows_count",
+      "expected": 4,
+      "actual": 4,
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "reconciliation_status_all_windows",
+      "expected": "equal",
+      "actual": "equal",
+      "source": "windows[0]",
+      "status": "PASS"
+    },
+    {
+      "field": "reconciliation_status_all_windows",
+      "expected": "equal",
+      "actual": "equal",
+      "source": "windows[1]",
+      "status": "PASS"
+    },
+    {
+      "field": "reconciliation_status_all_windows",
+      "expected": "equal",
+      "actual": "equal",
+      "source": "windows[2]",
+      "status": "PASS"
+    },
+    {
+      "field": "reconciliation_status_all_windows",
+      "expected": "equal",
+      "actual": "equal",
+      "source": "windows[3]",
+      "status": "PASS"
+    },
+    {
+      "field": "range.start",
+      "expected": "2025-01-20T08:00:00-05:00",
+      "actual": "2025-01-20T08:00:00-05:00",
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "range.end",
+      "expected": "2025-01-20T09:00:00-05:00",
+      "actual": "2025-01-20T09:00:00-05:00",
+      "source": "actual.json",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w0.request_count",
+      "expected": 2112,
+      "actual": 2112,
+      "source": "windows[0]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w0.request_count",
+      "expected": 2112,
+      "actual": 2112,
+      "source": "windows[0]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w0.pickup_trip_count",
+      "expected": 1760,
+      "actual": 1760,
+      "source": "windows[0]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w0.pickup_trip_count",
+      "expected": 1760,
+      "actual": 1760,
+      "source": "windows[0]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w0.dropoff_request_count",
+      "expected": 1936,
+      "actual": 1936,
+      "source": "windows[0]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w0.dropoff_request_count",
+      "expected": 1936,
+      "actual": 1936,
+      "source": "windows[0]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w0.completed_trip_count",
+      "expected": 1584,
+      "actual": 1584,
+      "source": "windows[0]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w0.completed_trip_count",
+      "expected": 1584,
+      "actual": 1584,
+      "source": "windows[0]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w0.shared_trip_count",
+      "expected": 352,
+      "actual": 352,
+      "source": "windows[0]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w0.shared_trip_count",
+      "expected": 352,
+      "actual": 352,
+      "source": "windows[0]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w0.request_count",
+      "expected": 627,
+      "actual": 627,
+      "source": "windows[0]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w0.request_count",
+      "expected": 627,
+      "actual": 627,
+      "source": "windows[0]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w0.pickup_trip_count",
+      "expected": 524,
+      "actual": 524,
+      "source": "windows[0]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w0.pickup_trip_count",
+      "expected": 524,
+      "actual": 524,
+      "source": "windows[0]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w0.dropoff_request_count",
+      "expected": 576,
+      "actual": 576,
+      "source": "windows[0]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w0.dropoff_request_count",
+      "expected": 576,
+      "actual": 576,
+      "source": "windows[0]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w0.completed_trip_count",
+      "expected": 498,
+      "actual": 498,
+      "source": "windows[0]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w0.completed_trip_count",
+      "expected": 498,
+      "actual": 498,
+      "source": "windows[0]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w0.shared_trip_count",
+      "expected": 103,
+      "actual": 103,
+      "source": "windows[0]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w0.shared_trip_count",
+      "expected": 103,
+      "actual": 103,
+      "source": "windows[0]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w1.request_count",
+      "expected": 2112,
+      "actual": 2112,
+      "source": "windows[1]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w1.request_count",
+      "expected": 2112,
+      "actual": 2112,
+      "source": "windows[1]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w1.pickup_trip_count",
+      "expected": 1760,
+      "actual": 1760,
+      "source": "windows[1]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w1.pickup_trip_count",
+      "expected": 1760,
+      "actual": 1760,
+      "source": "windows[1]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w1.dropoff_request_count",
+      "expected": 2112,
+      "actual": 2112,
+      "source": "windows[1]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w1.dropoff_request_count",
+      "expected": 2112,
+      "actual": 2112,
+      "source": "windows[1]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w1.completed_trip_count",
+      "expected": 1760,
+      "actual": 1760,
+      "source": "windows[1]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w1.completed_trip_count",
+      "expected": 1760,
+      "actual": 1760,
+      "source": "windows[1]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w1.shared_trip_count",
+      "expected": 352,
+      "actual": 352,
+      "source": "windows[1]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w1.shared_trip_count",
+      "expected": 352,
+      "actual": 352,
+      "source": "windows[1]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w1.request_count",
+      "expected": 635,
+      "actual": 635,
+      "source": "windows[1]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w1.request_count",
+      "expected": 635,
+      "actual": 635,
+      "source": "windows[1]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w1.pickup_trip_count",
+      "expected": 529,
+      "actual": 529,
+      "source": "windows[1]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w1.pickup_trip_count",
+      "expected": 529,
+      "actual": 529,
+      "source": "windows[1]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w1.dropoff_request_count",
+      "expected": 609,
+      "actual": 609,
+      "source": "windows[1]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w1.dropoff_request_count",
+      "expected": 609,
+      "actual": 609,
+      "source": "windows[1]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w1.completed_trip_count",
+      "expected": 531,
+      "actual": 531,
+      "source": "windows[1]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w1.completed_trip_count",
+      "expected": 531,
+      "actual": 531,
+      "source": "windows[1]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w1.shared_trip_count",
+      "expected": 106,
+      "actual": 106,
+      "source": "windows[1]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w1.shared_trip_count",
+      "expected": 106,
+      "actual": 106,
+      "source": "windows[1]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w2.request_count",
+      "expected": 2112,
+      "actual": 2112,
+      "source": "windows[2]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w2.request_count",
+      "expected": 2112,
+      "actual": 2112,
+      "source": "windows[2]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w2.pickup_trip_count",
+      "expected": 1760,
+      "actual": 1760,
+      "source": "windows[2]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w2.pickup_trip_count",
+      "expected": 1760,
+      "actual": 1760,
+      "source": "windows[2]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w2.dropoff_request_count",
+      "expected": 2112,
+      "actual": 2112,
+      "source": "windows[2]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w2.dropoff_request_count",
+      "expected": 2112,
+      "actual": 2112,
+      "source": "windows[2]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w2.completed_trip_count",
+      "expected": 1760,
+      "actual": 1760,
+      "source": "windows[2]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w2.completed_trip_count",
+      "expected": 1760,
+      "actual": 1760,
+      "source": "windows[2]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w2.shared_trip_count",
+      "expected": 352,
+      "actual": 352,
+      "source": "windows[2]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w2.shared_trip_count",
+      "expected": 352,
+      "actual": 352,
+      "source": "windows[2]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w2.request_count",
+      "expected": 615,
+      "actual": 615,
+      "source": "windows[2]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w2.request_count",
+      "expected": 615,
+      "actual": 615,
+      "source": "windows[2]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w2.pickup_trip_count",
+      "expected": 515,
+      "actual": 515,
+      "source": "windows[2]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w2.pickup_trip_count",
+      "expected": 515,
+      "actual": 515,
+      "source": "windows[2]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w2.dropoff_request_count",
+      "expected": 655,
+      "actual": 655,
+      "source": "windows[2]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w2.dropoff_request_count",
+      "expected": 655,
+      "actual": 655,
+      "source": "windows[2]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w2.completed_trip_count",
+      "expected": 557,
+      "actual": 557,
+      "source": "windows[2]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w2.completed_trip_count",
+      "expected": 557,
+      "actual": 557,
+      "source": "windows[2]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w2.shared_trip_count",
+      "expected": 100,
+      "actual": 100,
+      "source": "windows[2]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w2.shared_trip_count",
+      "expected": 100,
+      "actual": 100,
+      "source": "windows[2]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w3.request_count",
+      "expected": 2112,
+      "actual": 2112,
+      "source": "windows[3]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w3.request_count",
+      "expected": 2112,
+      "actual": 2112,
+      "source": "windows[3]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w3.pickup_trip_count",
+      "expected": 1760,
+      "actual": 1760,
+      "source": "windows[3]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w3.pickup_trip_count",
+      "expected": 1760,
+      "actual": 1760,
+      "source": "windows[3]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w3.dropoff_request_count",
+      "expected": 2288,
+      "actual": 2288,
+      "source": "windows[3]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w3.dropoff_request_count",
+      "expected": 2288,
+      "actual": 2288,
+      "source": "windows[3]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w3.completed_trip_count",
+      "expected": 1936,
+      "actual": 1936,
+      "source": "windows[3]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w3.completed_trip_count",
+      "expected": 1936,
+      "actual": 1936,
+      "source": "windows[3]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w3.shared_trip_count",
+      "expected": 352,
+      "actual": 352,
+      "source": "windows[3]/global/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "global_by_window.w3.shared_trip_count",
+      "expected": 352,
+      "actual": 352,
+      "source": "windows[3]/global/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w3.request_count",
+      "expected": 601,
+      "actual": 601,
+      "source": "windows[3]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w3.request_count",
+      "expected": 601,
+      "actual": 601,
+      "source": "windows[3]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w3.pickup_trip_count",
+      "expected": 506,
+      "actual": 506,
+      "source": "windows[3]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w3.pickup_trip_count",
+      "expected": 506,
+      "actual": 506,
+      "source": "windows[3]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w3.dropoff_request_count",
+      "expected": 678,
+      "actual": 678,
+      "source": "windows[3]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w3.dropoff_request_count",
+      "expected": 678,
+      "actual": 678,
+      "source": "windows[3]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w3.completed_trip_count",
+      "expected": 599,
+      "actual": 599,
+      "source": "windows[3]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w3.completed_trip_count",
+      "expected": 599,
+      "actual": 599,
+      "source": "windows[3]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w3.shared_trip_count",
+      "expected": 95,
+      "actual": 95,
+      "source": "windows[3]/161/batch",
+      "status": "PASS"
+    },
+    {
+      "field": "hot_zone_161_by_window.w3.shared_trip_count",
+      "expected": 95,
+      "actual": 95,
+      "source": "windows[3]/161/stream",
+      "status": "PASS"
+    },
+    {
+      "field": "recommended_speed",
+      "expected": 10,
+      "actual": null,
+      "status": "METADATA",
+      "source": "expected.json"
+    },
+    {
+      "field": "workload",
+      "expected": "W7-Sustained-High-Volume-Multi-Window",
+      "actual": null,
+      "status": "METADATA",
+      "source": "expected.json"
+    }
+  ],
+  "inputs": [
+    {
+      "field": "fixture",
+      "expected": "case-09",
+      "actual": "case-09",
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "replay_id",
+      "expected": "tlc-20261229-193935-5caba4bd",
+      "actual": "tlc-20261229-193935-5caba4bd",
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "events.jsonl",
+      "expected": "ad92a21960b4bbaf1a75397a0631d5b41d712d58c1d7810ee8cfd332c4f5a7fa",
+      "actual": "ad92a21960b4bbaf1a75397a0631d5b41d712d58c1d7810ee8cfd332c4f5a7fa",
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "events.jsonl.acks",
+      "expected": 23937,
+      "actual": 23937,
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "history.json",
+      "expected": "0fc58655000f2d0951892bb2723983fa6757a95bbc941be9424894c737760f8f",
+      "actual": "0fc58655000f2d0951892bb2723983fa6757a95bbc941be9424894c737760f8f",
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "taxi_zone_lookup.csv",
+      "expected": "f38135cc9dbea43a3f1e857e70005a3441810a69307864ed09a490308d66bb63",
+      "actual": "f38135cc9dbea43a3f1e857e70005a3441810a69307864ed09a490308d66bb63",
+      "source": "fixture inputs",
+      "status": "PASS"
+    },
+    {
+      "field": "window_starts",
+      "expected": [
+        "2025-01-20T08:00:00-05:00",
+        "2025-01-20T08:15:00-05:00",
+        "2025-01-20T08:30:00-05:00",
+        "2025-01-20T08:45:00-05:00"
+      ],
+      "actual": [
+        "2025-01-20T08:00:00-05:00",
+        "2025-01-20T08:15:00-05:00",
+        "2025-01-20T08:30:00-05:00",
+        "2025-01-20T08:45:00-05:00"
+      ],
+      "source": "fixture inputs",
+      "status": "PASS"
+    }
+  ],
+  "coverage": {
+    "required": 46,
+    "checked": 46,
+    "missing": [],
+    "skipped": [],
+    "percent": 100.0
+  }
+}

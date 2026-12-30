@@ -29,6 +29,12 @@ def main():
     limit = archive.get("max_records", 500)
     if type(limit) is not int or not 1 <= limit <= 5000:
         raise ValueError("archive.max_records must be an integer in 1..5000")
+    flush_interval = float(archive.get("flush_interval_seconds", 5.0))
+    if flush_interval < 0:
+        raise ValueError("archive.flush_interval_seconds must be non-negative")
+    journal_flush_interval = float(archive.get("journal_flush_interval_seconds", 3.0))
+    if journal_flush_interval < 0:
+        raise ValueError("archive.journal_flush_interval_seconds must be non-negative")
     with WebHDFS(config) as store:
         if args.mode == "snapshot":
             spec = json.loads(args.spec.read_text(encoding="utf-8"))
@@ -56,7 +62,8 @@ def main():
                 last_report, archived = time.monotonic(), 0
                 ready = False
                 while True:
-                    for receipt in archive_poll(consumer, store, root, repository=repository, max_records=limit):
+                    for receipt in archive_poll(consumer, store, root, repository=repository, max_records=limit,
+                                                flush_interval_seconds=0.0 if args.once else flush_interval):
                         archived += receipt["row_count"]
                         print(json.dumps({k: receipt[k] for k in ("kind","row_count","receipt_uri")}), flush=True)
                     if not ready and consumer.assignment():
@@ -95,6 +102,8 @@ def main():
                     return
                 if not receipts:
                     time.sleep(1)
+                elif sum(receipt["row_count"] for receipt in receipts) < limit and journal_flush_interval > 0:
+                    time.sleep(journal_flush_interval)
 
 
 if __name__ == "__main__":

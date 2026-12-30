@@ -1,0 +1,39 @@
+{
+  "version": 2,
+  "publication_id": "tlc-20261228-113206-a55f552b",
+  "datasets": [
+    {
+      "dataset_role": "history",
+      "source_id": "history-0",
+      "source_version": "case-03",
+      "status": "ready",
+      "parquet_path": "file:///workspace/output/runs/tlc-20261228-113206-a55f552b/history-0.parquet",
+      "range_start": "2025-01-13T08:00:00-05:00",
+      "range_end": "2025-01-13T08:15:00-05:00",
+      "coverage": {
+        "status": "confirmed",
+        "range_start": "2025-01-13T08:00:00-05:00",
+        "range_end": "2025-01-13T08:15:00-05:00"
+      }
+    },
+    {
+      "dataset_role": "history",
+      "source_id": "history-1",
+      "source_version": "case-03",
+      "status": "ready",
+      "parquet_path": "file:///workspace/output/runs/tlc-20261228-113206-a55f552b/history-1.parquet",
+      "range_start": "2025-01-19T08:00:00-05:00",
+      "range_end": "2025-01-19T08:15:00-05:00",
+      "coverage": {
+        "status": "confirmed",
+        "range_start": "2025-01-19T08:00:00-05:00",
+        "range_end": "2025-01-19T08:15:00-05:00"
+      }
+    }
+  ],
+  "inputs": {
+    "events.jsonl": "e9bffb8de885808ae0bdb73ba5304845277db6269d26d7e8ed40b58b841f8339",
+    "history.json": "fd5b34e77c7025cd4bc0e3b9423539eeec172c731728f0d60c441126be649860",
+    "taxi_zone_lookup.csv": "bcd28dce46487c7cd43509c8038f8528e218a079851f4402a66deeafa4e4c66e"
+  }
+}

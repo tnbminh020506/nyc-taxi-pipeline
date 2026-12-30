@@ -747,14 +747,23 @@ class PostgresBatchRepository:
         if not keys:
             return {}
         scopes = [scope, self.history_scope] if scope == self.store.scope_id else [scope]
+        zones = sorted({int(z) for z, _ in keys})
+        dates = sorted({at.date() for _, at in keys})
+        slots = sorted({at.hour * 4 + at.minute // 15 for _, at in keys})
+        params = [scopes, zones, dates, slots]
+        cutoff_clause = ""
+        if all(at.tzinfo is not None for _, at in keys):
+            cutoff_clause = " AND b.cutoff <= %s"
+            params.append(max(at for _, at in keys))
         with transaction(self.store.dsn) as conn:
-            candidates = rows(conn, """
+            candidates = rows(conn, f"""
                 SELECT h.*, b.cutoff AS version_cutoff
                 FROM historical_baseline h JOIN batch_runs b USING (scope_id, batch_version)
                 WHERE h.scope_id = ANY(%s) AND b.publication_status = 'published'
                   AND h.zone_id = ANY(%s) AND h.applies_on = ANY(%s)
+                  AND h.slot_15m = ANY(%s){cutoff_clause}
                 ORDER BY b.cutoff DESC, b.published_at DESC NULLS LAST, b.batch_version DESC
-            """, (scopes, list({z for z, _ in keys}), list({at.date() for _, at in keys})))
+            """, tuple(params))
         by_slot = {}
         for row in candidates:
             key = (row["scope_id"], row["zone_id"], row["applies_on"], row["slot_15m"])

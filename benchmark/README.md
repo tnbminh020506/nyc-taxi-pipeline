@@ -12,7 +12,7 @@ docker compose up -d
 & $py benchmark/run.py --suite overnight --speed 1 --tlc-duration 300
 ```
 
-Chọn một lệnh chạy mỗi lần. Suite fixtures chạy tuần tự case-01 đến case-08. Overnight chạy thêm TLC ở 1x mặc định, tổng thời gian replay khoảng 9 giờ 15 phút, chưa tính khởi tạo và drain. Tốc độ cao giúp thử nhanh nhưng có thể làm thay đổi cách các sự kiện được gom vào micro-batch.
+Chọn một lệnh chạy mỗi lần. Suite fixtures chạy tuần tự case-01 đến case-09. Overnight chạy thêm TLC ở 1x mặc định, tổng thời gian replay khoảng 9 giờ 15 phút, chưa tính khởi tạo và drain. Tốc độ cao giúp thử nhanh nhưng có thể làm thay đổi cách các sự kiện được gom vào micro-batch.
 
 | Case | Workload | Phút | Nội dung chính |
 |---|---|---:|---|
@@ -24,6 +24,7 @@ Chọn một lệnh chạy mỗi lần. Suite fixtures chạy tuần tự case-0
 | 06 | W5 | 30 | Hai cửa sổ, phân phối 85% ở zone 161 |
 | 07 | W6 | 15 | Quarantine, duplicate, r3 sau timestamp năm 2099 |
 | 08 | multiday | 60 | Chuyến qua nửa đêm và trạng thái previous_day của Batch 3 |
+| 09 | W7 | 60 | Tải lớn liên tục 4 cửa sổ (~24k sự kiện), 20 zone, burst, shared tie, cross-window |
 
 ## TLC, chạy lại và đối chiếu
 

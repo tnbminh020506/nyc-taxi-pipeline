@@ -149,7 +149,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--workload", choices=workloads)
-    mode.add_argument("--case", help="01..08 or data/fixtures/case-XX")
+    mode.add_argument("--case", help="01..09 or data/fixtures/case-XX")
     mode.add_argument("--suite", choices=["fixtures","overnight"])
     mode.add_argument("--analyze", type=Path)
     mode.add_argument("--resume")
@@ -180,7 +180,7 @@ def main(argv=None):
             c = coverage(ROOT/j["fixture"])
             unsupported.update(c["UNSUPPORTED"])
             print(n, "mapped",len(c["MAPPED"]), "skipped",len(c["SKIPPED"]), "unsupported", c["UNSUPPORTED"])
-        return int(bool(unsupported) or len(fixtures)!=8)
+        return int(bool(unsupported) or len(fixtures)!=9)
     if args.suite or args.resume:
         jobs = {n:dict(w,speed=args.speed or w["speed"]) for n,w in fixtures.items()}
         if args.suite == "overnight":

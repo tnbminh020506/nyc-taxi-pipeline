@@ -1,0 +1,7 @@
+{
+  "python": "3.13.13",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "commit": "5f7bc5049bcdc67406cb155a7af2bca63c5b4644",
+  "docker": "Docker version 29.10.1, build c48360f",
+  "engine": "16 CPUs 7958335488 bytes"
+}

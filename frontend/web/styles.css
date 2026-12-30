@@ -48,6 +48,7 @@ main { width: 100%; max-width: 1640px; margin-inline: auto; padding: 32px clamp(
 .page-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
 .page-header p { margin-top: 8px; }
 .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.actions button.toggle[aria-pressed="true"] { background: #e3f0e4; color: var(--green); border-color: #a6c9ad; }
 button.primary { background: var(--green); color: white; border-color: var(--green); }
 button.primary:hover:not(:disabled) { background: #104f34; }
 .context {

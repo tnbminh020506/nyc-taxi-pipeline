@@ -13,7 +13,7 @@ SPIKE = {"alerts_from_s1.spike_" + k for k in
          ("count", "bucket_start", "previous_count", "reference_count", "current_count", "ratio", "reason", "opening_ewma")}
 SPIKE.update("alerts_from_s1.zone_230_spike." + k for k in
              ("count", "bucket_start", "previous_count", "reference_count", "current_count", "ratio", "reason", "opening_ewma"))
-NY = timezone(timedelta(hours=-5))  # All eight fixtures are in January 2025.
+NY = timezone(timedelta(hours=-5))  # All nine fixtures are in January 2025.
 STEP = timedelta(minutes=15)
 
 
@@ -174,6 +174,11 @@ def validate(expected, actual, *, skip_spike=False):
             status = next((d["previous_day"] for d in actual.get("batch_quality", [])
                            if local(d["cutoff"]) == cutoff), None)
             check(f"batch3_previous_day_expected.at_00{minute:02}", status, "Batch 3 quality")
+    elif case == "case-09":
+        for i in range(expected.get("windows_count", len(windows))):
+            w = windows[i] if i < len(windows) else {}
+            counts(f"global_by_window.w{i}", w.get("global", {}), f"windows[{i}]/global")
+            counts(f"hot_zone_161_by_window.w{i}", zone(w, 161), f"windows[{i}]/161")
     for k in sorted(exp.keys() - used):
         state = "METADATA" if k in META else "SKIPPED" if skip_spike and k in SPIKE else "UNSUPPORTED"
         checks.append(dict(field=k, expected=exp[k], actual=None, status=state,

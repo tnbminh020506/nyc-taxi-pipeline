@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "publication_id": "tlc-20261228-114939-14d33f91",
+  "datasets": [
+    {
+      "dataset_role": "history",
+      "source_id": "history-0",
+      "source_version": "case-04",
+      "status": "ready",
+      "parquet_path": "file:///workspace/output/runs/tlc-20261228-114939-14d33f91/history-0.parquet",
+      "range_start": "2025-01-13T08:00:00-05:00",
+      "range_end": "2025-01-13T08:15:00-05:00",
+      "coverage": {
+        "status": "confirmed",
+        "range_start": "2025-01-13T08:00:00-05:00",
+        "range_end": "2025-01-13T08:15:00-05:00"
+      }
+    }
+  ],
+  "inputs": {
+    "events.jsonl": "2e1dfedc0b2cd0dae9082e43cba5809b509a2dc4e416f232fb1126d9d1d3ad53",
+    "history.json": "765eb4c3d8d3dfd55c7ecd655521b3e011ce416b1f2b8112caa0b33112837020",
+    "taxi_zone_lookup.csv": "1ce4107814388e6b61250bdd624a3828fb9e476b8f2c4bcf62c6fbd8f187211f"
+  }
+}

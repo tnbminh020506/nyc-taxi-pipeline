@@ -1,0 +1,27 @@
+ingestion_config: /workspace/configs/parallel.example.yaml
+workspace_root: /workspace
+datasets:
+  history:
+    range_start: '2025-01-06T13:00:00+00:00'
+    range_end: '2025-01-06T15:00:00+00:00'
+  replay:
+    range_start: '2025-01-20T13:00:00+00:00'
+    range_end: '2025-01-20T18:00:00+00:00'
+clock:
+  simulation_start: '2025-01-20T13:00:00+00:00'
+  speed: 1.0
+replay:
+  scope_id: tlc-20261228-153221-e96e70c6
+  replay_id: tlc-20261228-153221-e96e70c6
+baseline_scope_id: history-tlc-20261228-153221-e96e70c6
+kafka:
+  topic: raw.tlc-20261228-153221-e96e70c6
+  accepted_topic: accepted.tlc-20261228-153221-e96e70c6
+  state_topic: state.tlc-20261228-153221-e96e70c6
+  alerts_topic: alerts.tlc-20261228-153221-e96e70c6
+archive:
+  group_id: archive.tlc-20261228-153221-e96e70c6
+q1:
+  checkpoint: null
+source:
+  source_version: 2025-01

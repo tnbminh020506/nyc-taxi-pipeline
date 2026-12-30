@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import sqlite3
+import time
 from contextlib import closing
 from hashlib import sha256
 from collections import defaultdict
@@ -105,9 +106,27 @@ def _event_segment(store, root, partition, records):
                           event_ids=sorted({row["event_id"] for row in rows if "event_id" in row}))
 
 
-def archive_poll(consumer, store, root, *, repository=None, max_records=500, timeout_ms=1000):
-    """Commit Kafka offsets only after the entire returned poll is durable."""
-    records_by_partition = consumer.poll(timeout_ms=timeout_ms, max_records=max_records)
+def archive_poll(consumer, store, root, *, repository=None, max_records=500, timeout_ms=1000,
+                 flush_interval_seconds=0.0):
+    """Commit Kafka offsets only after the entire buffered batch is durable."""
+    records_by_partition = defaultdict(list)
+    total = 0
+    deadline = None
+    while total < max_records:
+        wait_ms = timeout_ms if deadline is None else min(
+            timeout_ms, max(1, int((deadline - time.monotonic()) * 1000))
+        )
+        batch = consumer.poll(timeout_ms=wait_ms, max_records=max_records - total)
+        for partition, records in batch.items():
+            if records:
+                records_by_partition[partition].extend(records)
+                total += len(records)
+        if flush_interval_seconds <= 0 or total == 0:
+            break
+        if deadline is None:
+            deadline = time.monotonic() + flush_interval_seconds
+        elif time.monotonic() >= deadline:
+            break
     offsets, receipts = {}, []
     try:
         for partition, records in records_by_partition.items():

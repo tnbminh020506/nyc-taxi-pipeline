@@ -1,0 +1,425 @@
+{
+  "replay_id": "tlc-20261228-120705-64a7d134",
+  "analyzed_at": "2026-12-28T13:39:29.970880+00:00",
+  "overall_status": "FAIL",
+  "groups": {
+    "execution": "PASS",
+    "input_integrity": "PASS",
+    "correctness": "FAIL",
+    "performance": "PASS",
+    "reliability": "PASS",
+    "consistency": "PASS"
+  },
+  "validation": {
+    "correctness": "FAIL",
+    "input_integrity": "PASS",
+    "checks": [
+      {
+        "field": "case",
+        "expected": "case-05",
+        "actual": "case-05",
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "total_events",
+        "expected": 145,
+        "actual": 145,
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "windows_count",
+        "expected": 6,
+        "actual": 6,
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "reconciliation_status_all_windows",
+        "expected": "equal",
+        "actual": "equal",
+        "source": "windows[0]",
+        "status": "PASS"
+      },
+      {
+        "field": "reconciliation_status_all_windows",
+        "expected": "equal",
+        "actual": "equal",
+        "source": "windows[1]",
+        "status": "PASS"
+      },
+      {
+        "field": "reconciliation_status_all_windows",
+        "expected": "equal",
+        "actual": "equal",
+        "source": "windows[2]",
+        "status": "PASS"
+      },
+      {
+        "field": "reconciliation_status_all_windows",
+        "expected": "equal",
+        "actual": "equal",
+        "source": "windows[3]",
+        "status": "PASS"
+      },
+      {
+        "field": "reconciliation_status_all_windows",
+        "expected": "equal",
+        "actual": "equal",
+        "source": "windows[4]",
+        "status": "PASS"
+      },
+      {
+        "field": "reconciliation_status_all_windows",
+        "expected": "equal",
+        "actual": "equal",
+        "source": "windows[5]",
+        "status": "PASS"
+      },
+      {
+        "field": "range.start",
+        "expected": "2025-01-20T08:00:00-05:00",
+        "actual": "2025-01-20T08:00:00-05:00",
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "range.end",
+        "expected": "2025-01-20T09:30:00-05:00",
+        "actual": "2025-01-20T09:30:00-05:00",
+        "source": "actual.json",
+        "status": "PASS"
+      },
+      {
+        "field": "zone_161_requests_by_window",
+        "expected": [
+          2,
+          4,
+          6,
+          8,
+          10,
+          12
+        ],
+        "actual": [
+          2,
+          4,
+          6,
+          8,
+          10,
+          12
+        ],
+        "source": "batch",
+        "status": "PASS"
+      },
+      {
+        "field": "zone_161_requests_by_window",
+        "expected": [
+          2,
+          4,
+          6,
+          8,
+          10,
+          12
+        ],
+        "actual": [
+          2,
+          4,
+          6,
+          8,
+          10,
+          12
+        ],
+        "source": "stream",
+        "status": "PASS"
+      },
+      {
+        "field": "batch2_k4_gradient_zone_161_at_0900",
+        "expected": [
+          2,
+          2,
+          2
+        ],
+        "actual": [
+          0.13333333333333333,
+          0.13333333333333333,
+          0.13333333333333333
+        ],
+        "source": "actual.json",
+        "status": "FAIL"
+      },
+      {
+        "field": "serving_60m_eviction_verified_after",
+        "expected": "2025-01-20T09:01:00-05:00",
+        "actual": {
+          "oldest": "2025-01-20 13:15:00+00:00",
+          "newest": "2025-01-20 14:16:00+00:00",
+          "n": 1264,
+          "at": "2025-01-20 14:29:08.045059+00:00"
+        },
+        "source": "serving.jsonl / oldest minute within 61m",
+        "status": "FAIL"
+      },
+      {
+        "field": "recommended_speed",
+        "expected": 1,
+        "actual": null,
+        "status": "METADATA",
+        "source": "expected.json"
+      },
+      {
+        "field": "workload",
+        "expected": "W4-Sparse-MultiWindow-90m",
+        "actual": null,
+        "status": "METADATA",
+        "source": "expected.json"
+      }
+    ],
+    "inputs": [
+      {
+        "field": "fixture",
+        "expected": "case-05",
+        "actual": "case-05",
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "replay_id",
+        "expected": "tlc-20261228-120705-64a7d134",
+        "actual": "tlc-20261228-120705-64a7d134",
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "events.jsonl",
+        "expected": "5d67a6448a32b031f2a4a803b28849f18af2ee4cdf6af85dbe78f335b1be728a",
+        "actual": "5d67a6448a32b031f2a4a803b28849f18af2ee4cdf6af85dbe78f335b1be728a",
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "events.jsonl.acks",
+        "expected": 145,
+        "actual": 145,
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "history.json",
+        "expected": "ff76868ee8bd59cfa70b033887518d063fc32490e90bccedcfe328a704a83285",
+        "actual": "ff76868ee8bd59cfa70b033887518d063fc32490e90bccedcfe328a704a83285",
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "taxi_zone_lookup.csv",
+        "expected": "d760ae8976e19ae641ddf8333244665e8a88fcacf6b81a5e6fcc73ca178967b3",
+        "actual": "d760ae8976e19ae641ddf8333244665e8a88fcacf6b81a5e6fcc73ca178967b3",
+        "source": "fixture inputs",
+        "status": "PASS"
+      },
+      {
+        "field": "window_starts",
+        "expected": [
+          "2025-01-20T08:00:00-05:00",
+          "2025-01-20T08:15:00-05:00",
+          "2025-01-20T08:30:00-05:00",
+          "2025-01-20T08:45:00-05:00",
+          "2025-01-20T09:00:00-05:00",
+          "2025-01-20T09:15:00-05:00"
+        ],
+        "actual": [
+          "2025-01-20T08:00:00-05:00",
+          "2025-01-20T08:15:00-05:00",
+          "2025-01-20T08:30:00-05:00",
+          "2025-01-20T08:45:00-05:00",
+          "2025-01-20T09:00:00-05:00",
+          "2025-01-20T09:15:00-05:00"
+        ],
+        "source": "fixture inputs",
+        "status": "PASS"
+      }
+    ],
+    "coverage": {
+      "required": 9,
+      "checked": 9,
+      "missing": [],
+      "skipped": [],
+      "percent": 100.0
+    }
+  },
+  "slo": {
+    "reconciliation_equal": true,
+    "zero_restarts": true,
+    "zero_backlog": true,
+    "zero_http_5xx": true,
+    "api_p95_ms_max": 200.0,
+    "batch_time_growth_ratio_max": 1.5,
+    "exclude_spike_accuracy": false
+  },
+  "elapsed_seconds": 5535.552,
+  "dimensions": {
+    "1_performance": {
+      "api_latency_ms": {
+        "p50_ms": null,
+        "p95_ms": null,
+        "p99_ms": null,
+        "requests": 0
+      },
+      "spark_avg_trigger_ms": {
+        "admission": 3565.6,
+        "stream_s1": 2729.3,
+        "stream_s2": 1850.4
+      },
+      "batch_seconds_per_window": [
+        45.22,
+        33.38,
+        37.49,
+        34.76,
+        71.96,
+        35.09
+      ],
+      "batch_avg_seconds": 42.98
+    },
+    "2_throughput": {
+      "spark_rows_per_sec": {
+        "admission": 1.51,
+        "stream_s1": 2.41,
+        "stream_s2": 3.01
+      },
+      "spark_total_rows": {
+        "admission": 145,
+        "stream_s1": 145,
+        "stream_s2": 145
+      }
+    },
+    "3_scalability": {
+      "windows_published": 6,
+      "first_vs_last_batch_sec": [
+        45.22,
+        35.09
+      ],
+      "batch_time_stable": true
+    },
+    "4_stress": {
+      "max_kafka_lag": {
+        "admission": 0,
+        "stream_s1": 0,
+        "stream_s2": 0
+      },
+      "last_kafka_lag": {
+        "admission": 0,
+        "stream_s1": 0,
+        "stream_s2": 0
+      },
+      "http_5xx": 0
+    },
+    "5_resource": {
+      "samples": 456,
+      "services": {
+        "nyc-taxi-pipeline-analytics-1": {
+          "peak_mem_mb": 146.4,
+          "avg_cpu_pct": 4.5,
+          "rss_growth_pct": -10.2
+        },
+        "nyc-taxi-pipeline-datanode-1-1": {
+          "peak_mem_mb": 246.8,
+          "avg_cpu_pct": 0.7,
+          "rss_growth_pct": -5.2
+        },
+        "nyc-taxi-pipeline-datanode-2-1": {
+          "peak_mem_mb": 250.2,
+          "avg_cpu_pct": 0.8,
+          "rss_growth_pct": -3.2
+        },
+        "nyc-taxi-pipeline-kafka-1": {
+          "peak_mem_mb": 927.1,
+          "avg_cpu_pct": 42.8,
+          "rss_growth_pct": -1.2
+        },
+        "nyc-taxi-pipeline-namenode-1": {
+          "peak_mem_mb": 349.9,
+          "avg_cpu_pct": 102.6,
+          "rss_growth_pct": -7.5
+        },
+        "nyc-taxi-pipeline-postgres-1": {
+          "peak_mem_mb": 207.7,
+          "avg_cpu_pct": 10.3,
+          "rss_growth_pct": -14.9
+        },
+        "taxi-benchmark-26525c06513b": {
+          "peak_mem_mb": 4562.9,
+          "avg_cpu_pct": 91.3,
+          "rss_growth_pct": 19.0
+        }
+      }
+    },
+    "6_accuracy": {
+      "reconciliation_status": "equal",
+      "ground_truth_match": false,
+      "ground_truth_mismatches": [
+        "batch2_k4_gradient_zone_161_at_0900: FAIL",
+        "serving_60m_eviction_verified_after: FAIL"
+      ],
+      "last_window_global": {
+        "batch_request_count": 15,
+        "stream_request_count": 15,
+        "delta_request_count": 0,
+        "batch_pickup_trip_count": 12,
+        "stream_pickup_trip_count": 12,
+        "delta_pickup_trip_count": 0,
+        "batch_dropoff_request_count": 12,
+        "stream_dropoff_request_count": 12,
+        "delta_dropoff_request_count": 0,
+        "batch_completed_trip_count": 12,
+        "stream_completed_trip_count": 12,
+        "delta_completed_trip_count": 0,
+        "batch_shared_trip_count": 0,
+        "stream_shared_trip_count": 0,
+        "delta_shared_trip_count": 0,
+        "reconciliation_status": "equal",
+        "reconciliation_reason": "exact_match"
+      },
+      "admission_breakdown": [
+        {
+          "decision": "accepted",
+          "reason": "on_time",
+          "total": 145
+        }
+      ],
+      "expected_file": "C:\\Users\\Admin\\Truong-Nguyen-Binh-Minh\\School\\Bigdata\\nyc-taxi-pipeline\\output\\runs\\tlc-20261228-120705-64a7d134\\inputs\\case-05\\expected.json"
+    },
+    "7_reliability": {
+      "worker_restarts": 0,
+      "final_backlog": {
+        "state_outbox": 0,
+        "pickups": 0
+      },
+      "requests_summary": [
+        {
+          "status": "awaiting_extension",
+          "total": 60,
+          "extensions": 0
+        },
+        {
+          "status": "waiting",
+          "total": 1,
+          "extensions": 0
+        }
+      ],
+      "trips_summary": []
+    }
+  },
+  "slo_checks": {
+    "summary_exists": true,
+    "e2e_exit_ok": true,
+    "reconciliation_equal": true,
+    "ground_truth_match": false,
+    "zero_restarts": true,
+    "zero_backlog": true,
+    "zero_http_5xx": null,
+    "api_p95_under_200ms": null,
+    "batch_time_stable": true,
+    "fixture_inputs": true
+  }
+}

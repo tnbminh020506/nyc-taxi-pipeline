@@ -1,0 +1,67 @@
+{
+  "version": 2,
+  "publication_id": "tlc-20261229-193935-5caba4bd",
+  "datasets": [
+    {
+      "dataset_role": "history",
+      "source_id": "history-0",
+      "source_version": "case-09",
+      "status": "ready",
+      "parquet_path": "file:///workspace/output/runs/tlc-20261229-193935-5caba4bd/history-0.parquet",
+      "range_start": "2025-01-13T08:00:00-05:00",
+      "range_end": "2025-01-13T08:15:00-05:00",
+      "coverage": {
+        "status": "confirmed",
+        "range_start": "2025-01-13T08:00:00-05:00",
+        "range_end": "2025-01-13T08:15:00-05:00"
+      }
+    },
+    {
+      "dataset_role": "history",
+      "source_id": "history-1",
+      "source_version": "case-09",
+      "status": "ready",
+      "parquet_path": "file:///workspace/output/runs/tlc-20261229-193935-5caba4bd/history-1.parquet",
+      "range_start": "2025-01-13T08:15:00-05:00",
+      "range_end": "2025-01-13T08:30:00-05:00",
+      "coverage": {
+        "status": "confirmed",
+        "range_start": "2025-01-13T08:15:00-05:00",
+        "range_end": "2025-01-13T08:30:00-05:00"
+      }
+    },
+    {
+      "dataset_role": "history",
+      "source_id": "history-2",
+      "source_version": "case-09",
+      "status": "ready",
+      "parquet_path": "file:///workspace/output/runs/tlc-20261229-193935-5caba4bd/history-2.parquet",
+      "range_start": "2025-01-13T08:30:00-05:00",
+      "range_end": "2025-01-13T08:45:00-05:00",
+      "coverage": {
+        "status": "confirmed",
+        "range_start": "2025-01-13T08:30:00-05:00",
+        "range_end": "2025-01-13T08:45:00-05:00"
+      }
+    },
+    {
+      "dataset_role": "history",
+      "source_id": "history-3",
+      "source_version": "case-09",
+      "status": "ready",
+      "parquet_path": "file:///workspace/output/runs/tlc-20261229-193935-5caba4bd/history-3.parquet",
+      "range_start": "2025-01-13T08:45:00-05:00",
+      "range_end": "2025-01-13T09:00:00-05:00",
+      "coverage": {
+        "status": "confirmed",
+        "range_start": "2025-01-13T08:45:00-05:00",
+        "range_end": "2025-01-13T09:00:00-05:00"
+      }
+    }
+  ],
+  "inputs": {
+    "events.jsonl": "ad92a21960b4bbaf1a75397a0631d5b41d712d58c1d7810ee8cfd332c4f5a7fa",
+    "history.json": "0fc58655000f2d0951892bb2723983fa6757a95bbc941be9424894c737760f8f",
+    "taxi_zone_lookup.csv": "f38135cc9dbea43a3f1e857e70005a3441810a69307864ed09a490308d66bb63"
+  }
+}

@@ -1,11 +1,13 @@
 """Durable Batch-only index of normalized events by source offset, time and trip."""
 from __future__ import annotations
 
+from bisect import bisect_right
 import gzip
 import json
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -85,6 +87,25 @@ CREATE INDEX IF NOT EXISTS late_trip ON late(trip);
 
 class UnsupportedManifest(ValueError):
     """The normal full-snapshot reader is required to validate overlapping receipts."""
+
+
+@dataclass
+class WindowEventsInput:
+    """Normalized events loaded directly from SQLite for single-window Batch V3 counts."""
+
+    events: dict
+    covered_window_epochs: list
+    input_snapshot_id: str
+    scope_id: str
+    replay_id: str
+    cutoff: object
+    admission_policy_version: str
+    coverage: dict
+    archive_offset_ranges: object
+    quality: dict
+
+    def release(self) -> None:
+        pass
 
 
 class OffsetIndex:
@@ -194,8 +215,8 @@ class OffsetIndex:
             raise ValueError(f"Admission has {offset_count} decisions for {expected} new Batch offsets")
         temporary = []
         try:
-            raw = A._read_lines(spark, delta.paths(A.KIND_EVENTS), A.RAW_SCHEMA).filter(A._in_ranges(spans))
-            records, _ = A._unique_offsets(raw, delta, temporary)
+            raw = A._filter_ranges(A._read_lines(spark, delta.paths(A.KIND_EVENTS), A.RAW_SCHEMA), spans)
+            records, _ = A._unique_offsets(raw, delta, temporary, prefiltered=True)
             ledger = A._read_lines(spark, [decision_path.as_uri()], A.ADMISSION_SCHEMA)
             # Admission is joined on the raw columns, so carry the immutable decision into the normalized row.
             parsed = R.prepare_events(
@@ -216,16 +237,23 @@ class OffsetIndex:
             sources = defaultdict(list)
             for _, source, span in pending:
                 sources[span["topic"], span["partition"]].append((span["offset_start"], span["offset_end"], source))
+            for items in sources.values():
+                items.sort()
+            source_starts = {key: [lo for lo, _, _ in items] for key, items in sources.items()}
             records = eligible.select(
                 *A._KAFKA_KEY, "event_type", F.unix_timestamp("event_time"), "event_id",
                 business, "trip_id", payload, "decision", "scope_id")
             buffered = {"event": [], "late": []}
-            for topic, part, pos, kind, at, eid, key, trip, body, decision, scope in records.toLocalIterator():
+            for topic, part, pos, kind, at, eid, key, trip, body, decision, scope in records.coalesce(1).toLocalIterator():
                 if scope != snapshot.scope_id:
                     if decision == A.ACCEPTED:
                         raise ValueError("Accepted Batch event belongs to another scope")
                     continue
-                origin = next(source for lo, hi, source in sources[topic, part] if lo <= pos < hi)
+                spans_for_key = sources[topic, part]
+                idx = bisect_right(source_starts[topic, part], pos) - 1
+                if idx < 0 or not (spans_for_key[idx][0] <= pos < spans_for_key[idx][1]):
+                    raise ValueError(f"Offset {(topic, part, pos)} outside pending Batch spans")
+                origin = spans_for_key[idx][2]
                 table = "event" if decision == A.ACCEPTED else "late"
                 buffered[table].append((origin, topic, part, pos, kind, at, eid, key, trip, body))
                 if len(buffered[table]) >= 1000:
@@ -340,6 +368,49 @@ class OffsetIndex:
             SELECT kind,body FROM affected JOIN canonical USING(trip) WHERE kind IN (?,?)
         """, (E.DROPOFF_COMPLETED, start, end, start, end, E.PICKUP_COMPLETED, E.DROPOFF_COMPLETED))
 
+    def read_window_events(self, spark, snapshot, cutoff, *, approved=()):
+        """Load window events directly as Python dicts without re-entering Spark."""
+        if snapshot.coverage["status"] != A.COVERAGE_CONFIRMED:
+            raise UnsupportedManifest("An incremental Batch run requires confirmed Admission coverage")
+        with closing(self._database(snapshot)) as conn, TemporaryDirectory() as directory:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript(_SCHEMA)
+            conn.execute("BEGIN IMMEDIATE")
+            selected, pending = self._plan(conn, snapshot)
+            if pending:
+                P.ensure_business_timezone(spark)
+                new_offsets, event_bytes, ledger_bytes = self._normalize(conn, spark, snapshot, pending, directory)
+            else:
+                new_offsets, event_bytes, ledger_bytes = 0, 0, 0
+            conn.commit()
+            self._select_snapshot(conn, selected, approved)
+            start = int((cutoff - timedelta(minutes=15)).timestamp())
+            events = {
+                E.RIDE_REQUESTED: [],
+                E.PICKUP_COMPLETED: [],
+                E.DROPOFF_COMPLETED: [],
+            }
+            selected_count = 0
+            for kind, body in self._window(conn, start, int(cutoff.timestamp())):
+                events[kind].append(json.loads(body))
+                selected_count += 1
+        return WindowEventsInput(
+            events=events,
+            covered_window_epochs=A.covered_window_epochs(snapshot.coverage, snapshot.cutoff),
+            input_snapshot_id=snapshot.input_snapshot_id,
+            scope_id=snapshot.scope_id,
+            replay_id=snapshot.replay_id,
+            cutoff=snapshot.cutoff,
+            admission_policy_version=snapshot.admission_policy_version,
+            coverage=dict(snapshot.coverage),
+            archive_offset_ranges=snapshot.archive_offset_ranges,
+            quality={
+                "mode": "indexed_offsets", "offsets_new": new_offsets,
+                "delta_ranges": [r for _, _, r in pending], "events_selected": selected_count,
+                "raw_event_input_bytes": event_bytes, "ledger_input_bytes": ledger_bytes,
+            },
+        )
+
     def read(self, spark, snapshot, cutoff, *, approved=()):
         if snapshot.coverage["status"] != A.COVERAGE_CONFIRMED:
             raise UnsupportedManifest("An incremental Batch run requires confirmed Admission coverage")
@@ -378,7 +449,7 @@ class OffsetIndex:
                     branches.append(frame.localCheckpoint(eager=True))
             except Exception:
                 for frame in branches:
-                    A._checkpoint_rdd(frame).unpersist()
+                    A._checkpoint_rdd(frame).unpersist(False)
                 raise
             requests, pickups, dropoffs = branches
         return A.ArchiveInput(

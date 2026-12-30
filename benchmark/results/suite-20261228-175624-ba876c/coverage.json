@@ -1,0 +1,227 @@
+{
+  "case-01": {
+    "UNSUPPORTED": [],
+    "SKIPPED": [],
+    "METADATA": [],
+    "MAPPED": [
+      "alerts_from_s1.baseline_crossing_count",
+      "alerts_from_s1.baseline_triggered_at_request_count",
+      "alerts_from_s1.spike_bucket_start",
+      "alerts_from_s1.spike_count",
+      "alerts_from_s1.spike_current_count",
+      "alerts_from_s1.spike_opening_ewma",
+      "alerts_from_s1.spike_previous_count",
+      "alerts_from_s1.spike_ratio",
+      "alerts_from_s1.spike_reason",
+      "alerts_from_s1.spike_reference_count",
+      "baseline.all_days_value",
+      "baseline.reference_windows",
+      "baseline.same_weekday_value",
+      "baseline.slot_15m",
+      "baseline.zone_id",
+      "case",
+      "h3_matching.matched_pairs",
+      "h3_matching.unmatched_due_to_radius_gt_500m",
+      "next_window_0815_zone_161_requests",
+      "reconciliation_status",
+      "serving_60m_zone_161_pickups",
+      "window.end",
+      "window.start",
+      "window_counts_zone_161.completed_trip_count",
+      "window_counts_zone_161.dropoff_request_count",
+      "window_counts_zone_161.pickup_trip_count",
+      "window_counts_zone_161.request_count",
+      "window_counts_zone_161.shared_trip_count"
+    ]
+  },
+  "case-02": {
+    "UNSUPPORTED": [],
+    "SKIPPED": [],
+    "METADATA": [],
+    "MAPPED": [
+      "admission_decisions.accepted",
+      "admission_decisions.duplicate_event_id",
+      "admission_decisions.late_after_final",
+      "admission_decisions.malformed_event",
+      "alerts_from_s1.zone_230_spike.bucket_start",
+      "alerts_from_s1.zone_230_spike.count",
+      "alerts_from_s1.zone_230_spike.current_count",
+      "alerts_from_s1.zone_230_spike.opening_ewma",
+      "alerts_from_s1.zone_230_spike.previous_count",
+      "alerts_from_s1.zone_230_spike.ratio",
+      "alerts_from_s1.zone_230_spike.reason",
+      "alerts_from_s1.zone_230_spike.reference_count",
+      "case",
+      "global_counts.completed_trip_count",
+      "global_counts.dropoff_request_count",
+      "global_counts.pickup_trip_count",
+      "global_counts.request_count",
+      "global_counts.shared_trip_count",
+      "reconciliation_status",
+      "window.end",
+      "window.start",
+      "window_counts_by_zone.161.completed_trip_count",
+      "window_counts_by_zone.161.dropoff_request_count",
+      "window_counts_by_zone.161.pickup_trip_count",
+      "window_counts_by_zone.161.request_count",
+      "window_counts_by_zone.161.shared_trip_count",
+      "window_counts_by_zone.230.completed_trip_count",
+      "window_counts_by_zone.230.dropoff_request_count",
+      "window_counts_by_zone.230.pickup_trip_count",
+      "window_counts_by_zone.230.request_count",
+      "window_counts_by_zone.230.shared_trip_count",
+      "window_counts_by_zone.236.completed_trip_count",
+      "window_counts_by_zone.236.dropoff_request_count",
+      "window_counts_by_zone.236.pickup_trip_count",
+      "window_counts_by_zone.236.request_count",
+      "window_counts_by_zone.236.shared_trip_count",
+      "wrong_member_dropoffs"
+    ]
+  },
+  "case-03": {
+    "UNSUPPORTED": [],
+    "SKIPPED": [],
+    "METADATA": [
+      "recommended_speed",
+      "workload"
+    ],
+    "MAPPED": [
+      "baseline_crossing_expected",
+      "baseline_zone_161_all_days",
+      "case",
+      "reconciliation_status",
+      "total_events",
+      "window.end",
+      "window.start",
+      "window_counts_zone_161.completed_trip_count",
+      "window_counts_zone_161.dropoff_request_count",
+      "window_counts_zone_161.pickup_trip_count",
+      "window_counts_zone_161.request_count",
+      "window_counts_zone_161.shared_trip_count",
+      "window_counts_zone_162.completed_trip_count",
+      "window_counts_zone_162.dropoff_request_count",
+      "window_counts_zone_162.pickup_trip_count",
+      "window_counts_zone_162.request_count",
+      "window_counts_zone_162.shared_trip_count",
+      "window_counts_zone_163.completed_trip_count",
+      "window_counts_zone_163.dropoff_request_count",
+      "window_counts_zone_163.pickup_trip_count",
+      "window_counts_zone_163.request_count",
+      "window_counts_zone_163.shared_trip_count"
+    ]
+  },
+  "case-04": {
+    "UNSUPPORTED": [],
+    "SKIPPED": [],
+    "METADATA": [
+      "recommended_speed",
+      "workload"
+    ],
+    "MAPPED": [
+      "case",
+      "global_window_counts.completed_trip_count",
+      "global_window_counts.dropoff_request_count",
+      "global_window_counts.pickup_trip_count",
+      "global_window_counts.request_count",
+      "global_window_counts.shared_trip_count",
+      "per_zone_counts_161_to_170.completed_trip_count",
+      "per_zone_counts_161_to_170.dropoff_request_count",
+      "per_zone_counts_161_to_170.pickup_trip_count",
+      "per_zone_counts_161_to_170.request_count",
+      "per_zone_counts_161_to_170.shared_trip_count",
+      "reconciliation_status",
+      "total_events",
+      "window.end",
+      "window.start"
+    ]
+  },
+  "case-05": {
+    "UNSUPPORTED": [],
+    "SKIPPED": [],
+    "METADATA": [
+      "recommended_speed",
+      "workload"
+    ],
+    "MAPPED": [
+      "batch2_k4_gradient_zone_161_at_0900",
+      "case",
+      "range.end",
+      "range.start",
+      "reconciliation_status_all_windows",
+      "serving_60m_eviction_verified_after",
+      "total_events",
+      "windows_count",
+      "zone_161_requests_by_window"
+    ]
+  },
+  "case-06": {
+    "UNSUPPORTED": [],
+    "SKIPPED": [],
+    "METADATA": [
+      "recommended_speed",
+      "workload"
+    ],
+    "MAPPED": [
+      "case",
+      "cold_zones_162_176_per_window_each.completed_trip_count",
+      "cold_zones_162_176_per_window_each.pickup_trip_count",
+      "cold_zones_162_176_per_window_each.request_count",
+      "hot_zone_161_per_window.completed_trip_count",
+      "hot_zone_161_per_window.pickup_trip_count",
+      "hot_zone_161_per_window.request_count",
+      "reconciliation_status_all_windows",
+      "total_events",
+      "windows_count"
+    ]
+  },
+  "case-07": {
+    "UNSUPPORTED": [],
+    "SKIPPED": [],
+    "METADATA": [
+      "recommended_speed",
+      "workload"
+    ],
+    "MAPPED": [
+      "accepted_window_counts_zone_161.completed_trip_count",
+      "accepted_window_counts_zone_161.dropoff_request_count",
+      "accepted_window_counts_zone_161.pickup_trip_count",
+      "accepted_window_counts_zone_161.request_count",
+      "accepted_window_counts_zone_161.shared_trip_count",
+      "accepted_window_counts_zone_162.completed_trip_count",
+      "accepted_window_counts_zone_162.dropoff_request_count",
+      "accepted_window_counts_zone_162.pickup_trip_count",
+      "accepted_window_counts_zone_162.request_count",
+      "accepted_window_counts_zone_162.shared_trip_count",
+      "case",
+      "duplicate_events_expected",
+      "quarantined_reasons_expected",
+      "reconciliation_status",
+      "total_raw_lines",
+      "watermark_not_poisoned_r3_accepted",
+      "window.end",
+      "window.start"
+    ]
+  },
+  "case-08": {
+    "UNSUPPORTED": [],
+    "SKIPPED": [],
+    "METADATA": [
+      "recommended_speed",
+      "workload"
+    ],
+    "MAPPED": [
+      "batch3_previous_day_expected.at_0000",
+      "batch3_previous_day_expected.at_0015",
+      "case",
+      "cross_midnight_trip.completed_window",
+      "cross_midnight_trip.completed_zone_id",
+      "cross_midnight_trip.pickup_window",
+      "cross_midnight_trip.trip_id",
+      "range.end",
+      "range.start",
+      "reconciliation_status_all_windows",
+      "total_events",
+      "windows_count"
+    ]
+  }
+}

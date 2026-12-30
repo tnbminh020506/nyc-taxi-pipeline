@@ -20,7 +20,7 @@ const sections = [
 export default function App() {
   const [section, setSection] = useState(0);
   const [windowStart, setWindowStart] = useState('');
-  const { data, error, pending, reload } = useOverview(windowStart);
+  const { data, error, pending, refreshing, autoRefresh, setAutoRefresh, reload } = useOverview(windowStart);
   const [title, View, description] = sections[section];
   const live = data?.live;
   const simulation = data?.simulation;
@@ -41,7 +41,11 @@ export default function App() {
       <header className="page-header">
         <div><h1>{title}</h1><p>{description}</p></div>
         <div className="actions">
-          <button onClick={reload}>Refresh</button>
+          <button type="button" aria-pressed={autoRefresh} className="toggle"
+            onClick={() => setAutoRefresh(value => !value)}>
+            {autoRefresh ? 'Auto: On' : 'Auto: Off'}
+          </button>
+          <button onClick={reload} disabled={pending}>{refreshing ? 'Refreshing…' : 'Refresh'}</button>
           <Clock simulation={simulation} reload={reload} disabled={Boolean(error)} />
         </div>
       </header>
